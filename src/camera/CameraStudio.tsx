@@ -53,6 +53,7 @@ import { LiveSetup } from './LiveSetup';
 import { ScoringSplit } from './ScoringSplit';
 import { graphicsFor } from './Graphics';
 import { OverlayCapture, type Graphic } from './OverlayCapture';
+import { pollOverlayVisible } from './PollOverlayCard';
 
 type Dest = 'youtube' | 'facebook';
 type DestState = LiveStatusEvent['state'] | 'off';
@@ -121,6 +122,13 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
   // (match.poll) and only the overlay shows it — starting one is the host's job.
   const localPoll = usePoll(remote ? undefined : match.setup.id);
   const poll = localPoll ?? match.poll ?? null;
+  // The poll card can be taken off the stream picture without ending the poll
+  // (FAISAL, 2026-12-10: it had no hide option at all). Keyed by poll id, so
+  // the next poll starts visible again.
+  const [pollHiddenFor, setPollHiddenFor] = useState<string | null>(null);
+  // eslint-disable-next-line react-hooks/purity -- wall-clock grace check, like OverlayCapture's.
+  const pollOnAir = pollOverlayVisible(poll, Date.now());
+  const pollHidden = !!poll && pollHiddenFor === poll.id;
   const model = useMemo(() => scoreModel(state, match.designId, match.teamColours, match.venue ?? null), [state, match.designId, match.teamColours, match.venue]);
   const voice = useVoicePrefs();
   const adsState = useBroadcastAds();
@@ -1452,7 +1460,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
             : null
         }
         {...(replayState === 'playing' ? { badge: 'REPLAY' } : {})}
-        poll={poll}
+        poll={pollHidden ? null : poll}
         sponsorBug={bugOnAir && bugAd ? { uri: bugAd.uri, corner: adsState.sponsorBugCorner } : null}
         tournamentLogo={tournament?.logoUrl ?? null}
         batterForm={batterForm}
@@ -1713,7 +1721,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
       {/* Dismiss chips for whatever is on the live — small, parked in the top-right
           corner of the picture, so they never cover the action (FAISAL, 2026-12-07).
           One chip per thing on air: the graphic, the break slate / sponsor ad. */}
-      {!adjustOpen && !splitOpen && (graphic || adsState.breakSlate || adsState.activeAdId) ? (
+      {!adjustOpen && !splitOpen && (graphic || adsState.breakSlate || adsState.activeAdId || pollOnAir) ? (
         <View
           pointerEvents="box-none"
           style={{ position: 'absolute', top: upright ? insets.top + 66 : video.y + 48, right: upright ? insets.right + 10 : W - video.x - video.w + 10, alignItems: 'flex-end', gap: 6 }}
@@ -1726,6 +1734,17 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
             >
               <Ionicons name="easel" size={13} color="#FFF" />
               <Ionicons name="close" size={13} color="#FFF" />
+            </Pressable>
+          ) : null}
+          {pollOnAir && poll ? (
+            <Pressable
+              onPress={() => setPollHiddenFor(pollHidden ? null : poll.id)}
+              accessibilityLabel={pollHidden ? 'Show poll graphic' : 'Hide poll graphic'}
+              style={{ flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: 'rgba(11,18,38,0.85)', borderWidth: 1, borderColor: pollHidden ? '#FFC93C' : 'rgba(255,255,255,0.35)', paddingHorizontal: 9, paddingVertical: 5, borderRadius: 999 }}
+            >
+              <Ionicons name="stats-chart" size={13} color="#FFC93C" />
+              <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 11 }}>{pollHidden ? 'Poll dikhao' : 'Poll hatao'}</Text>
+              <Ionicons name={pollHidden ? 'eye' : 'close'} size={13} color="#FFF" />
             </Pressable>
           ) : null}
           {adsState.breakSlate || adsState.activeAdId ? (
@@ -1817,6 +1836,16 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
 
         {!remote ? (
           <Group title="Viewer poll" footer="Viewers vote on the live page. Results show on the stream and the live page.">
+            {pollOnAir && poll ? (
+              <Row
+                first
+                icon="stats-chart"
+                colour="#C99612"
+                title="Poll graphic on stream"
+                sub={pollHidden ? 'Hidden — poll still running for viewers' : 'Showing above the score bar'}
+                right={<Toggle value={!pollHidden} onChange={(v) => setPollHiddenFor(v ? null : poll.id)} />}
+              />
+            ) : null}
             <View style={{ padding: 14 }}>
               <PollHostControls
                 poll={poll}

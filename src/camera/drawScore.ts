@@ -6727,7 +6727,7 @@ function drawArrow(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasIm
   }
   // Gold dividers.
   ctx.fillStyle = 'rgba(227,179,65,0.4)';
-  for (const dx of [344, 608, 892, 1012, 1068]) ctx.fillRect(dx, 586, 1, 76);
+  for (const dx of [344, 608, 868, 1012, 1068]) ctx.fillRect(dx, 586, 1, 76);
   // The batters.
   m.batters.forEach((b, i) => {
     const y = 610 + i * 38;
@@ -6742,7 +6742,7 @@ function drawArrow(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasIm
     }
     ctx.font = font(b.onStrike ? 900 : 600, 17);
     ctx.fillStyle = '#FFFFFF';
-    ctx.fillText(fitText(ctx, b.name.toUpperCase(), 150), 374, y);
+    ctx.fillText(fitText(ctx, b.name.toUpperCase(), 168), 374, y);
     ctx.font = font(600, 12.5);
     ctx.fillStyle = p.muted;
     ctx.textAlign = 'right';
@@ -6776,13 +6776,13 @@ function drawArrow(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasIm
     ballDiscC(ctx, c, 750 - (shownChips.length - 1) * 18.5 + i * 37, 628, 16, p);
   });
   // The bowler block.
-  disc3dC(ctx, 916, 600, 10, oc, m.opponent);
-  ctx.font = font(800, 14.5);
+  disc3dC(ctx, 892, 600, 10, oc, m.opponent);
   ctx.fillStyle = '#FFFFFF';
-  ctx.fillText(fitText(ctx, (m.bowler?.name ?? m.opponentName).toUpperCase(), 72), 934, 608);
+  ctx.font = font(800, 15.5);
+  ctx.fillText(fitText(ctx, (m.bowler?.name ?? m.opponentName).toUpperCase(), 94), 910, 608);
   if (m.bowler) {
     ctx.font = font(900, 15);
-    ctx.fillText(m.bowler.figures, 904, 646);
+    ctx.fillText(m.bowler.figures, 880, 646);
   }
   // CRR + RRR cells.
   ctx.textAlign = 'center';

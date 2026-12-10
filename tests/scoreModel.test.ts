@@ -344,3 +344,15 @@ describe('in-bar event, truck milestone and duck (2026-12-07 graphics batch)', (
     expect(m.layout).toBe('psl');
   });
 });
+
+describe('Arrow design model (FAISAL 2026-12-10: names missing on camera screen)', () => {
+  it('carries batter and bowler names plus unwrapped figures for all three renderers', () => {
+    const st = play([open, ball(4, { boundary: true }), ball(1), ball(2)]);
+    const m = scoreModel(st, 'arrow', ['#1e7a4c', '#2563a8']);
+    expect(m.layout).toBe('arrow');
+    expect(m.batters.map((b) => b.name)).toEqual(['A 2', 'A 1']);
+    expect(m.batters.every((b) => b.name.length > 0)).toBe(true);
+    expect(m.bowler?.name).toBe('B 1');
+    expect(m.bowler?.figures).toBe('0-7 (0.3)');
+  });
+});

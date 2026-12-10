@@ -163,7 +163,7 @@ export function ScoreBar({
     ) : m.layout === 'led' ? (
       <LedStadium m={m} narrow={narrow} />
     ) : m.layout === 'arrow' ? (
-      <Arrow m={m} narrow={narrow} />
+      <Arrow m={m} narrow={narrow} width={width} />
     ) : narrow ? (
       <Narrow m={m} />
     ) : (
@@ -4920,7 +4920,7 @@ function Flat3d({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
     <View style={{ gap: 5, paddingHorizontal: 15 }}>
       {m.batters.map((b) => (
         <View key={b.name} style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8 }}>
-          <Text style={{ color: '#FFFFFF', fontSize: 16.5, fontWeight: b.onStrike ? '900' : '600', flexShrink: 1, ...cond }} numberOfLines={1}>
+          <Text style={{ color: '#FFFFFF', fontSize: 16.5, fontWeight: b.onStrike ? '900' : '600', flex: 1, minWidth: 0, ...cond }} numberOfLines={1}>
             {upper(b.name)}
             {b.onStrike ? <Text style={{ color: p.accent }}> *</Text> : null}
           </Text>
@@ -5466,7 +5466,7 @@ function Cyberpunk({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
     <View style={{ gap: 4 }}>
       <Text style={{ color: '#FF2E88', fontSize: 8.5, fontWeight: '900', letterSpacing: 2.2, ...cond }}>BOWLING</Text>
       <BowlerAnim m={m} style={{ flexDirection: 'row', alignItems: 'baseline', gap: 9 }}>
-        <Text style={{ color: '#FFFFFF', fontSize: 15.5, fontWeight: '800', flexShrink: 1, ...cond }} numberOfLines={1}>
+        <Text style={{ color: '#FFFFFF', fontSize: 15.5, fontWeight: '800', flex: 1, minWidth: 0, ...cond }} numberOfLines={1}>
           {upper(m.bowler?.name ?? m.opponentName)}
         </Text>
         {m.bowler ? (
@@ -9078,7 +9078,7 @@ function ArrowDivider() {
  * the centre (the rotating fact when there is no chase). The native
  * painter and the web canvas match.
  */
-function Arrow({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
+function Arrow({ m, narrow, width = 0 }: { m: ScoreModel; narrow: boolean; width?: number }) {
   const p = m.palette;
   const tc = broadcastColour(m.team.colour);
   const win2 = useFactWindow(m.facts, 2);
@@ -9130,7 +9130,7 @@ function Arrow({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
         </Text>
       </View>
       {m.bowler ? (
-        <Text style={{ color: '#FFFFFF', fontSize: 15.5, fontWeight: '900', ...cond, ...TABULAR }}>{m.bowler.figures}</Text>
+        <Text style={{ color: '#FFFFFF', fontSize: 15.5, fontWeight: '900', ...cond, ...TABULAR }} numberOfLines={1}>{m.bowler.figures}</Text>
       ) : null}
     </BowlerAnim>
   );
@@ -9189,7 +9189,7 @@ function Arrow({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
       </View>
     );
   }
-  return (
+  const wide = (
     <View style={{ paddingTop: 20, paddingHorizontal: 2, paddingBottom: 22 }}>
       <View style={{ position: 'relative', ...shadowDeep }}>
         <LinearGradient colors={[p.panel, p.bg]} start={{ x: 0, y: 0 }} end={{ x: 0, y: 1 }} style={{ position: 'absolute', top: 0, left: 18, right: 18, bottom: 0 }} />
@@ -9199,14 +9199,14 @@ function Arrow({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
           <ArrowCap colour={m.team.colour} logo={m.team.logo} short={m.team.short} side="left" />
           <ArrowScore m={m} />
           <ArrowDivider />
-          <View style={{ flex: 1.25, justifyContent: 'center', paddingHorizontal: 10 }}>{batterRows}</View>
+          <View style={{ flex: 1.3, minWidth: 196, justifyContent: 'center', paddingHorizontal: 10 }}>{batterRows}</View>
           <ArrowDivider />
-          <View style={{ width: 212, position: 'relative', justifyContent: 'center' }}>
+          <View style={{ width: 196, position: 'relative', justifyContent: 'center' }}>
             {thisOverTab}
             {thisOver}
           </View>
           <ArrowDivider />
-          <View style={{ flex: 0.95, justifyContent: 'center', paddingHorizontal: 10 }}>{bowlerBlock}</View>
+          <View style={{ flex: 1, minWidth: 150, justifyContent: 'center', paddingHorizontal: 10 }}>{bowlerBlock}</View>
           <ArrowDivider />
           <View style={{ width: 56, alignItems: 'center', justifyContent: 'center', gap: 2 }}>
             <Text style={{ color: p.muted, fontSize: 10, fontWeight: '800', letterSpacing: 1.5, ...cond }} numberOfLines={1}>{crrCell.label}</Text>
@@ -9223,4 +9223,17 @@ function Arrow({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
       </View>
     </View>
   );
+  // Mid widths (the Medium stream frame, or Bara size laying the bar out
+  // narrower): lay the wide bar out at its natural 1000 and scale it into
+  // the space, so the batter/bowler names and figures keep their zones
+  // instead of being squeezed out (FAISAL, 2026-12-10).
+  if (width >= 620 && width < 1000) {
+    const scale = width / 1000;
+    return (
+      <View style={{ height: 136 * scale }}>
+        <View style={{ width: 1000, transform: [{ scale }], transformOrigin: 'top left' }}>{wide}</View>
+      </View>
+    );
+  }
+  return wide;
 }

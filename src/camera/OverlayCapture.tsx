@@ -110,6 +110,7 @@ export function OverlayCapture({
 
   // A graphic is laid out at its natural size, then scaled to fit the frame (and grown if small).
   const [measured, setMeasured] = useState<{ g: Graphic; w: number; h: number } | null>(null);
+  const [pollMeasured, setPollMeasured] = useState<{ w: number; h: number } | null>(null);
   const [loadedImage, setLoadedImage] = useState<string | null>(null);
   // A sponsor image that failed to load is skipped, never waited on: the overlay is
   // captured without it instead of stalling until an error callback clears the ad.
@@ -138,6 +139,13 @@ export function OverlayCapture({
   // eslint-disable-next-line react-hooks/purity -- wall-clock grace check, like OwnerLivePanel's freshness flag.
   const pollVisible = !breakSlate && !adShown ? pollOverlayVisible(poll, Date.now()) : false;
   const pollSig = pollVisible && poll ? JSON.stringify(poll) : null;
+  // The poll card is laid out 1150 wide; scale it into the frame (the Medium
+  // frame is only 960 wide, which clipped its right side and pushed its
+  // heading off the top — FAISAL, 2026-12-10), reserving room for the score
+  // bar and its raised tab beneath it.
+  const pollFit = pollMeasured
+    ? Math.min(1, (w - 36) / pollMeasured.w, Math.max(120, h - 48 - 24 - 170) / pollMeasured.h)
+    : 1;
   const bugShown = !breakSlate && !adShown ? sponsorBug : null;
   const bugSig = bugShown ? `${bugShown.uri}|${bugShown.corner}` : null;
   const tLogoShown = tournamentLogo && (graphic === 'card' || graphic === 'summary') ? tournamentLogo : null;
@@ -160,6 +168,7 @@ export function OverlayCapture({
 
   useEffect(() => {
     if (graphic && !natural) return; // wait until the graphic has been measured
+    if (pollVisible && !graphic && !pollMeasured) return; // wait until the poll card has been measured
     if (adShown && loadedImage !== adShown) return;
     const signature = overlaySignature({
       state,
@@ -180,7 +189,7 @@ export function OverlayCapture({
       adLoaded: !adShown || loadedImage === adShown,
       breakTitle: breakSlate?.title,
       breakScore: breakSlate?.score,
-      pollSig,
+      pollSig: pollSig ? `${pollSig}|${pollFit.toFixed(3)}` : null,
       bugSig,
       tLogo: tLogoShown,
       formSig,
@@ -212,7 +221,7 @@ export function OverlayCapture({
       turn.current += 1;
       clearTimeout(t);
     };
-  }, [state, designId, teamColours, upright, w, h, scale, graphic, natural, hideBar, badge, ticker?.text, ticker?.pos, ticker?.spot, tickerPhase, adShown, loadedImage, breakSlate?.title, breakSlate?.score, pollSig, bugSig, tLogoShown, formSig, tableSig, profileSig, barScale]);
+  }, [state, designId, teamColours, upright, w, h, scale, graphic, natural, hideBar, badge, ticker?.text, ticker?.pos, ticker?.spot, tickerPhase, adShown, loadedImage, breakSlate?.title, breakSlate?.score, pollSig, pollFit, pollVisible, pollMeasured, bugSig, tLogoShown, formSig, tableSig, profileSig, barScale]);
 
   // The loop's still for this phase: entering slides from the left and fades in,
   // leaving slides to the right and fades out; the two middle phases hold it still.
@@ -330,8 +339,23 @@ export function OverlayCapture({
           <Image source={{ uri: tLogoShown }} style={{ position: 'absolute', top: 64, right: 22, width: 46, height: 46, borderRadius: 10 }} resizeMode="contain" />
         ) : null}
         {pollVisible && poll && !graphic ? (
-          <View style={{ alignSelf: 'flex-start', marginBottom: 12 }}>
-            <PollOverlayCard poll={poll} />
+          <View
+            style={{
+              alignSelf: 'flex-start',
+              marginBottom: 24,
+              width: pollMeasured ? pollMeasured.w * pollFit : undefined,
+              height: pollMeasured ? pollMeasured.h * pollFit : undefined,
+            }}
+          >
+            <View
+              onLayout={(e) => {
+                const { width, height } = e.nativeEvent.layout;
+                setPollMeasured((prev) => (prev && Math.abs(prev.w - width) < 1 && Math.abs(prev.h - height) < 1 ? prev : { w: width, h: height }));
+              }}
+              style={{ transform: [{ scale: pollFit }], transformOrigin: 'top left' }}
+            >
+              <PollOverlayCard poll={poll} colours={teamColours} />
+            </View>
           </View>
         ) : null}
         {graphic ? (

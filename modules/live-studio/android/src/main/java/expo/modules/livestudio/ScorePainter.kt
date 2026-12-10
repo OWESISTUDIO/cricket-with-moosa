@@ -7980,7 +7980,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     }
     // Gold dividers.
     fill(Color.argb(102, 227, 179, 65))
-    for (dx in floatArrayOf(344f, 608f, 892f, 1012f, 1068f)) {
+    for (dx in floatArrayOf(344f, 608f, 868f, 1012f, 1068f)) {
       canvas.drawRect(RectF(dx, 586f, dx + 1f, 662f), paint)
     }
     // The batters.
@@ -7999,7 +7999,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       }
       text(17f, heavy, white)
       val nm = b.optString("name").uppercase()
-      canvas.drawText(fit(nm, 150f), 374f, y, paint)
+      canvas.drawText(fit(nm, 168f), 374f, y, paint)
       text(12.5f, heavy, muted, Paint.Align.RIGHT)
       canvas.drawText("(${b.optInt("balls")})", 600f, y, paint)
       val bw = paint.measureText("(${b.optInt("balls")})")
@@ -8031,12 +8031,12 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     }
     // The bowler block.
     val bowler = m.optJSONObject("bowler")
-    disc3d(916f, 600f, 10f, oc, m.optString("opponent"), optStr(m, "opponentLogo"), logoOppBmp)
-    text(14.5f, heavy, white)
-    canvas.drawText(fit((bowler?.optString("name") ?: optStr(m, "opponentName") ?: "").uppercase(), 72f), 934f, 608f, paint)
+    disc3d(892f, 600f, 10f, oc, m.optString("opponent"), optStr(m, "opponentLogo"), logoOppBmp)
+    text(15.5f, heavy, white)
+    canvas.drawText(fit((bowler?.optString("name") ?: optStr(m, "opponentName") ?: "").uppercase(), 94f), 910f, 608f, paint)
     if (bowler != null) {
       text(15f, heavy, white)
-      canvas.drawText(bowler.optString("figures"), 904f, 646f, paint)
+      canvas.drawText(bowler.optString("figures"), 880f, 646f, paint)
     }
     // CRR + RRR cells.
     text(10f, heavy, muted, Paint.Align.CENTER)

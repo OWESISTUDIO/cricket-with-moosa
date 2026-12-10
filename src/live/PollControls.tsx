@@ -167,14 +167,14 @@ export function PollHostControls({
  * size (item 11) for the overlay card; the host and viewer surfaces keep the
  * base size.
  */
-export function PollResults({ poll, dark = false, onLight = false, big = false }: { poll: PollSnapshot; dark?: boolean; onLight?: boolean; big?: boolean }) {
+export function PollResults({ poll, dark = false, onLight = false, big = false, colours }: { poll: PollSnapshot; dark?: boolean; onLight?: boolean; big?: boolean; colours?: [string, string] }) {
   const theme = useColors();
   const c = onLight ? PALETTES.light : theme;
   const pcts = pollPercentages(poll.counts);
   const total = totalVotes(poll.counts);
   const ink = dark ? '#FFFFFF' : c.text;
   const sub = dark ? 'rgba(255,255,255,0.65)' : c.muted;
-  const track = dark ? 'rgba(255,255,255,0.16)' : c.surface2;
+  const track = dark ? 'rgba(255,255,255,0.16)' : onLight ? '#D7DEEB' : c.surface2;
   return (
     <View style={{ gap: big ? 12 : 7 }}>
       {poll.options.map((opt, i) => (
@@ -186,8 +186,8 @@ export function PollResults({ poll, dark = false, onLight = false, big = false }
             <Text style={{ color: ink, fontWeight: '800', fontSize: big ? 21 : 13 }}>{`${String(pcts[i] ?? 0)}%`}</Text>
             <Text style={{ color: sub, fontSize: big ? 16 : 11 }}>{`${String(poll.counts[i] ?? 0)} votes`}</Text>
           </View>
-          <View style={{ height: big ? 13 : 7, borderRadius: big ? 7 : 4, backgroundColor: track, overflow: 'hidden' }}>
-            <View style={{ height: '100%', width: `${String(pcts[i] ?? 0)}%`, borderRadius: big ? 7 : 4, backgroundColor: i === 0 ? c.primary : '#C99612' }} />
+          <View style={{ height: big ? 15 : 7, borderRadius: big ? 8 : 4, backgroundColor: track, overflow: 'hidden' }}>
+            <View style={{ height: '100%', width: `${String(pcts[i] ?? 0)}%`, borderRadius: big ? 7 : 4, backgroundColor: colours ? colours[i % 2] : i === 0 ? c.primary : '#C99612' }} />
           </View>
         </View>
       ))}
