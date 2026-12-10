@@ -72,7 +72,7 @@ export async function resumePrepared(
       await checkYouTubeResume(saved.yt.id, token);
       // The chat id rides along when the save has one; older saves do not, so read it
       // back from YouTube (best effort — the chat panel keeps waiting without it).
-      const chatId = saved.yt.liveChatId ?? (await youTubeLiveChatId(saved.yt.id, token)) ?? undefined;
+      const chatId = (await youTubeLiveChatId(saved.yt.id, token)) ?? saved.yt.liveChatId ?? undefined;
       sessions.push(resumeYouTube(saved.yt.id, saved.yt.url, saved.yt.watchUrl, youTubeToken, fetch, chatId));
       urls[0] = saved.yt.url;
       watch[0] = saved.yt.watchUrl;

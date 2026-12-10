@@ -36,6 +36,9 @@ export const MIN_POLL_MS = 2000;
 export const MAX_POLL_MS = 60_000;
 /** While the chat is not ready yet (broadcast made, live not started), ask rarely. */
 export const WAITING_POLL_MS = 15_000;
+/** Fast retry while the broadcast is still transitioning to live (first ~minute). */
+export const WAITING_FAST_POLL_MS = 5_000;
+export const WAITING_FAST_ATTEMPTS = 12;
 /** After a quota/rate refusal, back right off for a minute. */
 export const QUOTA_POLL_MS = 60_000;
 /** After a plain failure (network, sign-in), retry on this slower beat. */
@@ -103,6 +106,11 @@ export type ChatErrorKind = 'chat-disabled' | 'chat-ended' | 'not-live' | 'quota
  */
 export function classifyChatError(status: number, reason: string): ChatErrorKind {
   if (status === 401 || reason === 'authError') return 'auth';
+  // A 404 from liveChatMessages only ever means the chat is not found /
+  // not provisioned yet — Google sometimes sends it with an empty reason,
+  // and gating on the reason string alone left the panel stuck on
+  // "YouTube error 404" (FAISAL, 2026-12-10).
+  if (status === 404) return 'not-live';
   switch (reason) {
     case 'liveChatDisabled':
       return 'chat-disabled';
@@ -214,6 +222,8 @@ export class YouTubeChat {
   private chatId: string | null;
   private pageToken: string | undefined;
   private token: string | null = null;
+  private notLiveStreak = 0;
+  private otherStreak = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private running = false;
   /** Bumped on stop and on (re)start: a poll that lands after either is dropped. */
@@ -291,6 +301,17 @@ export class YouTubeChat {
    * Every await is followed by a generation check: stop() (and a restart) bumps the
    * generation, so a cycle that lands late is dropped instead of applied.
    */
+  /** Calm connecting state while the chat is not provisioned/live yet. */
+  private waitingStep(): number {
+    this.notLiveStreak += 1;
+    const notice =
+      this.notLiveStreak > WAITING_FAST_ATTEMPTS + 18
+        ? "Chat still isn't ready — check the live is running on YouTube. It will keep trying."
+        : chatErrorText('not-live');
+    this.setStatus('waiting', notice);
+    return this.notLiveStreak <= WAITING_FAST_ATTEMPTS ? WAITING_FAST_POLL_MS : WAITING_POLL_MS;
+  }
+
   async step(): Promise<number> {
     const gen = this.generation;
     const f = this.deps.fetch ?? fetch;
@@ -301,10 +322,7 @@ export class YouTubeChat {
     if (!this.chatId) {
       const found = await youTubeLiveChatId(this.deps.broadcastId, token, f).catch(() => null);
       if (gen !== this.generation) return 0;
-      if (!found) {
-        this.setStatus('waiting', chatErrorText('not-live'));
-        return WAITING_POLL_MS;
-      }
+      if (!found) return this.waitingStep();
       this.chatId = found;
     }
 
@@ -319,6 +337,8 @@ export class YouTubeChat {
         if (this.messages.length !== before) this.emit();
       }
       // A successful read means the chat is open, even when it is quiet right now.
+      this.notLiveStreak = 0;
+      this.otherStreak = 0;
       this.setStatus('live', null);
       return pollDelayMillis(page.pollingIntervalMillis);
     } catch (e) {
@@ -328,11 +348,10 @@ export class YouTubeChat {
         switch (kind) {
           case 'not-live':
             // The chat id we hold is not live (yet, or any more): forget it and
-            // re-resolve slowly until the live actually starts.
+            // re-resolve until the live actually starts.
             this.chatId = null;
             this.pageToken = undefined;
-            this.setStatus('waiting', chatErrorText('not-live'));
-            return WAITING_POLL_MS;
+            return this.waitingStep();
           case 'chat-ended':
             this.setStatus('ended', chatErrorText('chat-ended'));
             return 0;
@@ -347,9 +366,19 @@ export class YouTubeChat {
           case 'rate':
             this.setStatus(this.status === 'live' ? 'live' : 'error', chatErrorText('quota'));
             return QUOTA_POLL_MS;
-          default:
+          default: {
+            // A few unclassified failures in a row: the id we hold may be
+            // stale — forget it and re-resolve instead of hammering it.
+            this.otherStreak += 1;
+            if (this.otherStreak >= 3) {
+              this.otherStreak = 0;
+              this.chatId = null;
+              this.pageToken = undefined;
+              return this.waitingStep();
+            }
             this.setStatus('error', chatErrorText('other', e.message));
             return RETRY_POLL_MS;
+          }
         }
       }
       this.setStatus('error', 'Could not reach YouTube. Chat will keep trying.');

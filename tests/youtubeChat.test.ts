@@ -14,6 +14,7 @@ import {
   YouTubeChat,
   MAX_YT_CHAT_MESSAGES,
   QUOTA_POLL_MS,
+  WAITING_FAST_POLL_MS,
   WAITING_POLL_MS,
   type YtChatMessage,
 } from '../src/live/youtubeChat';
@@ -103,6 +104,10 @@ describe('chat error kinds', () => {
     expect(classifyChatError(403, 'liveChatDisabled')).toBe('chat-disabled');
     expect(classifyChatError(403, 'liveChatEnded')).toBe('chat-ended');
     expect(classifyChatError(404, 'liveChatNotFound')).toBe('not-live');
+    // FAISAL 2026-12-10: Google sent the 404 with an empty reason/message and
+    // the panel stuck on "YouTube error 404" — status alone must classify it.
+    expect(classifyChatError(404, '')).toBe('not-live');
+    expect(classifyChatError(404, 'anythingElse')).toBe('not-live');
     expect(classifyChatError(403, 'quotaExceeded')).toBe('quota');
     expect(classifyChatError(403, 'rateLimitExceeded')).toBe('rate');
     expect(classifyChatError(401, '')).toBe('auth');
@@ -236,7 +241,7 @@ describe('the chat poller', () => {
       throw new Error(`unexpected ${url}`);
     });
     const chat = new YouTubeChat({ broadcastId: 'B1', getToken: () => Promise.resolve('tok'), fetch: f });
-    expect(await chat.step()).toBe(WAITING_POLL_MS);
+    expect(await chat.step()).toBe(WAITING_FAST_POLL_MS);
     expect(chat.status).toBe('waiting');
     live = true;
     expect(await chat.step()).toBe(5000);
@@ -307,5 +312,42 @@ describe('the chat poller', () => {
     await stepping;
     expect(chat.getMessages()).toEqual([]);
     expect(chat.status).toBe('idle');
+  });
+});
+
+describe('chat 404 recovery (FAISAL 2026-12-10)', () => {
+  it('empty-body 404 waits calmly, re-resolves a fresh chat id, then goes live', async () => {
+    let resolved = 0;
+    const { f, calls } = fakeFetch((url) => {
+      if (url.includes('/liveBroadcasts?')) {
+        resolved += 1;
+        return { status: 200, json: { items: [{ snippet: { liveChatId: resolved === 1 ? 'DEAD' : 'CHAT9' } }] } };
+      }
+      if (url.includes('liveChatId=DEAD')) return { status: 404, json: {} };
+      return { status: 200, json: { items: [item('m1', 'A', 'hi')], pollingIntervalMillis: 5000 } };
+    });
+    const chat = new YouTubeChat({ broadcastId: 'B1', getToken: () => Promise.resolve('tok'), fetch: f });
+    expect(await chat.step()).toBe(WAITING_FAST_POLL_MS);
+    expect(chat.status).toBe('waiting');
+    expect(chat.notice).not.toContain('404');
+    expect(await chat.step()).toBe(5000);
+    expect(chat.status).toBe('live');
+    expect(calls.filter((c) => c.url.includes('/liveBroadcasts?'))).toHaveLength(2);
+    chat.stop();
+  });
+
+  it('three unclassified failures forget a stale chat id and re-resolve', async () => {
+    const { f, calls } = fakeFetch((url) => {
+      if (url.includes('/liveBroadcasts?')) return { status: 200, json: { items: [{ snippet: { liveChatId: 'CHAT9' } }] } };
+      return { status: 500, json: errBody('backendError') };
+    });
+    const chat = new YouTubeChat({ broadcastId: 'B1', liveChatId: 'STALE', getToken: () => Promise.resolve('tok'), fetch: f });
+    await chat.step();
+    await chat.step();
+    expect(await chat.step()).toBe(WAITING_FAST_POLL_MS);
+    expect(chat.status).toBe('waiting');
+    await chat.step();
+    expect(calls.some((c) => c.url.includes('/liveBroadcasts?'))).toBe(true);
+    chat.stop();
   });
 });

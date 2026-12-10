@@ -73,13 +73,13 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
 
   fun setRecord(on: Boolean) {
     recordOn = on
-    if (!on) stopRecording()
+    if (!on) stopRecordingAsync()
   }
 
   /** The Record button: record without going live. */
   fun setRecordOnly(on: Boolean) {
     recordOnly = on
-    if (on) startRecording() else if (!wantLive) stopRecording()
+    if (on) startRecording() else if (!wantLive) stopRecordingAsync()
   }
 
   private val recordListener = object : RecordController.Listener {
@@ -133,6 +133,18 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     }
   }
 
+  /** Tap-path stop: muxer drain off the main thread (ANR guard, 2026-12-10). */
+  private fun stopRecordingAsync() {
+    if (!camera.isRecording) return
+    replaySeconds = 0
+    Thread {
+      try {
+        camera.stopRecord()
+      } catch (_: Exception) {
+      }
+    }.start()
+  }
+
   private fun stopRecording() {
     if (!camera.isRecording) return
     replaySeconds = 0
@@ -169,11 +181,25 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
   }
   private var previousPiece: Triple<String, Long, Long>? = null
 
+  private val restartInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+
   private fun restartRecording(triesLeft: Int) {
     if (released || (!recordOnly && !wantLive)) return
     if (camera.isRecording) return
-    startRecording()
-    if (!camera.isRecording && triesLeft > 0) main.postDelayed({ restartRecording(triesLeft - 1) }, 200)
+    if (!restartInFlight.compareAndSet(false, true)) return
+    // Preparing encoders and starting the muxers can block for seconds on a
+    // busy phone; on the main thread that is an ANR (FAISAL, 2026-12-10:
+    // Replay tap froze the app). The retry clock stays on main.
+    Thread {
+      try {
+        startRecording()
+      } finally {
+        restartInFlight.set(false)
+      }
+      if (!camera.isRecording && triesLeft > 0 && !released) {
+        main.postDelayed({ restartRecording(triesLeft - 1) }, 200)
+      }
+    }.start()
   }
 
   private var replayAsk = ""
@@ -260,13 +286,21 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     replayGeneration++
     onReplay(mapOf("state" to "preparing"))
     replaySeconds = seconds.coerceIn(3, 30)
-    try {
-      camera.stopRecord()
-    } catch (e: Exception) {
-      replaySeconds = 0
-      replayBusy = false
-      onReplay(mapOf("state" to "failed", "message" to (e.message ?: "")))
-    }
+    // stopRecord drains both muxers and (not live) tears the encoders down;
+    // synchronously on the main thread it froze the app into an ANR on the
+    // Replay tap (FAISAL, 2026-12-10). The piece-closed callback already
+    // posts back to main, so nothing downstream changes thread.
+    Thread {
+      try {
+        camera.stopRecord()
+      } catch (e: Exception) {
+        main.post {
+          replaySeconds = 0
+          replayBusy = false
+          onReplay(mapOf("state" to "failed", "message" to (e.message ?: "")))
+        }
+      }
+    }.start()
   }
   private var replayBusy = false
 
