@@ -119,40 +119,18 @@ describe('recording pieces', () => {
     expect(store.getMatch('m1')?.recordings).toEqual([{ path: '/a.mp4', start: 1000, end: 8000 }]);
   });
 
-  it('clean pieces are booked in parallel and never close the main piece (or the other way round)', async () => {
-    seed([{ path: '/m.mp4', start: 1000 }]);
-    const store = await import('../src/store/matches');
-    await store.loadMatches();
-    // The clean twin starts a breath after the main piece: the main piece stays open.
-    await store.noteRecording('m1', '/m-clean.mp4', 1100, 'started', 'clean');
-    expect(store.getMatch('m1')?.recordings).toEqual([
+  it('a new sole-recording piece closes any legacy piece left open', async () => {
+    seed([
       { path: '/m.mp4', start: 1000 },
       { path: '/m-clean.mp4', start: 1100, kind: 'clean' },
     ]);
-    // The next main piece starts while the clean one is still open: it stays open too.
+    const store = await import('../src/store/matches');
+    await store.loadMatches();
     await store.noteRecording('m1', '/m2.mp4', 5000, 'started');
     expect(store.getMatch('m1')?.recordings).toEqual([
       { path: '/m.mp4', start: 1000, end: 5000 },
-      { path: '/m-clean.mp4', start: 1100, kind: 'clean' },
+      { path: '/m-clean.mp4', start: 1100, end: 5000, kind: 'clean' },
       { path: '/m2.mp4', start: 5000 },
-    ]);
-    // A clean stop stamps its own piece by path and leaves the main one alone.
-    await store.noteRecording('m1', '/m-clean.mp4', 6000, 'stopped', 'clean');
-    expect(store.getMatch('m1')?.recordings).toEqual([
-      { path: '/m.mp4', start: 1000, end: 5000 },
-      { path: '/m-clean.mp4', start: 1100, end: 6000, kind: 'clean' },
-      { path: '/m2.mp4', start: 5000 },
-    ]);
-  });
-
-  it('a new clean piece closes a stale open clean piece at its start', async () => {
-    seed([{ path: '/old-clean.mp4', start: 1000, kind: 'clean' }]);
-    const store = await import('../src/store/matches');
-    await store.loadMatches();
-    await store.noteRecording('m1', '/new-clean.mp4', 4000, 'started', 'clean');
-    expect(store.getMatch('m1')?.recordings).toEqual([
-      { path: '/old-clean.mp4', start: 1000, end: 4000, kind: 'clean' },
-      { path: '/new-clean.mp4', start: 4000, kind: 'clean' },
     ]);
   });
 

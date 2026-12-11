@@ -52,6 +52,12 @@ export function CameraStudio({ match }: { match: StoredMatch }) {
   useEffect(() => {
     modelRef.current = model;
   }, [model]);
+  // Same for the scoreboard size: the canvas fallback bar must honour
+  // Chhota/Bara (fit-capped) exactly like the captured picture does.
+  const boardFactorRef = useRef(boardSize.factor);
+  useEffect(() => {
+    boardFactorRef.current = boardSize.factor;
+  }, [boardSize.factor]);
   // The canvas fallback's flip window: the model's event describes the last ball
   // forever, so the fallback bar may only show it for a few seconds after the ball
   // that caused it — the same timing the RN bar applies itself.
@@ -175,7 +181,7 @@ export function CameraStudio({ match }: { match: StoredMatch }) {
       if (overlayImg.current) ctx.drawImage(overlayImg.current, 0, 0, FRAME.w, FRAME.h);
       else {
         const m = modelRef.current;
-        drawScore(ctx, now < flipUntil.current ? m : { ...m, event: null }, logoImg.current);
+        drawScore(ctx, now < flipUntil.current ? m : { ...m, event: null }, logoImg.current, boardFactorRef.current);
       }
       frame = requestAnimationFrame(draw);
     };

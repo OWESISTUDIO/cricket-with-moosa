@@ -52,9 +52,11 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
   private val onFeed by EventDispatcher<Map<String, Any?>>()
 
   /*
-   * Recording: the match (with the scoreboard) goes to the phone while live, or on its own with
-   * the Record button. It is written in pieces: asking for a replay closes the current piece (so
-   * it can be read) and starts the next one at once.
+   * Recording: ONE clean camera-only recording goes to the phone while live, or
+   * on its own with the Record button. The scoreboard/graphics picture is only
+   * streamed, never recorded locally. The clean recording is written in pieces:
+   * asking for a replay closes the current piece (so it can be read) and starts
+   * the next one at once.
    */
   private var recordOn = true
   private var recordOnly = false
@@ -65,6 +67,12 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
   private var replaySeconds = 0
   private var replayGeneration = 0
   private var restartAfterReplayCancel = false
+  private var restartAfterRecordingFailure = false
+  /** A mid-piece recording failure being recovered by restarting a fresh piece.
+   *  The app is only told (and warned) if the restart cannot get recording
+   *  going again — a recovered hiccup must not flash a "recording failed"
+   *  warning for a span that is, in fact, being recorded again. */
+  private var pendingRecordFailure: String? = null
   private var replaySlow = true
   private var replayFilter: SurfaceFilterRender? = null
   private var replayPlayer: MediaPlayer? = null
@@ -73,30 +81,23 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
 
   fun setRecord(on: Boolean) {
     recordOn = on
-    if (!on) stopRecording()
+    if (!on) stopRecordingAsync()
   }
 
   /** The Record button: record without going live. */
   fun setRecordOnly(on: Boolean) {
     recordOnly = on
-    if (on) startRecording() else if (!wantLive) stopRecording()
-  }
-
-  private val recordListener = object : RecordController.Listener {
-    override fun onStatusChange(status: RecordController.Status) {
-      if (status == RecordController.Status.STOPPED) main.post { pieceClosed() }
-    }
+    if (on) startRecording() else if (!wantLive) stopRecordingAsync()
   }
 
   /*
-   * The clean recording rides alongside the main one (see CleanRecorder): the camera's
-   * single record-controller slot holds a tee that feeds the main recording as before
-   * and the clean one beside it, and a tap filter at the bottom of the GL chain feeds
-   * the clean encoder the camera's own graded picture. Its events go to the app as
-   * onRecord with kind "clean", so its pieces are booked in parallel with the main ones.
+   * The sole local recording (see CleanRecorder): the camera's single
+   * record-controller slot discards the composited stream frames, and a tap
+   * filter at the bottom of the GL chain feeds the recording encoder the main
+   * camera's own graded picture. There is no second/composited recording.
    */
   private val cleanRecorder = CleanRecorder()
-  private val teeRecorder = TeeRecordController(cleanRecorder)
+  private val cleanOnlyRecorder = CleanOnlyRecordController(cleanRecorder)
   private var tapFilter: CleanTapFilter? = null
 
   private fun startRecording() {
@@ -104,33 +105,47 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     if (!recordOn || camera.isRecording || !camera.isOnPreview) return
     // After a piece closed while not live, the library had shut the encoders: prepare them again.
     if (!camera.isStreaming && !prepare()) {
-      onRecord(mapOf("state" to "failed", "path" to "", "at" to System.currentTimeMillis().toDouble(), "message" to "encoder"))
+      // During failure recovery the restart loop owns the warning (it emits
+      // once, only if every attempt fails); don't warn per attempt.
+      if (pendingRecordFailure == null) {
+        onRecord(mapOf("state" to "failed", "path" to "", "at" to System.currentTimeMillis().toDouble(), "message" to "encoder"))
+      }
       return
     }
     try {
       val dir = context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: context.filesDir
       dir.mkdirs()
       val path = java.io.File(dir, "match-${System.currentTimeMillis()}.mp4").absolutePath
-      // The clean twin of this piece matches it: same size, frame rate and bitrate
-      // class as the recording the camera was actually prepared with (see
-      // prepareVideo) — the achieved rate, which may be a fallback below the ask.
+      // Full stream quality first: same size, achieved frame rate and bitrate
+      // class as the picture the camera was actually prepared with (see
+      // prepareVideo). CleanRecorder keeps a smaller-size fallback only for a
+      // phone that refuses the recording encoder at full size.
       cleanRecorder.configure(size.first, size.second, preparedFps, if (size.first >= 1920) 4_500_000 else 2_500_000, CameraHelper.getCameraOrientation(context))
-      camera.startRecord(path, recordListener)
       recordPath = path
       recordStart = System.currentTimeMillis()
+      // Throws with the native reason if the sole recording cannot start; the
+      // catch below reports that as a recording failure, honestly.
+      camera.startRecord(path, null as RecordController.Listener?)
+      // Recording is running again: any failure being recovered is over.
+      pendingRecordFailure = null
       onRecord(mapOf("state" to "started", "path" to path, "at" to recordStart.toDouble()))
-      // The tee started the clean piece inside startRecord; report it (or its
-      // failure) so the app books the clean piece alongside this one.
-      val cleanPath = cleanRecorder.currentPath()
-      if (cleanPath != null) {
-        onRecord(mapOf("state" to "started", "kind" to "clean", "path" to cleanPath, "at" to recordStart.toDouble()))
-      }
-      cleanRecorder.takeStartFailure()?.let { message ->
-        onRecord(mapOf("state" to "failed", "kind" to "clean", "path" to "", "at" to System.currentTimeMillis().toDouble(), "message" to message))
-      }
     } catch (e: Exception) {
-      onRecord(mapOf("state" to "failed", "path" to "", "at" to System.currentTimeMillis().toDouble(), "message" to (e.message ?: "")))
+      if (pendingRecordFailure == null) {
+        onRecord(mapOf("state" to "failed", "path" to "", "at" to System.currentTimeMillis().toDouble(), "message" to (e.message ?: "")))
+      }
     }
+  }
+
+  /** Tap-path stop: muxer drain off the main thread (ANR guard, 2026-12-10). */
+  private fun stopRecordingAsync() {
+    if (!camera.isRecording) return
+    replaySeconds = 0
+    Thread {
+      try {
+        camera.stopRecord()
+      } catch (_: Exception) {
+      }
+    }.start()
   }
 
   private fun stopRecording() {
@@ -143,10 +158,9 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
   }
 
   /** A piece is written and closed: tell the app, and if a replay was asked, carry on with it. */
-  private fun pieceClosed() {
-    val path = recordPath
+  private fun pieceClosed(path: String, end: Long) {
+    if (path != recordPath) return
     val start = recordStart
-    val end = System.currentTimeMillis()
     val prev = lastPiece
     if (prev != null && prev.first != path) previousPiece = prev
     lastPiece = Triple(path, start, end)
@@ -165,15 +179,61 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     } else if (restartAfterReplayCancel) {
       restartAfterReplayCancel = false
       if (recordOnly || wantLive) restartRecording(15)
+    } else if (restartAfterRecordingFailure) {
+      restartAfterRecordingFailure = false
+      // Restart a fresh piece after a mid-piece failure, retrying while the
+      // preview/encoders settle (coming back from the background, the preview
+      // may not be up yet — a single attempt then used to give up and leave
+      // the rest of the match unrecorded). The warning is emitted by the
+      // restart loop only if recording truly cannot resume.
+      if (recordOn && (recordOnly || wantLive)) restartRecording(25)
+      else pendingRecordFailure = null
     }
   }
   private var previousPiece: Triple<String, Long, Long>? = null
 
+  private val restartInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+
   private fun restartRecording(triesLeft: Int) {
-    if (released || (!recordOnly && !wantLive)) return
-    if (camera.isRecording) return
-    startRecording()
-    if (!camera.isRecording && triesLeft > 0) main.postDelayed({ restartRecording(triesLeft - 1) }, 200)
+    if (released || (!recordOnly && !wantLive)) {
+      pendingRecordFailure = null
+      return
+    }
+    if (camera.isRecording) {
+      pendingRecordFailure = null
+      return
+    }
+    if (!restartInFlight.compareAndSet(false, true)) {
+      // Another restart is already running; check back instead of dropping
+      // this one (a dropped recovery restart left recording dead).
+      if (triesLeft > 0) main.postDelayed({ restartRecording(triesLeft - 1) }, 200)
+      return
+    }
+    // Preparing encoders and starting the muxers can block for seconds on a
+    // busy phone; on the main thread that is an ANR (FAISAL, 2026-12-10:
+    // Replay tap froze the app). The retry clock stays on main.
+    Thread {
+      try {
+        startRecording()
+      } finally {
+        restartInFlight.set(false)
+      }
+      if (camera.isRecording) {
+        pendingRecordFailure = null
+      } else if (triesLeft > 0 && !released) {
+        main.postDelayed({ restartRecording(triesLeft - 1) }, 200)
+      } else {
+        // Recovery truly failed: now the app gets the honest warning, once,
+        // with the original reason.
+        val pending = pendingRecordFailure
+        pendingRecordFailure = null
+        if (pending != null && !released) {
+          main.post {
+            onRecord(mapOf("state" to "failed", "path" to "", "at" to System.currentTimeMillis().toDouble(), "message" to pending))
+          }
+        }
+      }
+    }.start()
   }
 
   private var replayAsk = ""
@@ -236,8 +296,8 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     // File mode (break highlights, item 33): the app has already cut the reel
     // with the highlights cutter, so there is nothing to cut and the recording
     // does NOT stop — the file plays over the picture through the same play()
-    // path a cut replay uses, and the recording underneath keeps the break
-    // (slate + reel) for the full-match video.
+    // path a cut replay uses. The clean recording underneath keeps only the
+    // camera picture — the slate/reel graphics are stream-only, never local.
     val file = j.optString("file", "")
     if (file.isNotEmpty()) {
       if (adVideoFilter != null || lastAdVideoId.isNotEmpty()) endAdVideo()
@@ -260,35 +320,40 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     replayGeneration++
     onReplay(mapOf("state" to "preparing"))
     replaySeconds = seconds.coerceIn(3, 30)
-    try {
-      camera.stopRecord()
-    } catch (e: Exception) {
-      replaySeconds = 0
-      replayBusy = false
-      onReplay(mapOf("state" to "failed", "message" to (e.message ?: "")))
-    }
+    // stopRecord drains the recording muxer and (not live) tears the encoders down;
+    // synchronously on the main thread it froze the app into an ANR on the
+    // Replay tap (FAISAL, 2026-12-10). The piece-closed callback already
+    // posts back to main, so nothing downstream changes thread.
+    Thread {
+      try {
+        camera.stopRecord()
+      } catch (e: Exception) {
+        main.post {
+          replaySeconds = 0
+          replayBusy = false
+          onReplay(mapOf("state" to "failed", "message" to (e.message ?: "")))
+        }
+      }
+    }.start()
   }
   private var replayBusy = false
 
   /**
-   * The replay window as cut ranges, chosen span by span: wherever a clean piece
-   * covers the window its file is used — the camera-only recording holds the action
-   * itself, even for the seconds an ad covered the live picture — and wherever it
-   * does not (no clean recording, or a span it failed on), the main piece covering
-   * that span is used, exactly as replays were cut before the clean recording
-   * existed. Returns (path, [from, to] offsets into that file) in window order.
+   * The replay window as cut ranges from the sole clean recording. A span with
+   * no clean piece (recording failed or was off) is simply absent — there is
+   * no composited recording to fall back to and burn graphics into the replay.
+   * Returns (path, [from, to] offsets into that file) in window order.
    */
-  private fun sourceParts(start: Long, end: Long, clean: List<Triple<String, Long, Long>>, mainPieces: List<Triple<String, Long, Long>>): List<Pair<String, List<Pair<Long, Long>>>> {
+  private fun sourceParts(start: Long, end: Long, pieces: List<Triple<String, Long, Long>>): List<Pair<String, List<Pair<Long, Long>>>> {
     val starts = HashMap<String, Long>()
-    for (p in clean + mainPieces) starts.putIfAbsent(p.first, p.second)
+    for (p in pieces) starts.putIfAbsent(p.first, p.second)
     val byPath = LinkedHashMap<String, MutableList<Pair<Long, Long>>>()
     var t = start
     while (t < end) {
-      val piece = clean.firstOrNull { t >= it.second && t < it.third }
-        ?: mainPieces.firstOrNull { t >= it.second && t < it.third }
+      val piece = pieces.firstOrNull { t >= it.second && t < it.third }
       if (piece == null) {
-        // A gap in both recordings: jump to the next piece that starts, or give up.
-        val next = (clean + mainPieces).map { it.second }.filter { it > t }.minOrNull() ?: break
+        // A gap in the recording: jump to the next piece that starts, or give up.
+        val next = pieces.map { it.second }.filter { it > t }.minOrNull() ?: break
         t = next
         continue
       }
@@ -308,9 +373,9 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
   /**
    * The pieces an extractor can actually read, waiting a little for any still
    * being finished: a muxer can report a piece closed a breath before its file
-   * is a complete MP4, and a clean piece that never got frames stays an empty
-   * shell forever. Pieces that never become readable are dropped, so
-   * sourceParts falls back to the other recording for their spans.
+   * is a complete MP4, and a piece that never got frames stays an empty shell
+   * forever. Pieces that never become readable are dropped; their spans are
+   * absent from the replay rather than replaced by a graphics recording.
    */
   private fun readablePieces(pieces: List<Triple<String, Long, Long>>, waitMs: Long): List<Triple<String, Long, Long>> {
     val deadline = System.currentTimeMillis() + waitMs
@@ -353,15 +418,12 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
       val piece = lastPiece ?: throw IllegalStateException("no recording")
       val end = if (replayEndAt in (piece.second - 60_000)..piece.third) replayEndAt - 400 else piece.third
       val start = end - seconds * 1000L
-      // The clean pieces of the same span: the replay is cut from them wherever
-      // they reach, so a moment an ad covered live replays as the action itself.
-      // Both sets are first waited on and filtered to files an extractor can
-      // open (see readablePieces): an unreadable clean piece no longer kills
-      // the replay — its span falls back to the main piece, as designed — and
-      // an unfinished main piece gets a few seconds to become readable.
-      val mainPieces = readablePieces(listOfNotNull(previousPiece, piece), 2500)
-      val clean = readablePieces(cleanRecorder.closedPieces(2500), 1200)
-      val parts = sourceParts(start, end, clean, mainPieces)
+      // The sole clean recording is the replay source, so a moment an ad
+      // covered live replays as the action itself. Pieces are waited on and
+      // filtered to files an extractor can open (see readablePieces); an
+      // unreadable piece's span is absent, never replaced by graphics.
+      val pieces = readablePieces(listOfNotNull(previousPiece, piece), 2500)
+      val parts = sourceParts(start, end, pieces)
       if (parts.isEmpty()) throw IllegalStateException(replayNotReady)
       val out = java.io.File(context.cacheDir, "replay-${System.currentTimeMillis()}.mp4").absolutePath
       Highlights.makeMany(parts, out)
@@ -381,7 +443,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     }
   }
 
-  /** Plays the replay over the camera picture (on screen, in the live and in the recording). */
+  /** Plays the replay over the camera picture (on screen and in the live; the clean local recording keeps the camera picture underneath). */
   private fun play(path: String, generation: Int) {
     val atCover: () -> Unit = {
       if (generation == replayGeneration) startReplayVideo(path, generation)
@@ -454,9 +516,9 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
       })
       replayFilter = filter
       // Above the grade filters (a replay is a recording of the already-graded
-      // stream, so grading it again would double the effect) and under the
+      // camera picture, so grading it again would double the effect) and under the
       // scoreboard filter, so the score (and the REPLAY tag) stay on top.
-      // The +1 is the clean-recording tap at the bottom of the chain.
+      // The +1 is the recording tap at the bottom of the chain.
       camera.getGlInterface().addFilter(GRADE_FILTERS + 1 + if (feedFilter != null) 1 else 0, filter)
       filter.setScale(100f, 100f)
       filter.setPosition(0f, 0f)
@@ -657,7 +719,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     })
     feedFilter = filter
     try {
-      // Index 1: above the clean-recording tap (index 0, whose input must stay the
+      // Index 1: above the recording tap (index 0, whose input must stay the
       // main camera's own picture), under the grade filters. If the chain is not
       // built yet the tap is not there either; attachOverlay() rebuilds the chain
       // in the right order when the preview starts.
@@ -1004,14 +1066,29 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     keepScreenOn = true
     addView(glView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     camera = MultiCamera2(glView, arrayOf(checker(0), checker(1)), null, null, null)
-    // Every recording is written twice from here on: the main MP4 as before, and the
-    // clean camera-only MP4 beside it (see TeeRecordController / CleanRecorder).
-    camera.setRecordController(teeRecorder)
+    // One local recording only: the clean camera-only MP4. The composited
+    // stream picture is discarded by the record controller, never muxed.
+    camera.setRecordController(cleanOnlyRecorder)
     cleanRecorder.onPieceClosed = { path, end ->
-      main.post { onRecord(mapOf("state" to "stopped", "kind" to "clean", "path" to path, "at" to end.toDouble())) }
+      main.post { pieceClosed(path, end) }
     }
     cleanRecorder.onFailed = { message ->
-      main.post { onRecord(mapOf("state" to "failed", "kind" to "clean", "path" to "", "at" to System.currentTimeMillis().toDouble(), "message" to message)) }
+      main.post {
+        if (!released && recordOn && (recordOnly || wantLive) && replaySeconds == 0) {
+          // Recover first: pieceClosed restarts a fresh piece, and the app is
+          // warned only if that cannot get recording running again.
+          restartAfterRecordingFailure = true
+          pendingRecordFailure = message
+          // If the piece already closed before this ran, pieceClosed will not
+          // come again to trigger the restart — start it here.
+          if (cleanRecorder.currentPath() == null && !camera.isRecording) {
+            restartAfterRecordingFailure = false
+            restartRecording(25)
+          }
+        } else {
+          onRecord(mapOf("state" to "failed", "path" to "", "at" to System.currentTimeMillis().toDouble(), "message" to message))
+        }
+      }
     }
     // A file's own sound (ad video, replay) reaches the stream through the mic path — see FileAudioFeed.
     camera.setCustomAudioEffect(fileAudio.effect)
@@ -1239,9 +1316,9 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
   private var fps = 30
 
   /** The frame rate prepare() actually achieved — the asked rate, or the fallback
-   *  rung that worked. The clean recording is configured with this, never with the
-   *  asked rate: on a phone that fell back to 30, a clean encoder started at 60
-   *  would fail (or mislabel its frames) and the clean recording would be lost. */
+   *  rung that worked. The recording is configured with this, never with the
+   *  asked rate: on a phone that fell back to 30, a recording encoder started
+   *  at 60 would fail (or mislabel its frames) and the recording would be lost. */
   private var preparedFps = 30
 
   /** 30 or 60 frames per second (the app's Settings choice). Same rule as quality:
@@ -1736,7 +1813,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
 
   /**
    * Puts the grade filters and score overlay on whatever the camera is drawing into now.
-   * Chain order (first drawn = bottom): the clean-recording tap, the second camera's
+   * Chain order (first drawn = bottom): the recording tap, the second camera's
    * feed, the five grade filters (brightness, exposure, contrast, saturation,
    * temperature), the replay, a sponsor ad (matte, then video), and the scoreboard
    * last — on top, ungraded. The tap sits under everything so its input is always
@@ -1826,6 +1903,12 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
         attachOverlay()
       } catch (e: Exception) {
         emit("failed", 0, "Preview did not come back: ${e.message}")
+      }
+      // Back from the background (e.g. a quick trip to the YouTube app): if
+      // the recording died while away, get a fresh piece going instead of
+      // leaving the rest of the match unrecorded.
+      if (recordOn && wantLive && replaySeconds == 0 && !camera.isRecording) {
+        restartRecording(25)
       }
       return
     }

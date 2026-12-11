@@ -36,6 +36,25 @@ describe('score bar on the stream', () => {
     expect(m.chips.map((c) => c.label)).toEqual(['4', '1', 'Wd']);
   });
 
+  it('at the over break the chips clear instead of showing the old bowler’s balls under the new bowler', () => {
+    const two: MatchSetup = { ...setup, overs: 2 };
+    const events: MatchEvent[] = [
+      open,
+      ball(4, { boundary: true }), ball(4, { boundary: true }), ball(4, { boundary: true }),
+      ball(1), ball(6, { boundary: true }), ball(6, { boundary: true }),
+      { type: 'bowler', player: 'B2' },
+    ];
+    const st = replay(two, events);
+    const m = scoreModel(st, 'arrow', ['#1e7a4c', '#2563a8']);
+    expect(m.overs).toBe('1.0 / 2');
+    expect(m.bowler?.name).toBe('B 2');
+    expect(m.bowler?.figures).toBe('0-0 (0.0)');
+    expect(m.chips).toEqual([]);
+    // The new over's first ball starts the chips again.
+    const st2 = replay(two, [...events, ball(1)]);
+    expect(scoreModel(st2, 'arrow', ['#1e7a4c', '#2563a8']).chips.map((c) => c.label)).toEqual(['1']);
+  });
+
   it('celebrates the six that ends the first innings, though the second has begun', () => {
     const st = play([open, ball(0), ball(0), ball(0), ball(0), ball(0), ball(6, { boundary: true })]);
     expect(st.innings).toHaveLength(2);
@@ -342,5 +361,17 @@ describe('in-bar event, truck milestone and duck (2026-12-07 graphics batch)', (
     expect(m.target).toBeNull();
     expect(m.powerplay).toBe(true);
     expect(m.layout).toBe('psl');
+  });
+});
+
+describe('Arrow design model (FAISAL 2026-12-10: names missing on camera screen)', () => {
+  it('carries batter and bowler names plus unwrapped figures for all three renderers', () => {
+    const st = play([open, ball(4, { boundary: true }), ball(1), ball(2)]);
+    const m = scoreModel(st, 'arrow', ['#1e7a4c', '#2563a8']);
+    expect(m.layout).toBe('arrow');
+    expect(m.batters.map((b) => b.name)).toEqual(['A 2', 'A 1']);
+    expect(m.batters.every((b) => b.name.length > 0)).toBe(true);
+    expect(m.bowler?.name).toBe('B 1');
+    expect(m.bowler?.figures).toBe('0-7 (0.3)');
   });
 });

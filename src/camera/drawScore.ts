@@ -1,4 +1,5 @@
 import type { Chip, Moment, RotFact, ScoreModel } from '@/design/scoreModel';
+import { painterBarFitScale } from '@/design/scoreboardSize';
 import { broadcastColour, readableOn, shadeHex } from '@/design/themes';
 
 /**
@@ -54,7 +55,29 @@ function chip(ctx: CanvasRenderingContext2D, c: Chip, x: number, y: number, size
   return w;
 }
 
-export function drawScore(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasImageSource | null): void {
+/**
+ * The bar, fit-scaled about the frame's bottom-centre: the painters'
+ * widest design (Arrow) spans 1256 of the 1280 frame — far wider than
+ * the app-drawn bar this fallback replaces — so the raw drawing grew
+ * and clipped its badges, and Bara pushed it out of the frame entirely
+ * (FAISAL, 2026-12-11). painterBarFitScale normalises Normal to the
+ * app bar's 1100 span and caps every size at a safe 1224. Mirrors
+ * ScorePainter.kt.
+ */
+export function drawScore(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasImageSource | null, barScale = 1): void {
+  const fit = painterBarFitScale(barScale);
+  ctx.save();
+  ctx.translate(FRAME.w / 2, FRAME.h);
+  ctx.scale(fit, fit);
+  ctx.translate(-FRAME.w / 2, -FRAME.h);
+  try {
+    drawScoreInner(ctx, m, logo);
+  } finally {
+    ctx.restore();
+  }
+}
+
+function drawScoreInner(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasImageSource | null): void {
   // The TV bug has its own construction (round badges, black centre block, orange line).
   if (m.layout === 'tvbug') {
     drawTvBug(ctx, m);
@@ -763,7 +786,8 @@ function factLineC(ctx: CanvasRenderingContext2D, m: ScoreModel, slots: number, 
     ctx.font = font(800, size);
     const w = ctx.measureText(t).width;
     if (fx > x && fx + w > limitX) break;
-    factC(ctx, t, fx, baseline, size, labelC, valueC);
+    // Even the first fact must end by limitX (the bar's edge).
+    factC(ctx, fx + w > limitX ? fitText(ctx, t, Math.max(0, limitX - fx)) : t, fx, baseline, size, labelC, valueC);
     fx += w + 20;
   }
 }
@@ -6727,7 +6751,7 @@ function drawArrow(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasIm
   }
   // Gold dividers.
   ctx.fillStyle = 'rgba(227,179,65,0.4)';
-  for (const dx of [344, 608, 892, 1012, 1068]) ctx.fillRect(dx, 586, 1, 76);
+  for (const dx of [344, 608, 868, 1012, 1068]) ctx.fillRect(dx, 586, 1, 76);
   // The batters.
   m.batters.forEach((b, i) => {
     const y = 610 + i * 38;
@@ -6742,7 +6766,7 @@ function drawArrow(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasIm
     }
     ctx.font = font(b.onStrike ? 900 : 600, 17);
     ctx.fillStyle = '#FFFFFF';
-    ctx.fillText(fitText(ctx, b.name.toUpperCase(), 150), 374, y);
+    ctx.fillText(fitText(ctx, b.name.toUpperCase(), 168), 374, y);
     ctx.font = font(600, 12.5);
     ctx.fillStyle = p.muted;
     ctx.textAlign = 'right';
@@ -6771,18 +6795,21 @@ function drawArrow(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasIm
   ctx.textAlign = 'center';
   ctx.fillText('THIS OVER', 750, 566);
   ctx.textAlign = 'left';
-  const shownChips = m.chips.slice(-6);
-  shownChips.forEach((c, i) => {
-    ballDiscC(ctx, c, 750 - (shownChips.length - 1) * 18.5 + i * 37, 628, 16, p);
+  // Every ball of the over (wides included), one row inside the zone.
+  const nChips = m.chips.length;
+  const spacing = nChips > 1 ? Math.min(37, 208 / (nChips - 1)) : 37;
+  const radius = Math.max(9, Math.min(16, spacing / 2 - 2));
+  m.chips.forEach((c, i) => {
+    ballDiscC(ctx, c, 750 - ((nChips - 1) * spacing) / 2 + i * spacing, 628, radius, p);
   });
   // The bowler block.
-  disc3dC(ctx, 916, 600, 10, oc, m.opponent);
-  ctx.font = font(800, 14.5);
+  disc3dC(ctx, 892, 600, 10, oc, m.opponent);
   ctx.fillStyle = '#FFFFFF';
-  ctx.fillText(fitText(ctx, (m.bowler?.name ?? m.opponentName).toUpperCase(), 72), 934, 608);
+  ctx.font = font(800, 15.5);
+  ctx.fillText(fitText(ctx, (m.bowler?.name ?? m.opponentName).toUpperCase(), 94), 910, 608);
   if (m.bowler) {
     ctx.font = font(900, 15);
-    ctx.fillText(m.bowler.figures, 904, 646);
+    ctx.fillText(m.bowler.figures, 880, 646);
   }
   // CRR + RRR cells.
   ctx.textAlign = 'center';
@@ -6799,22 +6826,27 @@ function drawArrow(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasIm
   ctx.fillStyle = '#FFFFFF';
   ctx.fillText(fitText(ctx, rrrValue, 40), 1094, 634);
   ctx.textAlign = 'left';
-  // The hanging Target tab.
+  // The hanging Target tab: grows with its text (a long toss line) but
+  // never past the bar's span; text shrinks to fit inside (FAISAL, 2026-12-11).
+  ctx.font = font(900, 16);
+  const hangTextW = ctx.measureText(hangText).width;
+  const hangW = Math.min(700, Math.max(164, hangTextW + 44));
+  const hangX = 750 - hangW / 2;
   ctx.beginPath();
-  ctx.moveTo(668, 678);
-  ctx.lineTo(832, 678);
-  ctx.lineTo(814, 704);
-  ctx.lineTo(686, 704);
+  ctx.moveTo(hangX, 678);
+  ctx.lineTo(hangX + hangW, 678);
+  ctx.lineTo(hangX + hangW - 18, 704);
+  ctx.lineTo(hangX + 18, 704);
   ctx.closePath();
   ctx.fillStyle = '#0A0F16';
   ctx.fill();
   ctx.lineWidth = 1.4;
   ctx.strokeStyle = gold;
   ctx.stroke();
-  ctx.font = font(900, 16);
+  if (hangTextW > hangW - 44 && hangTextW > 0) ctx.font = font(900, (16 * (hangW - 44)) / hangTextW);
   ctx.fillStyle = gold;
   ctx.textAlign = 'center';
-  ctx.fillText(fitText(ctx, hangText, 150), 750, 698);
+  ctx.fillText(fitText(ctx, hangText, hangW - 40), 750, 698);
   ctx.textAlign = 'left';
 }
 

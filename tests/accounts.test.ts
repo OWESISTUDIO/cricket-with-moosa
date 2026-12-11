@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { META, META_GRAPH_VERSION } from '../src/accounts/config';
 import { AccountError, accountText } from '../src/accounts/errors';
 import { checkFacebookResume, facebookTargets, isFbTargetExpired, resumeFacebook, startFacebook, type FbTarget } from '../src/accounts/facebookApi';
-import { checkYouTubeResume, resumeYouTube, startYouTube } from '../src/accounts/youtubeApi';
+import { checkYouTubeResume, resumeYouTube, startYouTube, youTubeViewers } from '../src/accounts/youtubeApi';
 
 interface Call {
   url: string;
@@ -263,5 +263,24 @@ describe('account messages', () => {
       }
     }
     expect(accountText('Facebook', new TypeError('Network request failed'))).toContain('internet');
+  });
+});
+
+describe('YouTube viewer count', () => {
+  it('reads concurrentViewers from liveStreamingDetails of the broadcast video', async () => {
+    const { f, calls } = fakeFetch([
+      ['/videos?part=liveStreamingDetails&id=B1', 200, { items: [{ liveStreamingDetails: { concurrentViewers: '17' } }] }],
+    ]);
+    await expect(youTubeViewers('B1', 'tok', f)).resolves.toBe(17);
+    expect(calls[0].method).toBe('GET');
+  });
+
+  it('is null (never throws) when YouTube omits the count or the read fails', async () => {
+    const omitted = fakeFetch([['/videos?', 200, { items: [{ liveStreamingDetails: {} }] }]]);
+    await expect(youTubeViewers('B1', 'tok', omitted.f)).resolves.toBeNull();
+    const failed = fakeFetch([['/videos?', 403, { error: { message: 'quota' } }]]);
+    await expect(youTubeViewers('B1', 'tok', failed.f)).resolves.toBeNull();
+    const empty = fakeFetch([['/videos?', 200, { items: [] }]]);
+    await expect(youTubeViewers('B1', 'tok', empty.f)).resolves.toBeNull();
   });
 });

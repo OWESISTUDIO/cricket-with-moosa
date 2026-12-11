@@ -78,31 +78,34 @@ export function rankVideoMatches(matches: readonly VideoCarrier[], sizes: Readon
 }
 
 /**
- * The closed main pieces of a match's recording, in the order they were recorded.
- * Only the main recording is ever played, saved or shared as one video; the clean
- * pieces are an internal source for replays and highlights, never a video of their
- * own. A piece still being written (no end) cannot be cut or played, so it is left
- * out — the same set saveFullVideo joins.
+ * The closed pieces that make up a match's saved video, in recording order.
+ * Current matches have one clean camera-only recording, booked as ordinary
+ * pieces. Legacy dual-recording matches also have parallel `kind: 'clean'`
+ * pieces covering the same spans; joining both sets would duplicate the
+ * match, so ordinary pieces win when they exist (that is also the set those
+ * matches always saved). A match holding only legacy clean pieces uses them.
+ * A piece still being written (no end) cannot be cut or played, so it is
+ * left out — the same set saveFullVideo joins.
  */
-export function mainPieces(m: VideoCarrier): Recording[] {
-  return (m.recordings ?? [])
-    .filter((r) => r.kind !== 'clean' && r.end != null && r.end > r.start && !!r.path)
-    .sort((a, b) => a.start - b.start);
+export function recordingPieces(m: VideoCarrier): Recording[] {
+  const closed = (m.recordings ?? []).filter((r) => r.end != null && r.end > r.start && !!r.path);
+  const ordinary = closed.filter((r) => r.kind !== 'clean');
+  return (ordinary.length ? ordinary : closed).sort((a, b) => a.start - b.start);
 }
 
-/** The cutter plan that joins a match's main pieces into one whole-match video. */
+/** The cutter plan that joins a match's recording pieces into one whole-match video. */
 export function fullVideoPlan(m: VideoCarrier): { path: string; segments: [number, number][] }[] {
-  return mainPieces(m).map((r) => ({ path: r.path, segments: [[0, (r.end ?? r.start) - r.start]] as [number, number][] }));
+  return recordingPieces(m).map((r) => ({ path: r.path, segments: [[0, (r.end ?? r.start) - r.start]] as [number, number][] }));
 }
 
 /**
- * A stable stamp for a match's current set of main pieces. A joined video cached
+ * A stable stamp for a match's current set of recording pieces. A joined video cached
  * under one stamp is only ever reused for that exact set: when another piece is
  * added the stamp changes, the join happens again, and the old file is swept by
  * name (see isJoinedVideoFor) when the match's videos are deleted.
  */
 export function piecesStamp(m: VideoCarrier): string {
-  const pieces = mainPieces(m);
+  const pieces = recordingPieces(m);
   const last = pieces[pieces.length - 1];
   return `${String(pieces.length)}-${String(last?.end ?? 0)}`;
 }

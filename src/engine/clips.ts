@@ -8,12 +8,12 @@ export interface Recording {
   start: number;
   end?: number;
   /**
-   * Which recording this piece belongs to. Absent = the main recording (the composited
-   * stream picture: scoreboard, sponsor ads and all) — every piece recorded before the
-   * clean recording existed is one of these. 'clean' = the parallel camera-only recording
-   * written at the same time at the same quality: no scoreboard, no ads, no second-angle
-   * feed, so the action under an ad is in it. Highlights and reels cut from the clean
-   * pieces wherever they cover a moment, and from the main pieces everywhere else.
+   * Legacy dual-recording marker. Absent = an ordinary recording piece: for
+   * current matches that is the sole clean camera-only recording; for matches
+   * recorded before it existed it was the composited stream picture.
+   * 'clean' = a parallel camera-only piece from the old dual-recording era.
+   * Highlights still prefer those legacy clean pieces where they cover a
+   * moment, so old matches keep cutting without ads/graphics where possible.
    */
   kind?: 'clean';
 }
@@ -87,11 +87,11 @@ export const AFTER_MS = 4000;
  * A recording still being written (no `end`) is never in the plan: its file has no index until
  * the recorder stops, so the cutter would fail on it. Those moments wait for the piece to close.
  *
- * Each moment is cut from ONE piece: the clean piece covering it when there is one — the
- * camera-only recording has no sponsor ad baked in, so the action is there even when an ad
- * covered the live picture at that moment — and the main piece covering it otherwise. That
- * fallback is the whole story for matches recorded before the clean recording existed, and
- * for any span where the clean recording failed or never ran.
+ * Each moment is cut from ONE piece. Current matches have only the clean
+ * camera recording, so moments cut from it directly — no sponsor ad or
+ * graphic is baked in, even when an ad covered the live picture. For legacy
+ * dual-recording matches, a covering legacy clean piece is preferred and the
+ * old composited piece is only the fallback for spans clean never covered.
  */
 export function cutPlan(list: readonly Moment[], recordings: readonly Recording[], before = BEFORE_MS, after = AFTER_MS): { path: string; segments: [number, number][] }[] {
   const closed = recordings.filter((r) => r.end != null);

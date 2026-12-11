@@ -27,9 +27,9 @@ export interface LivePlan {
   fbPrivacy?: FbPrivacy;
   /** How big the scoreboard sits on the video. */
   barSize?: 'small' | 'medium';
-  /** Record the match on the phone while live (for highlights, reels and replays). */
+  /** Record the clean camera picture on the phone while live (for highlights, reels and replays; no scoreboard burned in). */
   record?: boolean;
-  /** When the camera closes, save the whole recorded match to the gallery. */
+  /** When the camera closes, save the whole clean recorded match to the gallery. */
   saveFull?: boolean;
 }
 

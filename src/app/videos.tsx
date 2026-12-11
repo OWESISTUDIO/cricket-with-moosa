@@ -9,7 +9,7 @@ import {
   clearableMatches,
   formatBytes,
   hasOpenPiece,
-  mainPieces,
+  recordingPieces,
   matchDay,
   matchVideoBytes,
   rankVideoMatches,
@@ -30,8 +30,10 @@ import { radius, space, useColors } from '@/ui/tokens';
 /**
  * Every match video on this phone, one card per match: how much space its
  * recording files take, and the four things the owner asked for — watch the
- * main recording here, save it to the gallery, share it, or delete the files
- * completely. The scorecard and result always stay; only video files move.
+ * clean camera recording here, save it to the gallery, share it, or delete
+ * the files completely. No scoreboard is burned into these local videos; the
+ * graphics version of a YouTube stream stays on YouTube. The scorecard and
+ * result always stay; only video files move.
  */
 export default function VideosScreen() {
   const c = useColors();
@@ -172,8 +174,11 @@ export default function VideosScreen() {
         </Pressable>
         <Text style={{ color: c.text, fontSize: 26, fontWeight: '800', letterSpacing: -0.4 }}>Videos</Text>
       </View>
-      <Text style={{ color: c.muted, fontSize: 14, marginBottom: space(4) }}>
+      <Text style={{ color: c.muted, fontSize: 14, marginBottom: space(2) }}>
         {ranked.length ? `${formatBytes(total)} in ${String(ranked.length)} match${ranked.length === 1 ? '' : 'es'}` : 'Match recordings on this phone'}
+      </Text>
+      <Text style={{ color: c.muted, fontSize: 13, marginBottom: space(4) }}>
+        Clean camera video only — no scoreboard burned in. The graphics version of a YouTube stream stays on YouTube.
       </Text>
       {(() => {
         const free = freeDiskBytes();
@@ -190,14 +195,14 @@ export default function VideosScreen() {
       ) : null}
 
       {!ranked.length ? (
-        <Empty emoji="🎬" title="No videos yet" text="Matches recorded on this phone keep their videos here — watch them, save them to the gallery, share them, or delete them to free space." />
+        <Empty emoji="🎬" title="No videos yet" text="Clean camera recordings from matches on this phone appear here — watch them, save them to the gallery, share them, or delete them to free space. No scoreboard is burned in." />
       ) : (
         <View style={{ gap: space(4) }}>
           {ranked.map((r) => {
             const m = byId.get(r.match.setup.id);
             if (!m) return null;
             const day = matchDay(m);
-            const playable = mainPieces(m).length > 0;
+            const playable = recordingPieces(m).length > 0;
             const id = m.setup.id;
             return (
               <Card key={id} style={{ gap: space(3) }}>

@@ -214,10 +214,15 @@ export async function youTubeLiveChatId(id: string, token: string, f: Fetch = fe
   }
 }
 
-/** One page of the broadcast's live chat, raw: the chat module parses and validates it. */
+/**
+ * One page of the broadcast's live chat, raw: the chat module parses and validates it.
+ * The endpoint is /liveChat/messages — the resource is called liveChatMessage, but
+ * there is NO /liveChatMessages path; calling it returns a bare 404 with no reason,
+ * which is exactly what left the chat panel stuck (FAISAL, 2026-12-10/11).
+ */
 export async function listYouTubeChat(token: string, liveChatId: string, pageToken?: string, f: Fetch = fetch): Promise<unknown> {
   const page = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
-  return callRaw(f, token, 'GET', `/liveChatMessages?liveChatId=${encodeURIComponent(liveChatId)}&part=snippet,authorDetails${page}`);
+  return callRaw(f, token, 'GET', `/liveChat/messages?liveChatId=${encodeURIComponent(liveChatId)}&part=snippet,authorDetails${page}`);
 }
 
 /** The body a chat post sends: one text message to the broadcast's live chat. */
@@ -227,5 +232,5 @@ export function youTubeChatInsertBody(liveChatId: string, text: string): { snipp
 
 /** Posts one message to the broadcast's live chat as the signed-in channel; returns the created message, raw. */
 export async function insertYouTubeChat(token: string, liveChatId: string, text: string, f: Fetch = fetch): Promise<unknown> {
-  return callRaw(f, token, 'POST', '/liveChatMessages?part=snippet', youTubeChatInsertBody(liveChatId, text));
+  return callRaw(f, token, 'POST', '/liveChat/messages?part=snippet', youTubeChatInsertBody(liveChatId, text));
 }

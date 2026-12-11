@@ -179,17 +179,31 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       paint.isFilterBitmap = true
       canvas.drawBitmap(image, null, RectF(0f, 0f, W.toFloat(), H.toFloat()), paint)
     } else if (model != null) {
-      // The bar at the chosen size (item 85): scaled about the bottom-centre
-      // of the frame, so it grows/shrinks in place like the app-drawn bar.
-      val barTop = if (barScale != 1f) {
+      // The bar at the chosen size (item 85), fit-scaled about the
+      // bottom-centre of the frame. This painter's widest design (Arrow,
+      // tips at x=14 and x=1270) spans 1256 of the 1280 frame — far wider
+      // than the app-drawn bar (max 1100) it replaces while a flip runs,
+      // so the scoreboard visibly GREW and clipped its badges the moment
+      // a FOUR landed, and Bara's raw 1.2 scale pushed it clean out of
+      // the frame (FAISAL, 2026-12-11). The fit scale normalises Normal
+      // to the app bar's 1100 span, moves Chhota/Bara from there, and
+      // caps every size at a safe 1224 span (28 a side). Upright, the
+      // tall bar already spans W-40, so only the cap applies (16 a
+      // side). Mirrors painterBarFitScale in scoreboardSize.ts.
+      val fitScale = if (tall) {
+        min(barScale, (W - 32f) / (W - 40f))
+      } else {
+        min(barScale * 1100f / 1256f, 1224f / 1256f)
+      }
+      val barTop = if (fitScale != 1f) {
         canvas.save()
         canvas.translate(W / 2f, H.toFloat())
-        canvas.scale(barScale, barScale)
+        canvas.scale(fitScale, fitScale)
         canvas.translate(-W / 2f, -H.toFloat())
         val t = drawBar(model)
         canvas.restore()
         // drawBar's top, mapped back out of the scaled space about the bottom edge.
-        H - (H - t) * barScale
+        H - (H - t) * fitScale
       } else {
         drawBar(model)
       }
@@ -827,7 +841,13 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       if (t.isEmpty()) continue
       val w = factW(t, size)
       if (fx > x && fx + w > limitX) break
-      drawFact(t, fx, baseline, size, labelC, valueC)
+      // Even the first fact must end by limitX (the bar's edge): a long toss
+      // line is fitted inside instead of running past the bar.
+      val shown = if (fx + w > limitX) {
+        text(size, heavy, valueC)
+        fit(t, (limitX - fx).coerceAtLeast(0f))
+      } else t
+      drawFact(shown, fx, baseline, size, labelC, valueC)
       fx += w + 20f
     }
   }
@@ -7980,7 +8000,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     }
     // Gold dividers.
     fill(Color.argb(102, 227, 179, 65))
-    for (dx in floatArrayOf(344f, 608f, 892f, 1012f, 1068f)) {
+    for (dx in floatArrayOf(344f, 608f, 868f, 1012f, 1068f)) {
       canvas.drawRect(RectF(dx, 586f, dx + 1f, 662f), paint)
     }
     // The batters.
@@ -7999,7 +8019,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       }
       text(17f, heavy, white)
       val nm = b.optString("name").uppercase()
-      canvas.drawText(fit(nm, 150f), 374f, y, paint)
+      canvas.drawText(fit(nm, 168f), 374f, y, paint)
       text(12.5f, heavy, muted, Paint.Align.RIGHT)
       canvas.drawText("(${b.optInt("balls")})", 600f, y, paint)
       val bw = paint.measureText("(${b.optInt("balls")})")
@@ -8021,22 +8041,25 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     canvas.drawText("THIS OVER", 750f, 566f, paint)
     val chips = m.optJSONArray("chips")
     val nChips = chips?.length() ?: 0
-    val shown = min(nChips, 6)
-    if (shown > 0) {
-      var ccx = 750f - (shown - 1) * 18.5f
-      for (i in max(0, nChips - shown) until nChips) {
-        ballDisc(chips!!.getJSONObject(i), ccx, 628f, 16f, i == nChips - 1, Color.argb(41, 0, 0, 0), p)
-        ccx += 37f
+    if (nChips > 0) {
+      // Every ball of the over (wides included), one row inside the zone:
+      // spacing and disc shrink as the over stretches.
+      val spacing = if (nChips > 1) min(37f, 208f / (nChips - 1)) else 37f
+      val radius = min(16f, spacing / 2f - 2f).coerceAtLeast(9f)
+      var ccx = 750f - (nChips - 1) * spacing / 2f
+      for (i in 0 until nChips) {
+        ballDisc(chips!!.getJSONObject(i), ccx, 628f, radius, i == nChips - 1, Color.argb(41, 0, 0, 0), p)
+        ccx += spacing
       }
     }
     // The bowler block.
     val bowler = m.optJSONObject("bowler")
-    disc3d(916f, 600f, 10f, oc, m.optString("opponent"), optStr(m, "opponentLogo"), logoOppBmp)
-    text(14.5f, heavy, white)
-    canvas.drawText(fit((bowler?.optString("name") ?: optStr(m, "opponentName") ?: "").uppercase(), 72f), 934f, 608f, paint)
+    disc3d(892f, 600f, 10f, oc, m.optString("opponent"), optStr(m, "opponentLogo"), logoOppBmp)
+    text(15.5f, heavy, white)
+    canvas.drawText(fit((bowler?.optString("name") ?: optStr(m, "opponentName") ?: "").uppercase(), 94f), 910f, 608f, paint)
     if (bowler != null) {
       text(15f, heavy, white)
-      canvas.drawText(bowler.optString("figures"), 904f, 646f, paint)
+      canvas.drawText(bowler.optString("figures"), 880f, 646f, paint)
     }
     // CRR + RRR cells.
     text(10f, heavy, muted, Paint.Align.CENTER)
@@ -8047,12 +8070,18 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     canvas.drawText(rrrLabel, 1094f, 604f, paint)
     text(17f, heavy, white, Paint.Align.CENTER)
     canvas.drawText(fit(rrrValue, 40f), 1094f, 634f, paint)
-    // The hanging Target tab.
+    // The hanging Target tab. It grows with its text (a long toss line) but
+    // never past the bar's span, and the text shrinks to fit inside it
+    // instead of spilling out of both sides (FAISAL, 2026-12-11).
+    text(16f, heavy, gold, Paint.Align.CENTER)
+    val hangTextW = paint.measureText(hangText)
+    val hangW = (hangTextW + 44f).coerceIn(164f, 700f)
+    val hangX = 750f - hangW / 2f
     val hang = Path()
-    hang.moveTo(668f, 678f)
-    hang.lineTo(832f, 678f)
-    hang.lineTo(814f, 704f)
-    hang.lineTo(686f, 704f)
+    hang.moveTo(hangX, 678f)
+    hang.lineTo(hangX + hangW, 678f)
+    hang.lineTo(hangX + hangW - 18f, 704f)
+    hang.lineTo(hangX + 18f, 704f)
     hang.close()
     fill(Color.rgb(10, 15, 22))
     canvas.drawPath(hang, paint)
@@ -8061,8 +8090,10 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     paint.color = gold
     canvas.drawPath(hang, paint)
     paint.style = Paint.Style.FILL
-    text(16f, heavy, gold, Paint.Align.CENTER)
-    canvas.drawText(fit(hangText, 150f), 750f, 698f, paint)
+    if (hangTextW > hangW - 44f && hangTextW > 0f) {
+      text(16f * (hangW - 44f) / hangTextW, heavy, gold, Paint.Align.CENTER)
+    }
+    canvas.drawText(fit(hangText, hangW - 40f), 750f, 698f, paint)
     return 532f
   }
 

@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import { Platform, Pressable, ScrollView, Share, StyleSheet, View } from 'react-native';
 import { formatLabel } from '@/engine/labels';
 import { rosterNames } from '@/engine/roster';
@@ -783,6 +783,15 @@ function StepFormat({
   onCustom: () => void;
   onCustomOvers: (overs: number) => void;
 }) {
+  const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
+  const [scaleDragging, setScaleDragging] = useState(false);
+  useEffect(() => {
+    if (customOn) {
+      const t = setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 60);
+      return () => clearTimeout(t);
+    }
+    return undefined;
+  }, [customOn]);
   const row = (on: boolean) =>
     ({
       flexDirection: 'row',
@@ -801,7 +810,13 @@ function StepFormat({
     </View>
   );
   return (
-    <View style={{ gap: space(3) }}>
+    <ScrollView
+      ref={scrollRef}
+      style={{ flex: 1 }}
+      contentContainerStyle={{ gap: space(3), paddingBottom: space(3) }}
+      scrollEnabled={!scaleDragging}
+      showsVerticalScrollIndicator={false}
+    >
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
         <Ionicons name="baseball" size={26} color={NAVY} />
         <View>
@@ -840,9 +855,9 @@ function StepFormat({
           <Text style={{ fontSize: 13, color: c.muted }}>{customOn ? `${String(customOvers)} overs a side` : 'Any overs — you pick'}</Text>
         </Pressable>
       </View>
-      {customOn ? <OversScale value={customOvers} onChange={onCustomOvers} /> : null}
+      {customOn ? <OversScale value={customOvers} onChange={onCustomOvers} onDragChange={setScaleDragging} /> : null}
       <Text style={{ color: c.muted, fontSize: 12.5, textAlign: 'center' }}>Test matches are not in the app yet — they will come as their own format.</Text>
-    </View>
+    </ScrollView>
   );
 }
 

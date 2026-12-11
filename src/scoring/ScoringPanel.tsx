@@ -454,7 +454,9 @@ function ExtraSheet({ sheet, onClose, onSend }: { sheet: Sheet; onClose: () => v
               fg={c.text}
               onPress={() => {
                 if (!extra) return;
-                const boundary = r === 4 || (r === 6 && extra === 'noball');
+                // A wide that reaches the boundary is 5 wides, not a boundary: the
+                // engine refuses boundary:true on a wide, so never send it.
+                const boundary = extra !== 'wide' && (r === 4 || (r === 6 && extra === 'noball'));
                 void onSend({
                   type: 'ball',
                   runs: r,

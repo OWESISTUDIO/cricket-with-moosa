@@ -67,7 +67,7 @@ describe('what to cut', () => {
     expect(inOpenPiece(wicket, closed)).toBe(false);
   });
 
-  describe('clean recording pieces', () => {
+  describe('legacy clean recording pieces', () => {
     const main = { path: '/m.mp4', start: T0, end: T0 + 100_000 };
     const clean = { path: '/m-clean.mp4', start: T0, end: T0 + 100_000, kind: 'clean' as const };
 
@@ -77,9 +77,9 @@ describe('what to cut', () => {
       ]);
     });
 
-    it('falls back to the main piece for moments the clean piece does not cover', () => {
-      // The clean recording stopped at 60s (it failed mid-match): the wicket at 90s
-      // is cut from the main recording, the earlier moments still come from clean.
+    it('falls back to the legacy composited piece for moments clean does not cover', () => {
+      // The legacy clean recording stopped at 60s: the wicket at 90s is cut
+      // from the old composited recording, earlier moments still from clean.
       const shortClean = { ...clean, end: T0 + 60_000 };
       expect(cutPlan(list, [main, shortClean], 9000, 4000)).toEqual([
         { path: '/m.mp4', segments: [[81_000, 94_000]] },
@@ -98,14 +98,14 @@ describe('what to cut', () => {
       expect(cutPlan([early], [main, lateClean], 9000, 4000)).toEqual([{ path: '/m.mp4', segments: [[0, 9_000]] }]);
     });
 
-    it('never cuts from a clean piece still being written: its moments use the main piece', () => {
+    it('never cuts from a legacy clean piece still being written: its moments use the composited piece', () => {
       const openClean = { path: '/m-clean.mp4', start: T0, kind: 'clean' as const };
       expect(cutPlan(list, [main, openClean], 9000, 4000)).toEqual([
         { path: '/m.mp4', segments: [[11_000, 24_000], [36_000, 49_000], [81_000, 94_000]] },
       ]);
     });
 
-    it('a match with no clean pieces plans exactly as before', () => {
+    it('a current sole clean recording (ordinary piece) cuts directly', () => {
       expect(cutPlan(list, [main], 9000, 4000)).toEqual([
         { path: '/m.mp4', segments: [[11_000, 24_000], [36_000, 49_000], [81_000, 94_000]] },
       ]);

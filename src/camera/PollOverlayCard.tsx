@@ -2,20 +2,9 @@ import { View } from 'react-native';
 import { PollResults } from '@/live/PollControls';
 import type { PollSnapshot } from '@/live/sync';
 import { Text } from '@/ui/Text';
+import { broadcastColour } from '@/design/themes';
 
-/** How long a closed poll's final card stays on the stream after it ends. */
-export const POLL_OVERLAY_AFTER_MS = 30_000;
-
-/**
- * Whether the poll belongs on the stream picture right now: always while it is
- * open, and for a short while after it closes so viewers see the final result —
- * then it is gone, like the other broadcast graphics.
- */
-export function pollOverlayVisible(poll: PollSnapshot | null, now: number): boolean {
-  if (!poll) return false;
-  if (poll.status === 'open') return true;
-  return poll.endedAt !== undefined && now - poll.endedAt <= POLL_OVERLAY_AFTER_MS;
-}
+export { pollOverlayVisible, POLL_OVERLAY_AFTER_MS } from '@/live/poll';
 
 /**
  * The compact poll card for the stream picture, in the broadcast graphics' new
@@ -27,19 +16,19 @@ export function pollOverlayVisible(poll: PollSnapshot | null, now: number): bool
  * ScorePainter fallback does not draw it (it only paints the score bar when
  * the PNG path fails).
  */
-export function PollOverlayCard({ poll }: { poll: PollSnapshot }) {
+export function PollOverlayCard({ poll, colours }: { poll: PollSnapshot; colours?: [string, string] }) {
   return (
     <View style={{ width: 1150, backgroundColor: '#FFFFFF', borderRadius: 20, overflow: 'hidden', shadowColor: '#000', shadowOpacity: 0.3, shadowRadius: 14, shadowOffset: { width: 0, height: 6 }, elevation: 8 }}>
-      <View style={{ backgroundColor: '#101B3A', paddingHorizontal: 30, paddingTop: 14, paddingBottom: 12 }}>
-        <Text style={{ color: '#FFC93C', fontWeight: '800', fontSize: 17, letterSpacing: 2 }}>
+      <View style={{ backgroundColor: '#101B3A', paddingHorizontal: 30, paddingTop: 16, paddingBottom: 14 }}>
+        <Text style={{ color: '#FFC93C', fontWeight: '800', fontSize: 20, letterSpacing: 2.5 }}>
           {poll.status === 'open' ? 'LIVE POLL' : 'POLL RESULT'}
         </Text>
       </View>
-      <View style={{ paddingHorizontal: 30, paddingTop: 16, paddingBottom: 20 }}>
+      <View style={{ paddingHorizontal: 30, paddingTop: 14, paddingBottom: 16 }}>
         <Text style={{ color: '#101B3A', fontWeight: '900', fontSize: 34, marginBottom: 14 }} numberOfLines={2}>
           {poll.question}
         </Text>
-        <PollResults poll={poll} onLight big />
+        <PollResults poll={poll} onLight big colours={colours ? [broadcastColour(colours[0]), broadcastColour(colours[1])] : undefined} />
       </View>
     </View>
   );

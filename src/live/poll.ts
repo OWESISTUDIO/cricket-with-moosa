@@ -58,6 +58,20 @@ export function cleanPollInput(question: string, options: string[]): { question:
 }
 
 /** A fresh, open poll with zero counts. `cleaned` must come from cleanPollInput. */
+/** How long a closed poll's final card stays on the stream after it ends. */
+export const POLL_OVERLAY_AFTER_MS = 30_000;
+
+/**
+ * Whether the poll belongs on the stream picture right now: always while it is
+ * open, and for a short while after it closes so viewers see the final result —
+ * then it is gone, like the other broadcast graphics.
+ */
+export function pollOverlayVisible(poll: PollSnapshot | null, now: number): boolean {
+  if (!poll) return false;
+  if (poll.status === 'open') return true;
+  return poll.endedAt !== undefined && now - poll.endedAt <= POLL_OVERLAY_AFTER_MS;
+}
+
 export function createPoll(cleaned: { question: string; options: string[] }, now: number, id: string): PollSnapshot {
   return {
     id,

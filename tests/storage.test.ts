@@ -8,7 +8,7 @@ import {
   isAppOwnedPath,
   isJoinedVideoFor,
   joinedVideoName,
-  mainPieces,
+  recordingPieces,
   matchDay,
   matchVideoBytes,
   piecesStamp,
@@ -31,7 +31,7 @@ const carrier = (id: string, title: string, paths: string[], extra: Partial<Vide
 });
 
 describe('recording paths', () => {
-  it('collects main and clean pieces, each once, blanks dropped', () => {
+  it('collects ordinary and legacy clean pieces, each once, blanks dropped', () => {
     const m: VideoCarrier = {
       setup: { id: 'a', title: 'A vs B' },
       events: [],
@@ -166,7 +166,7 @@ describe('app-owned paths', () => {
   });
 });
 
-describe('the playable main recording', () => {
+describe('the playable recording', () => {
   const mixed: VideoCarrier = {
     setup: { id: 'm', title: 'M' },
     events: [],
@@ -179,9 +179,18 @@ describe('the playable main recording', () => {
     ],
   };
 
-  it('takes only the closed main pieces, in recording order', () => {
-    expect(mainPieces(mixed).map((r) => r.path)).toEqual([`${MOVIES}/m-1.mp4`, `${MOVIES}/m-2.mp4`]);
-    expect(mainPieces({ setup: { id: 'x', title: 'X' }, events: [] })).toEqual([]);
+  it('takes the closed ordinary pieces in recording order, never duplicating a legacy dual span', () => {
+    expect(recordingPieces(mixed).map((r) => r.path)).toEqual([`${MOVIES}/m-1.mp4`, `${MOVIES}/m-2.mp4`]);
+    expect(recordingPieces({ setup: { id: 'x', title: 'X' }, events: [] })).toEqual([]);
+  });
+
+  it('uses legacy clean pieces when they are all a match has', () => {
+    const cleanOnly: VideoCarrier = {
+      setup: { id: 'c', title: 'C' },
+      events: [],
+      recordings: [{ path: `${MOVIES}/m-1-clean.mp4`, start: 0, end: 5000, kind: 'clean' }],
+    };
+    expect(recordingPieces(cleanOnly).map((r) => r.path)).toEqual([`${MOVIES}/m-1-clean.mp4`]);
   });
 
   it('plans each piece whole, the way saveFullVideo joins them', () => {

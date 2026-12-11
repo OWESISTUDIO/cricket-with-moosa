@@ -34,7 +34,7 @@ import { batsmanProfile } from '@/engine/profile';
 import { usePlayerLinks } from '@/team/playerLinks';
 import { pointsTable } from '@/engine/tournament';
 import { cutPlan, moments } from '@/engine/clips';
-import { formatBytes } from '@/engine/storage';
+import { formatBytes, recordingPieces } from '@/engine/storage';
 import { useFreeSpace } from '@/store/freeSpace';
 import { useTournament } from '@/store/tournaments';
 import { loadStreamKeys, type StreamKeys } from '@/store/streamKeys';
@@ -53,6 +53,7 @@ import { LiveSetup } from './LiveSetup';
 import { ScoringSplit } from './ScoringSplit';
 import { graphicsFor } from './Graphics';
 import { OverlayCapture, type Graphic } from './OverlayCapture';
+import { pollOverlayVisible } from './PollOverlayCard';
 
 type Dest = 'youtube' | 'facebook';
 type DestState = LiveStatusEvent['state'] | 'off';
@@ -121,6 +122,13 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
   // (match.poll) and only the overlay shows it — starting one is the host's job.
   const localPoll = usePoll(remote ? undefined : match.setup.id);
   const poll = localPoll ?? match.poll ?? null;
+  // The poll card can be taken off the stream picture without ending the poll
+  // (FAISAL, 2026-12-10: it had no hide option at all). Keyed by poll id, so
+  // the next poll starts visible again.
+  const [pollHiddenFor, setPollHiddenFor] = useState<string | null>(null);
+  // eslint-disable-next-line react-hooks/purity -- wall-clock grace check, like OverlayCapture's.
+  const pollOnAir = pollOverlayVisible(poll, Date.now());
+  const pollHidden = !!poll && pollHiddenFor === poll.id;
   const model = useMemo(() => scoreModel(state, match.designId, match.teamColours, match.venue ?? null), [state, match.designId, match.teamColours, match.venue]);
   const voice = useVoicePrefs();
   const adsState = useBroadcastAds();
@@ -156,8 +164,8 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
   const [resumeAsk, setResumeAsk] = useState(false);
   const [stopAsk, setStopAsk] = useState(false);
   const lastRemoteReplay = useRef(0);
-  /** The clean-recording failure banner is shown once per studio session, not per piece. */
-  const cleanNoteShown = useRef(false);
+  /** The recording-failure banner is shown once until a piece starts again. */
+  const recordingNoteShown = useRef(false);
   const lastRemoteAd = useRef(0);
   const lastRemoteTransport = useRef('');
   const reportAds = remote?.reportAds;
@@ -579,42 +587,42 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
   const mic = plan?.mic ?? true;
   const quality = plan?.quality ?? 1080;
   const fps = planFps(plan);
-  // Storage guard: a recording writes the main + clean streams at the plan's
-  // quality (≈4.1 GB/h at 1080p). Free space is read on entry — before going
+  // Storage guard: the sole clean recording writes at the plan's quality
+  // (≈2.0 GB/h at 1080p). Free space is read on entry — before going
   // live — and re-read every 30 s while a recording is actually writing. The
   // guard only ever warns; it never deletes or stops anything.
   const willRecord = !finished && (remote ? true : plan?.record ?? true);
   const freeBytes = useFreeSpace(willRecord && (streaming || recording));
   const guardLevel = willRecord ? storageLevel(freeBytes) : 'ok';
   const guardMinutes = freeBytes != null ? recordingMinutesLeft(freeBytes, recordingBytesPerHour(quality)) : 0;
-  // Live viewer count (YouTube broadcasts only): read every 30 s while
+  // Live viewer count (YouTube broadcasts only): read every 15 s while
   // streaming, and quietly — Facebook has no such number here, a broadcast
-  // that is not live yet has none, and any failed read just hides the pill.
+  // that is not live yet has none. YouTube omits concurrentViewers on some
+  // reads even mid-live, so a missing number keeps the last known count
+  // instead of making the pill vanish; it clears when the stream stops.
   // Nothing in this path may disturb the stream, so every failure is swallowed.
   const [viewers, setViewers] = useState<number | null>(null);
+  const ytBroadcastId = ytBroadcast?.id ?? null;
   useEffect(() => {
     if (!streaming) return;
     let stop = false;
     const tick = async () => {
-      const yt = sessions.current.find((s) => s.platform === 'youtube' && s.id);
-      if (!yt?.id) {
-        if (!stop) setViewers(null);
-        return;
-      }
+      const id = ytBroadcastId ?? sessions.current.find((s) => s.platform === 'youtube' && s.id)?.id;
+      if (!id) return;
       try {
-        const n = await youTubeViewers(yt.id, await youTubeToken());
-        if (!stop) setViewers(n);
+        const n = await youTubeViewers(id, await youTubeToken());
+        if (!stop && n != null) setViewers(n);
       } catch {
-        if (!stop) setViewers(null);
+        // Keep the last known count; the next tick retries.
       }
     };
     void tick();
-    const t = setInterval(() => void tick(), 30_000);
+    const t = setInterval(() => void tick(), 15_000);
     return () => {
       stop = true;
       clearInterval(t);
     };
-  }, [streaming]);
+  }, [streaming, ytBroadcastId]);
 
   const changePlan = (patch: Partial<LivePlan>) => {
     if (!plan) return;
@@ -1071,6 +1079,16 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
     return (
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap', justifyContent: align }}>
         {toggle}
+        {/* The viewer count stays visible next to LIVE without opening the
+            status row (FAISAL, 2026-12-11: "pehle nazar aata tha ke kitne
+            bande dekh rahe hain, ab nahi aata" — it was hidden behind the
+            row's chevron). */}
+        {streaming && viewers != null ? (
+          <View style={pill}>
+            <Ionicons name="eye" size={15} color="#FFF" />
+            <Text style={pillText}>{viewers} watching</Text>
+          </View>
+        ) : null}
         {statusOpen ? (
           <>
             {platforms.map((d) => {
@@ -1100,12 +1118,6 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
                 </Pressable>
               );
             })}
-            {streaming && viewers != null ? (
-              <View style={pill}>
-                <Ionicons name="eye" size={15} color="#FFF" />
-                <Text style={pillText}>{viewers} watching</Text>
-              </View>
-            ) : null}
             {!platforms.length && !remote ? (
               <Pressable onPress={() => setWhereOpen(true)} hitSlop={PILL_HITSLOP} style={({ pressed }) => [pill, { opacity: pressed ? 0.7 : 1 }]}>
                 <Ionicons name="add-circle-outline" size={15} color="#FFF" />
@@ -1385,24 +1397,21 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
         }}
         onRecord={(e) => {
           const r = e.nativeEvent;
-          if (r.kind === 'clean') {
-            // The clean (camera-only) recording rides alongside the main one: it never
-            // drives the recording indicator, and its failure is not a recording failure —
-            // the match still records; replays and highlights just fall back to the main
-            // recording for the span the clean one missed. The operator is told once, so
-            // an ad-filled replay later is never a silent surprise.
-            if (r.state === 'failed') {
-              noteProblem(`clean recording: ${r.message ?? ''}`);
-              if (!cleanNoteShown.current) {
-                cleanNoteShown.current = true;
-                setMessage('Clean recording is off — replays may show ads. The match is still recording.');
-              }
-            } else void noteRecording(match.setup.id, r.path, r.at, r.state, 'clean');
-            return;
-          }
           setRecording(r.state === 'started');
-          if (r.state === 'failed') noteProblem(`recording: ${r.message ?? ''}`);
-          else void noteRecording(match.setup.id, r.path, r.at, r.state);
+          if (r.state === 'started') recordingNoteShown.current = false;
+          if (r.state === 'failed') {
+            noteProblem(`recording: ${r.message ?? ''}`);
+            if (!recordingNoteShown.current) {
+              recordingNoteShown.current = true;
+              // This is the ONLY local recording now: say plainly that the
+              // span is missing, with the native reason. The live stream
+              // itself is a separate path and keeps running.
+              const reason = r.message?.trim();
+              setMessage(
+                `Recording failed${reason ? ` (${reason})` : ''} — this part will not be available for replay or highlights. The live stream is unaffected.`,
+              );
+            }
+          } else void noteRecording(match.setup.id, r.path, r.at, r.state);
         }}
         onStatus={(e) => {
           const s = e.nativeEvent;
@@ -1452,7 +1461,8 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
             : null
         }
         {...(replayState === 'playing' ? { badge: 'REPLAY' } : {})}
-        poll={poll}
+        replayPlaying={replayState === 'playing'}
+        poll={pollHidden ? null : poll}
         sponsorBug={bugOnAir && bugAd ? { uri: bugAd.uri, corner: adsState.sponsorBugCorner } : null}
         tournamentLogo={tournament?.logoUrl ?? null}
         batterForm={batterForm}
@@ -1713,7 +1723,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
       {/* Dismiss chips for whatever is on the live — small, parked in the top-right
           corner of the picture, so they never cover the action (FAISAL, 2026-12-07).
           One chip per thing on air: the graphic, the break slate / sponsor ad. */}
-      {!adjustOpen && !splitOpen && (graphic || adsState.breakSlate || adsState.activeAdId) ? (
+      {!adjustOpen && !splitOpen && (graphic || adsState.breakSlate || adsState.activeAdId || pollOnAir) ? (
         <View
           pointerEvents="box-none"
           style={{ position: 'absolute', top: upright ? insets.top + 66 : video.y + 48, right: upright ? insets.right + 10 : W - video.x - video.w + 10, alignItems: 'flex-end', gap: 6 }}
@@ -1726,6 +1736,17 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
             >
               <Ionicons name="easel" size={13} color="#FFF" />
               <Ionicons name="close" size={13} color="#FFF" />
+            </Pressable>
+          ) : null}
+          {pollOnAir && poll ? (
+            <Pressable
+              onPress={() => setPollHiddenFor(pollHidden ? null : poll.id)}
+              accessibilityLabel={pollHidden ? 'Show poll graphic' : 'Hide poll graphic'}
+              style={{ flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: 'rgba(11,18,38,0.85)', borderWidth: 1, borderColor: pollHidden ? '#FFC93C' : 'rgba(255,255,255,0.35)', paddingHorizontal: 9, paddingVertical: 5, borderRadius: 999 }}
+            >
+              <Ionicons name="stats-chart" size={13} color="#FFC93C" />
+              <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 11 }}>{pollHidden ? 'Poll dikhao' : 'Poll hatao'}</Text>
+              <Ionicons name={pollHidden ? 'eye' : 'close'} size={13} color="#FFF" />
             </Pressable>
           ) : null}
           {adsState.breakSlate || adsState.activeAdId ? (
@@ -1817,6 +1838,16 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
 
         {!remote ? (
           <Group title="Viewer poll" footer="Viewers vote on the live page. Results show on the stream and the live page.">
+            {pollOnAir && poll ? (
+              <Row
+                first
+                icon="stats-chart"
+                colour="#C99612"
+                title="Poll graphic on stream"
+                sub={pollHidden ? 'Hidden — poll still running for viewers' : 'Showing above the score bar'}
+                right={<Toggle value={!pollHidden} onChange={(v) => setPollHiddenFor(v ? null : poll.id)} />}
+              />
+            ) : null}
             <View style={{ padding: 14 }}>
               <PollHostControls
                 poll={poll}
@@ -1955,9 +1986,9 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
         </Group>
 
         {remote ? null : (
-          <Group title="Recording" footer="Instant replay records while the camera is open. A full match video takes about 2 GB an hour at 1080p.">
+          <Group title="Recording" footer="The phone records clean camera video only — no scoreboard burned in (about 2 GB an hour at 1080p). The graphics version stays on YouTube when you stream there.">
             <Row first icon="play-back" colour={RED} title="Instant replay" sub="Records by itself" right={<Toggle value={plan?.record ?? true} onChange={(v) => changePlan({ record: v })} />} />
-            <Row icon="download-outline" colour="#1E7A4C" title="Save full match video" sub="To the gallery when you leave" right={<Toggle value={!!plan?.saveFull} onChange={(v) => changePlan({ saveFull: v, ...(v ? { record: true } : {}) })} />} />
+            <Row icon="download-outline" colour="#1E7A4C" title="Save full match video" sub="Clean camera video to the gallery when you leave" right={<Toggle value={!!plan?.saveFull} onChange={(v) => changePlan({ saveFull: v, ...(v ? { record: true } : {}) })} />} />
           </Group>
         )}
 
@@ -2139,12 +2170,13 @@ function Sheet({ visible, title, onClose, children }: { visible: boolean; title:
   );
 }
 
-/** After the camera closes: the whole match (every main recording piece) as one video in the gallery. */
+/** After the camera closes: the whole match (every recording piece) as one clean video in the gallery. */
 async function saveFullVideo(matchId: string): Promise<void> {
   const m = getMatch(matchId);
-  // The main pieces only: the full match video is the composited recording (scoreboard
-  // and all), never the clean camera-only pieces that ride alongside for replays.
-  const pieces = (m?.recordings ?? []).filter((r) => r.kind !== 'clean' && r.end && r.end > r.start);
+  // The sole local recording is clean camera video — no scoreboard burned in.
+  // (Legacy dual-recording matches keep their ordinary pieces here; see
+  // recordingPieces in engine/storage.)
+  const pieces = recordingPieces(m ?? { setup: { id: matchId, title: '' }, events: [] });
   if (!m || !pieces.length) return;
   const plan = pieces.map((r) => ({ path: r.path, segments: [[0, (r.end ?? r.start) - r.start]] as [number, number][] }));
   const first = pieces[0]?.path ?? '';

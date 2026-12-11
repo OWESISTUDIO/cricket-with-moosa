@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { View } from 'react-native';
 import type { MatchState } from '@/engine/types';
 import { ScoreBar } from './ScoreBar';
-import { scaledBarLayoutWidth, useScoreboardSize } from './scoreboardSize';
+import { barContentWidth, scaledBarLayoutWidth, useScoreboardSize } from './scoreboardSize';
 
 /**
  * The live page's scoreboard at the chosen size (item 85): the bar is laid
@@ -30,7 +30,9 @@ export function ScaledScoreBar({
       {width > 0 ? (
         <View
           style={{
-            width: scaledBarLayoutWidth(width, factor),
+            // Safe side inset even at Bara: the bar never touches the
+            // screen's edges, badges fully visible (FAISAL, 2026-12-11).
+            width: scaledBarLayoutWidth(barContentWidth(width, 16), factor),
             alignSelf: 'center',
             ...(factor !== 1 ? { transform: [{ scale: factor }], transformOrigin: 'bottom' } : null),
           }}
