@@ -168,8 +168,8 @@ function OrganizerSettings() {
   const { role } = useRole();
   const boardSize = useScoreboardSize();
 
-  // Match videos: the recording files are the one thing that can fill a phone (they
-  // are full-quality video, main and clean pieces both). Settings shows only the
+  // Match videos: the recording files are the one thing that can fill a phone
+  // (one full-quality clean recording per match). Settings shows only the
   // summary — the total and how many matches hold videos; watching, saving,
   // sharing and deleting live on the Videos screen the row opens. Sizes are
   // statted when the set of recording files changes, which a deletion there does.
@@ -280,7 +280,7 @@ function OrganizerSettings() {
             <Row icon="expand-outline" colour={ORANGE} title="Scoreboard size" sub="How big the scoreboard itself sits, on the stream and the live page" below={<Choices<ScoreboardSize> fill value={boardSize.size} options={[['small', 'Chhota'], ['normal', 'Normal'], ['large', 'Bara']]} onChange={(v) => void setScoreboardSize(v)} />} />
             <Row icon="color-palette-outline" colour={PURPLE} title="Scoreboard design" sub="How the score looks on the stream" value={designName} onPress={() => router.push('/design' as never)} />
             <Row icon="play-back" title="Instant replay" sub="Records by itself while the camera is open" right={<Toggle value={plan?.record ?? true} onChange={(v) => change({ record: v })} />} />
-            <Row icon="download-outline" colour="#1E7A4C" title="Save full match video" sub="To the gallery, about 2 GB an hour" right={<Toggle value={!!plan?.saveFull} onChange={(v) => change({ saveFull: v, ...(v ? { record: true } : {}) })} />} />
+            <Row icon="download-outline" colour="#1E7A4C" title="Save full match video" sub="Clean camera video to the gallery, about 2 GB an hour" right={<Toggle value={!!plan?.saveFull} onChange={(v) => change({ saveFull: v, ...(v ? { record: true } : {}) })} />} />
             <Row icon="logo-facebook" colour="#1877F2" title="Facebook audience" below={<Choices fill value={plan?.fbPrivacy ?? 'EVERYONE'} options={[['EVERYONE', 'Public'], ['ALL_FRIENDS', 'Friends'], ['SELF', 'Only me']]} onChange={(v) => change({ fbPrivacy: v })} />} />
           </Group>
 

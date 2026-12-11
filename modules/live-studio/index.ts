@@ -64,14 +64,13 @@ export interface LiveStudioViewProps extends ViewProps {
   /** Record the match to the phone while live (default on). */
   record?: boolean;
   /**
-   * Recording started / stopped / failed, with the file path and the time (ms).
-   * `kind` says which of the two parallel recordings the event is about: 'main' (or
-   * absent) is the composited stream recording that backs "save full match video";
-   * 'clean' is the camera-only recording (no scoreboard, no ads, no second-angle
-   * feed) that replays and highlights are cut from. A clean 'failed' never stops the
-   * main recording — replays and highlights fall back to the main pieces for that span.
+   * The sole local recording started / stopped / failed, with the file path
+   * and the time (ms). It is clean camera-only video (no scoreboard, graphics
+   * or sponsor-ad picture burned in); the composited broadcast picture is
+   * streamed but never recorded on the phone. A 'failed' means that span has
+   * no local recording for replay/highlights — the stream is unaffected.
    */
-  onRecord?: (event: { nativeEvent: { state: 'started' | 'stopped' | 'failed'; path: string; at: number; message?: string; kind?: 'main' | 'clean' } }) => void;
+  onRecord?: (event: { nativeEvent: { state: 'started' | 'stopped' | 'failed'; path: string; at: number; message?: string } }) => void;
   /** The camera's zoom now and its most, after a pinch or a camera start. Pinch is the
    * only way to zoom now — there is no zoom button — and it is handled natively. */
   onZoom?: (event: { nativeEvent: { zoom: number; max: number } }) => void;

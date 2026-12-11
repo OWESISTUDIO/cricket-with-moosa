@@ -1,4 +1,5 @@
 import type { Chip, Moment, RotFact, ScoreModel } from '@/design/scoreModel';
+import { painterBarFitScale } from '@/design/scoreboardSize';
 import { broadcastColour, readableOn, shadeHex } from '@/design/themes';
 
 /**
@@ -54,7 +55,29 @@ function chip(ctx: CanvasRenderingContext2D, c: Chip, x: number, y: number, size
   return w;
 }
 
-export function drawScore(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasImageSource | null): void {
+/**
+ * The bar, fit-scaled about the frame's bottom-centre: the painters'
+ * widest design (Arrow) spans 1256 of the 1280 frame — far wider than
+ * the app-drawn bar this fallback replaces — so the raw drawing grew
+ * and clipped its badges, and Bara pushed it out of the frame entirely
+ * (FAISAL, 2026-12-11). painterBarFitScale normalises Normal to the
+ * app bar's 1100 span and caps every size at a safe 1224. Mirrors
+ * ScorePainter.kt.
+ */
+export function drawScore(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasImageSource | null, barScale = 1): void {
+  const fit = painterBarFitScale(barScale);
+  ctx.save();
+  ctx.translate(FRAME.w / 2, FRAME.h);
+  ctx.scale(fit, fit);
+  ctx.translate(-FRAME.w / 2, -FRAME.h);
+  try {
+    drawScoreInner(ctx, m, logo);
+  } finally {
+    ctx.restore();
+  }
+}
+
+function drawScoreInner(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasImageSource | null): void {
   // The TV bug has its own construction (round badges, black centre block, orange line).
   if (m.layout === 'tvbug') {
     drawTvBug(ctx, m);

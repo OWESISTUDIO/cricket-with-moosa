@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { startYouTube, youTubeChatInsertBody, youTubeLiveChatId } from '../src/accounts/youtubeApi';
+import { insertYouTubeChat, listYouTubeChat, startYouTube, youTubeChatInsertBody, youTubeLiveChatId } from '../src/accounts/youtubeApi';
 import {
   chatErrorText,
   clampOpacity,
@@ -104,10 +104,12 @@ describe('chat error kinds', () => {
     expect(classifyChatError(403, 'liveChatDisabled')).toBe('chat-disabled');
     expect(classifyChatError(403, 'liveChatEnded')).toBe('chat-ended');
     expect(classifyChatError(404, 'liveChatNotFound')).toBe('not-live');
-    // FAISAL 2026-12-10: Google sent the 404 with an empty reason/message and
-    // the panel stuck on "YouTube error 404" — status alone must classify it.
-    expect(classifyChatError(404, '')).toBe('not-live');
-    expect(classifyChatError(404, 'anythingElse')).toBe('not-live');
+    // FAISAL 2026-12-10/11 ROOT CAUSE: the app called /liveChatMessages, a path
+    // that does not exist, so Google returned a bare 404 with empty reason.
+    // That must NOT classify as "not live yet" — it hid the bug behind
+    // "Starting…" — it surfaces as an error with the status shown.
+    expect(classifyChatError(404, '')).toBe('other');
+    expect(classifyChatError(404, 'anythingElse')).toBe('other');
     expect(classifyChatError(403, 'quotaExceeded')).toBe('quota');
     expect(classifyChatError(403, 'rateLimitExceeded')).toBe('rate');
     expect(classifyChatError(401, '')).toBe('auth');
@@ -118,6 +120,17 @@ describe('chat error kinds', () => {
     expect(chatErrorText('chat-disabled')).toContain('Chat is off');
     expect(chatErrorText('not-live')).toContain('not ready yet');
     expect(chatErrorText('other', 'weird')).toBe('YouTube chat: weird');
+  });
+});
+
+describe('the chat endpoint (root-cause regression, FAISAL 2026-12-11)', () => {
+  it('list and insert call /liveChat/messages — there is no /liveChatMessages path', async () => {
+    const { f, calls } = fakeFetch(() => ({ status: 200, json: { items: [] } }));
+    await listYouTubeChat('tok', 'CHAT9', undefined, f);
+    await insertYouTubeChat('tok', 'CHAT9', 'hi', f);
+    expect(calls[0].url).toBe('https://www.googleapis.com/youtube/v3/liveChat/messages?liveChatId=CHAT9&part=snippet,authorDetails');
+    expect(calls[1].url).toBe('https://www.googleapis.com/youtube/v3/liveChat/messages?part=snippet');
+    for (const c of calls) expect(c.url).not.toContain('liveChatMessages');
   });
 });
 
@@ -211,7 +224,7 @@ describe('the chat poller', () => {
   it('resolves the chat id, merges pages, and paces itself by the API interval', async () => {
     const { f, calls } = fakeFetch((url, method) => {
       if (url.includes('/liveBroadcasts?')) return { status: 200, json: { items: [{ snippet: { liveChatId: 'CHAT9' } }] } };
-      if (url.includes('/liveChatMessages') && method === 'GET') {
+      if (url.includes('/liveChat/messages') && method === 'GET') {
         return url.includes('pageToken=T2')
           ? { status: 200, json: { items: [item('m2', 'Babar', 'Second')], pollingIntervalMillis: 6000 } }
           : { status: 200, json: { items: [item('m1', 'Ahmed', 'First')], nextPageToken: 'T2', pollingIntervalMillis: 3000 } };
@@ -235,7 +248,7 @@ describe('the chat poller', () => {
     let live = false;
     const { f } = fakeFetch((url) => {
       if (url.includes('/liveBroadcasts?')) return { status: 200, json: { items: [{ snippet: { liveChatId: 'CHAT9' } }] } };
-      if (url.includes('/liveChatMessages')) {
+      if (url.includes('/liveChat/messages')) {
         return live ? { status: 200, json: { items: [item('m1', 'A', 'hi')], pollingIntervalMillis: 5000 } } : { status: 404, json: errBody('liveChatNotFound') };
       }
       throw new Error(`unexpected ${url}`);
@@ -271,7 +284,7 @@ describe('the chat poller', () => {
 
   it('posts a reply as the channel and shows it at once, marked mine', async () => {
     const { f, calls } = fakeFetch((url, method) => {
-      if (url.includes('/liveChatMessages') && method === 'POST') return { status: 200, json: item('own1', 'Moosa Channel', 'Well played!') };
+      if (url.includes('/liveChat/messages') && method === 'POST') return { status: 200, json: item('own1', 'Moosa Channel', 'Well played!') };
       throw new Error(`unexpected ${url}`);
     });
     const chat = new YouTubeChat({ broadcastId: 'B1', liveChatId: 'CHAT9', getToken: () => Promise.resolve('tok'), fetch: f });
@@ -315,28 +328,28 @@ describe('the chat poller', () => {
   });
 });
 
-describe('chat 404 recovery (FAISAL 2026-12-10)', () => {
-  it('empty-body 404 waits calmly, re-resolves a fresh chat id, then goes live', async () => {
-    let resolved = 0;
-    const { f, calls } = fakeFetch((url) => {
-      if (url.includes('/liveBroadcasts?')) {
-        resolved += 1;
-        return { status: 200, json: { items: [{ snippet: { liveChatId: resolved === 1 ? 'DEAD' : 'CHAT9' } }] } };
-      }
-      if (url.includes('liveChatId=DEAD')) return { status: 404, json: {} };
-      return { status: 200, json: { items: [item('m1', 'A', 'hi')], pollingIntervalMillis: 5000 } };
-    });
-    const chat = new YouTubeChat({ broadcastId: 'B1', getToken: () => Promise.resolve('tok'), fetch: f });
-    expect(await chat.step()).toBe(WAITING_FAST_POLL_MS);
-    expect(chat.status).toBe('waiting');
-    expect(chat.notice).not.toContain('404');
-    expect(await chat.step()).toBe(5000);
-    expect(chat.status).toBe('live');
-    expect(calls.filter((c) => c.url.includes('/liveBroadcasts?'))).toHaveLength(2);
+describe('chat failure honesty (FAISAL 2026-12-10/11)', () => {
+  it('a bare empty-body 404 is shown as an error with its status, never as calm waiting', async () => {
+    // This is the exact response the wrong-endpoint bug produced. The panel
+    // must say so instead of "Starting…" forever.
+    const { f } = fakeFetch(() => ({ status: 404, json: {} }));
+    const chat = new YouTubeChat({ broadcastId: 'B1', liveChatId: 'CHAT9', getToken: () => Promise.resolve('tok'), fetch: f });
+    await chat.step();
+    expect(chat.status).toBe('error');
+    expect(chat.notice).toContain('404');
     chat.stop();
   });
 
-  it('three unclassified failures forget a stale chat id and re-resolve', async () => {
+  it('waiting shows the concrete reason once it drags on (no chat id from broadcast)', async () => {
+    const { f } = fakeFetch(() => ({ status: 200, json: { items: [{ id: 'B1', snippet: {} }] } }));
+    const chat = new YouTubeChat({ broadcastId: 'B1', getToken: () => Promise.resolve('tok'), fetch: f });
+    for (let i = 0; i < 4; i++) await chat.step();
+    expect(chat.status).toBe('waiting');
+    expect(chat.notice).toContain('not given a chat id');
+    chat.stop();
+  });
+
+  it('three unclassified failures forget a stale chat id and re-resolve, reason still shown', async () => {
     const { f, calls } = fakeFetch((url) => {
       if (url.includes('/liveBroadcasts?')) return { status: 200, json: { items: [{ snippet: { liveChatId: 'CHAT9' } }] } };
       return { status: 500, json: errBody('backendError') };
@@ -345,7 +358,8 @@ describe('chat 404 recovery (FAISAL 2026-12-10)', () => {
     await chat.step();
     await chat.step();
     expect(await chat.step()).toBe(WAITING_FAST_POLL_MS);
-    expect(chat.status).toBe('waiting');
+    expect(chat.status).toBe('error');
+    expect(chat.notice).toContain('500');
     await chat.step();
     expect(calls.some((c) => c.url.includes('/liveBroadcasts?'))).toBe(true);
     chat.stop();

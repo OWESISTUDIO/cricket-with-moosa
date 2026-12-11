@@ -34,7 +34,7 @@ import { batsmanProfile } from '@/engine/profile';
 import { usePlayerLinks } from '@/team/playerLinks';
 import { pointsTable } from '@/engine/tournament';
 import { cutPlan, moments } from '@/engine/clips';
-import { formatBytes } from '@/engine/storage';
+import { formatBytes, recordingPieces } from '@/engine/storage';
 import { useFreeSpace } from '@/store/freeSpace';
 import { useTournament } from '@/store/tournaments';
 import { loadStreamKeys, type StreamKeys } from '@/store/streamKeys';
@@ -164,8 +164,8 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
   const [resumeAsk, setResumeAsk] = useState(false);
   const [stopAsk, setStopAsk] = useState(false);
   const lastRemoteReplay = useRef(0);
-  /** The clean-recording failure banner is shown once per studio session, not per piece. */
-  const cleanNoteShown = useRef(false);
+  /** The recording-failure banner is shown once until a piece starts again. */
+  const recordingNoteShown = useRef(false);
   const lastRemoteAd = useRef(0);
   const lastRemoteTransport = useRef('');
   const reportAds = remote?.reportAds;
@@ -587,8 +587,8 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
   const mic = plan?.mic ?? true;
   const quality = plan?.quality ?? 1080;
   const fps = planFps(plan);
-  // Storage guard: a recording writes the main + clean streams at the plan's
-  // quality (≈4.1 GB/h at 1080p). Free space is read on entry — before going
+  // Storage guard: the sole clean recording writes at the plan's quality
+  // (≈2.0 GB/h at 1080p). Free space is read on entry — before going
   // live — and re-read every 30 s while a recording is actually writing. The
   // guard only ever warns; it never deletes or stops anything.
   const willRecord = !finished && (remote ? true : plan?.record ?? true);
@@ -1393,24 +1393,21 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
         }}
         onRecord={(e) => {
           const r = e.nativeEvent;
-          if (r.kind === 'clean') {
-            // The clean (camera-only) recording rides alongside the main one: it never
-            // drives the recording indicator, and its failure is not a recording failure —
-            // the match still records; replays and highlights just fall back to the main
-            // recording for the span the clean one missed. The operator is told once, so
-            // an ad-filled replay later is never a silent surprise.
-            if (r.state === 'failed') {
-              noteProblem(`clean recording: ${r.message ?? ''}`);
-              if (!cleanNoteShown.current) {
-                cleanNoteShown.current = true;
-                setMessage('Clean recording is off — replays may show ads. The match is still recording.');
-              }
-            } else void noteRecording(match.setup.id, r.path, r.at, r.state, 'clean');
-            return;
-          }
           setRecording(r.state === 'started');
-          if (r.state === 'failed') noteProblem(`recording: ${r.message ?? ''}`);
-          else void noteRecording(match.setup.id, r.path, r.at, r.state);
+          if (r.state === 'started') recordingNoteShown.current = false;
+          if (r.state === 'failed') {
+            noteProblem(`recording: ${r.message ?? ''}`);
+            if (!recordingNoteShown.current) {
+              recordingNoteShown.current = true;
+              // This is the ONLY local recording now: say plainly that the
+              // span is missing, with the native reason. The live stream
+              // itself is a separate path and keeps running.
+              const reason = r.message?.trim();
+              setMessage(
+                `Recording failed${reason ? ` (${reason})` : ''} — this part will not be available for replay or highlights. The live stream is unaffected.`,
+              );
+            }
+          } else void noteRecording(match.setup.id, r.path, r.at, r.state);
         }}
         onStatus={(e) => {
           const s = e.nativeEvent;
@@ -1460,6 +1457,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
             : null
         }
         {...(replayState === 'playing' ? { badge: 'REPLAY' } : {})}
+        replayPlaying={replayState === 'playing'}
         poll={pollHidden ? null : poll}
         sponsorBug={bugOnAir && bugAd ? { uri: bugAd.uri, corner: adsState.sponsorBugCorner } : null}
         tournamentLogo={tournament?.logoUrl ?? null}
@@ -1984,9 +1982,9 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
         </Group>
 
         {remote ? null : (
-          <Group title="Recording" footer="Instant replay records while the camera is open. A full match video takes about 2 GB an hour at 1080p.">
+          <Group title="Recording" footer="The phone records clean camera video only — no scoreboard burned in (about 2 GB an hour at 1080p). The graphics version stays on YouTube when you stream there.">
             <Row first icon="play-back" colour={RED} title="Instant replay" sub="Records by itself" right={<Toggle value={plan?.record ?? true} onChange={(v) => changePlan({ record: v })} />} />
-            <Row icon="download-outline" colour="#1E7A4C" title="Save full match video" sub="To the gallery when you leave" right={<Toggle value={!!plan?.saveFull} onChange={(v) => changePlan({ saveFull: v, ...(v ? { record: true } : {}) })} />} />
+            <Row icon="download-outline" colour="#1E7A4C" title="Save full match video" sub="Clean camera video to the gallery when you leave" right={<Toggle value={!!plan?.saveFull} onChange={(v) => changePlan({ saveFull: v, ...(v ? { record: true } : {}) })} />} />
           </Group>
         )}
 
@@ -2168,12 +2166,13 @@ function Sheet({ visible, title, onClose, children }: { visible: boolean; title:
   );
 }
 
-/** After the camera closes: the whole match (every main recording piece) as one video in the gallery. */
+/** After the camera closes: the whole match (every recording piece) as one clean video in the gallery. */
 async function saveFullVideo(matchId: string): Promise<void> {
   const m = getMatch(matchId);
-  // The main pieces only: the full match video is the composited recording (scoreboard
-  // and all), never the clean camera-only pieces that ride alongside for replays.
-  const pieces = (m?.recordings ?? []).filter((r) => r.kind !== 'clean' && r.end && r.end > r.start);
+  // The sole local recording is clean camera video — no scoreboard burned in.
+  // (Legacy dual-recording matches keep their ordinary pieces here; see
+  // recordingPieces in engine/storage.)
+  const pieces = recordingPieces(m ?? { setup: { id: matchId, title: '' }, events: [] });
   if (!m || !pieces.length) return;
   const plan = pieces.map((r) => ({ path: r.path, segments: [[0, (r.end ?? r.start) - r.start]] as [number, number][] }));
   const first = pieces[0]?.path ?? '';

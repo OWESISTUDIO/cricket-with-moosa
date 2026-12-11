@@ -9,7 +9,7 @@ import { GraphicView, type Graphic } from './Graphics';
 import type { BatsmanProfile } from '@/engine/profile';
 import { overlaySignature, sizeChanged } from './overlaySignature';
 import { PollOverlayCard, pollOverlayVisible } from './PollOverlayCard';
-import { scaledBarLayoutWidth } from '@/design/scoreboardSize';
+import { barContentWidth, scaledBarLayoutWidth } from '@/design/scoreboardSize';
 
 /** A TV graphic shown on the live video, only when the scorer chooses. */
 export type { Graphic } from './Graphics';
@@ -29,15 +29,16 @@ export function OverlayCapture({
   onImage,
   quality = 1080,
   size = 'small',
-  graphic = null,
+  graphic: graphicProp = null,
   hideBar = false,
   badge,
-  ticker,
+  ticker: tickerProp,
   adImageUri,
   onAdImageError,
   breakSlate,
-  poll = null,
-  sponsorBug = null,
+  poll: pollProp = null,
+  sponsorBug: sponsorBugProp = null,
+  replayPlaying = false,
   tournamentLogo = null,
   batterForm = null,
   pointsTable = null,
@@ -97,7 +98,19 @@ export function OverlayCapture({
    * the graphics, which keep the capture's own geometry.
    */
   barScale?: number;
+  /**
+   * A replay is playing over the picture: the frame is the replay's alone (plus
+   * its REPLAY badge). A graphic, poll, ticker or sponsor bug left on air must
+   * not cover it (FAISAL, 2026-12-11: scorecard over the replay) — they are
+   * held back here, in the capture only, so the scorer's on-air state is
+   * untouched and everything returns by itself when the replay ends.
+   */
+  replayPlaying?: boolean;
 }) {
+  const graphic = replayPlaying ? null : graphicProp;
+  const ticker = replayPlaying ? null : tickerProp;
+  const poll = replayPlaying ? null : pollProp;
+  const sponsorBug = replayPlaying ? null : sponsorBugProp;
   const frame = useRef<ComponentRef<typeof View>>(null);
   const turn = useRef(0);
   // The bar is drawn in a frame the stream's shape and captured at the stream's size. A bigger
@@ -379,10 +392,13 @@ export function OverlayCapture({
         ) : hideBar || breakSlate || adShown ? null : (
           // The bar at the chosen size (item 85): laid out at the inverse
           // width and scaled about its bottom edge, so it grows/shrinks in
-          // place. At factor 1 the wrap is neutral — the bar as before.
+          // place. The content width keeps a safe side inset (28 a side on
+          // the 1280 frame) so even Bara never puts the team badges on the
+          // frame's edge, where the phone preview's centre-crop clips them
+          // (FAISAL, 2026-12-11). At factor 1 the wrap is neutral.
           <View
             style={{
-              width: scaledBarLayoutWidth(w - 36, barScale),
+              width: scaledBarLayoutWidth(barContentWidth(w), barScale),
               alignSelf: 'center',
               ...(barScale !== 1 ? { transform: [{ scale: barScale }], transformOrigin: 'bottom' } : null),
             }}

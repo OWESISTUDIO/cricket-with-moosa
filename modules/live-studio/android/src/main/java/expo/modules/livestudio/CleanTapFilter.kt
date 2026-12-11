@@ -18,7 +18,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * The clean recording's eye on the camera picture.
+ * The sole local recording's eye on the camera picture.
  *
  * This filter sits FIRST in the GL chain — under the second camera's feed, the
  * grade filters, the replay, the sponsor ads and the scoreboard — so its input is
@@ -26,8 +26,8 @@ import java.nio.ByteOrder
  * Its own output is a plain pass-through of that input, so the stream chain below
  * it sees exactly the picture it saw before this filter existed.
  *
- * As a side channel, on every output-pass frame (RenderMode.OUTPUT keeps it out
- * of the preview pass) it runs the app's grade filters over its input on their
+ * On every output-pass frame (RenderMode.OUTPUT keeps it out of the preview
+ * pass) it runs the app's grade filters over its input on their
  * own — the same graded picture the stream gets, before any feed, ad or graphic
  * is laid over it — and draws the result into the CleanRecorder's encoder through
  * an EGL window surface on that encoder. The grade filters are borrowed and put
@@ -35,7 +35,7 @@ import java.nio.ByteOrder
  * and the main chain re-draws all of them later in the same pass anyway.
  *
  * Everything here is guarded: any failure is reported to the CleanRecorder as a
- * clean-recording failure and the tap goes quiet. It must never take the stream's
+ * recording failure and the tap goes quiet. It must never take the stream's
  * GL thread down with it.
  */
 class CleanTapFilter : BaseFilterRender() {
@@ -71,7 +71,7 @@ class CleanTapFilter : BaseFilterRender() {
   private var windowSurface: EGLSurface? = null
   private var boundSurface: Surface? = null
   /** Consecutive frames the encoder draw could not run at all; a long run means the
-   *  clean piece is collecting sound with no picture, so it is failed honestly. */
+   *  piece is collecting sound with no picture, so it is failed honestly. */
   private var missedFrames = 0
 
   init {
@@ -152,15 +152,36 @@ class CleanTapFilter : BaseFilterRender() {
     }
   }
 
-  /** One frame of the graded camera picture into the clean encoder, if it is running. */
+  /** A frame that could not be encoded at all. A long run fails the piece
+   *  honestly instead of leaving an audio-only file the replay cutter then
+   *  silently skips — every silent return below used to hide exactly that. */
+  private fun missed(rec: CleanRecorder, reason: String) {
+    if (++missedFrames >= 90) {
+      missedFrames = 0
+      rec.failPiece(reason)
+    }
+  }
+
+  /** One frame of the graded camera picture into the recording encoder, if it is running. */
   private fun encodeClean() {
     val rec = recorder ?: return
     if (!rec.tapArmed) return
-    val encoder = rec.activeEncoder ?: return
+    val encoder = rec.activeEncoder
+    if (encoder == null) {
+      missed(rec, "recording stopped: no recording encoder was running")
+      return
+    }
     val grades = gradeFilters
-    if (grades.isEmpty()) return
+    if (grades.isEmpty()) {
+      missed(rec, "recording stopped: the grade filters were not attached")
+      return
+    }
     try {
-      val surface = encoder.inputSurface ?: return
+      val surface = encoder.inputSurface
+      if (surface == null) {
+        missed(rec, "recording stopped: the recording encoder gave no input surface")
+        return
+      }
       // Grade the camera picture on its own. In the main chain the first grade
       // filter reads the feed (or this filter's pass-through); here it must read
       // the raw camera texture. The rest of the grade chain is already linked
@@ -172,12 +193,11 @@ class CleanTapFilter : BaseFilterRender() {
       first.previousTexId = saved
       if (drawIntoEncoder(surface, grades[grades.size - 1].texId, encoder.width, encoder.height)) {
         missedFrames = 0
-      } else if (++missedFrames >= 90) {
-        missedFrames = 0
-        rec.failPiece("clean recording stopped: the second encoder could not be drawn to")
+      } else {
+        missed(rec, "recording stopped: the recording encoder could not be drawn to")
       }
     } catch (e: Exception) {
-      rec.failPiece("clean recording stopped: ${e.message ?: "gl tap failed"}")
+      rec.failPiece("recording stopped: ${e.message ?: "gl tap failed"}")
     } finally {
       // The detour must not leak GL errors into the main chain's own checks.
       try {

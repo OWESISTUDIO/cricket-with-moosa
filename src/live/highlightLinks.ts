@@ -11,7 +11,7 @@ import { youTubeVideoId } from './youtubeEmbed';
  *
  * The moment→second mapping, honestly: the phone knows when each ball was
  * scored (the match's `times`) and when its stream recording started (the
- * earliest main recording piece — the recording and the YouTube broadcast
+ * earliest recording piece — the recording and the YouTube broadcast
  * start together, from the same Go Live). A moment's second is the gap
  * between the two, less a few seconds of lead-in so the viewer lands just
  * BEFORE the shot, not after it. What this cannot know: YouTube's own
@@ -32,7 +32,7 @@ export interface HighlightSource {
   events: readonly MatchEvent[];
   /** When each event was scored on this phone (ms), lined up with `events`; 0/absent where unknown. */
   times?: readonly number[];
-  /** This phone's recordings of the match (the stream's own pieces). */
+  /** This phone's clean recordings of the match (their start anchors the stream timeline). */
   recordings?: readonly Recording[];
   /** Where the match is live on video (YouTube, Facebook), when it is. */
   watch?: [string, string];
@@ -50,9 +50,9 @@ export function snapshotHighlights(src: HighlightSource): SnapshotHighlight[] {
   if (!ms.length) return [];
   const names = new Map(src.setup.teams.flatMap((t) => t.players.map((p) => [p.id, p.name] as const)));
   const name = (id: string | null | undefined) => names.get(id ?? '') ?? 'Player';
-  // The video's second 0: when the main recording started. Clean pieces are
-  // the parallel camera-only recording of the same stream, so either kind
-  // anchors the same timeline; the earliest piece is the start.
+  // The video's second 0: when recording started alongside the broadcast.
+  // The clean local recording and the YouTube stream start together, so the
+  // earliest piece anchors the same timeline (legacy pieces included).
   const starts = (src.recordings ?? []).map((r) => r.start).filter((s) => s > 0);
   const anchor = starts.length ? Math.min(...starts) : null;
   return ms.slice(-MAX_HIGHLIGHTS).map((m) => {

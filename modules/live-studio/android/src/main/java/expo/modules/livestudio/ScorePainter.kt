@@ -179,17 +179,31 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       paint.isFilterBitmap = true
       canvas.drawBitmap(image, null, RectF(0f, 0f, W.toFloat(), H.toFloat()), paint)
     } else if (model != null) {
-      // The bar at the chosen size (item 85): scaled about the bottom-centre
-      // of the frame, so it grows/shrinks in place like the app-drawn bar.
-      val barTop = if (barScale != 1f) {
+      // The bar at the chosen size (item 85), fit-scaled about the
+      // bottom-centre of the frame. This painter's widest design (Arrow,
+      // tips at x=14 and x=1270) spans 1256 of the 1280 frame — far wider
+      // than the app-drawn bar (max 1100) it replaces while a flip runs,
+      // so the scoreboard visibly GREW and clipped its badges the moment
+      // a FOUR landed, and Bara's raw 1.2 scale pushed it clean out of
+      // the frame (FAISAL, 2026-12-11). The fit scale normalises Normal
+      // to the app bar's 1100 span, moves Chhota/Bara from there, and
+      // caps every size at a safe 1224 span (28 a side). Upright, the
+      // tall bar already spans W-40, so only the cap applies (16 a
+      // side). Mirrors painterBarFitScale in scoreboardSize.ts.
+      val fitScale = if (tall) {
+        min(barScale, (W - 32f) / (W - 40f))
+      } else {
+        min(barScale * 1100f / 1256f, 1224f / 1256f)
+      }
+      val barTop = if (fitScale != 1f) {
         canvas.save()
         canvas.translate(W / 2f, H.toFloat())
-        canvas.scale(barScale, barScale)
+        canvas.scale(fitScale, fitScale)
         canvas.translate(-W / 2f, -H.toFloat())
         val t = drawBar(model)
         canvas.restore()
         // drawBar's top, mapped back out of the scaled space about the bottom edge.
-        H - (H - t) * barScale
+        H - (H - t) * fitScale
       } else {
         drawBar(model)
       }

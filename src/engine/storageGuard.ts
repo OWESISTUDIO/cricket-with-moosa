@@ -1,18 +1,17 @@
 /**
  * The storage guard's maths, kept pure: how fast a live recording eats the
  * phone, how long what is free will last, and when to warn. The numbers come
- * from the native recorder itself — LiveStudioView.prepareVideo records at
- * 4.5 Mbps for 1080p and 2.5 Mbps for 720p, and the clean twin recording is
- * written at the same rate alongside the main one, so a recording match writes
- * two streams at once. (Audio and container overhead add a little on top;
- * these figures are the honest planning numbers, ≈4.1 GB/h dual at 1080p.)
+ * from the native recorder itself — LiveStudioView.prepareVideo prepares at
+ * 4.5 Mbps for 1080p and 2.5 Mbps for 720p, and the phone writes ONE clean
+ * recording at that rate. (Audio and container overhead add a little on top;
+ * these figures are the honest planning numbers, ≈2.0 GB/h at 1080p.)
  */
 
 export const STREAM_BITRATE_BPS: Record<720 | 1080, number> = { 1080: 4_500_000, 720: 2_500_000 };
 
-/** Bytes one hour of recording writes: the main recording plus its clean twin, when both run. */
-export function recordingBytesPerHour(quality: 720 | 1080, recordings = 2): number {
-  return (STREAM_BITRATE_BPS[quality] * recordings * 3600) / 8;
+/** Bytes one hour of the sole clean recording writes. */
+export function recordingBytesPerHour(quality: 720 | 1080): number {
+  return (STREAM_BITRATE_BPS[quality] * 3600) / 8;
 }
 
 export type StorageLevel = 'ok' | 'low' | 'critical' | 'unknown';

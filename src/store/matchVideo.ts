@@ -1,25 +1,25 @@
-import { fullVideoPlan, joinedVideoName, mainPieces, piecesStamp, type VideoCarrier } from '@/engine/storage';
+import { fullVideoPlan, joinedVideoName, piecesStamp, recordingPieces, type VideoCarrier } from '@/engine/storage';
 import { cacheDirectoryPath, videoFileExists } from './videoFiles';
 
 /**
- * One playable file for a match's whole main recording — what the Videos screen
- * watches, saves to the gallery and shares:
+ * One playable file for a match's whole clean recording — what the Videos
+ * screen watches, saves to the gallery and shares:
  *
- * - Exactly one closed main piece: the piece itself. No copy, no join.
+ * - Exactly one closed piece: the piece itself. No copy, no join.
  * - Several pieces: joined once into the cache with the same native cutter
- *   (makeHighlightsMany) and the same main-pieces-only plan saveFullVideo uses,
+ *   (makeHighlightsMany) and the same recording-pieces plan saveFullVideo uses,
  *   under a name stamped by the piece set — an unchanged set reuses the file,
  *   a set that gained a piece joins again under a new name. The cache is the
  *   right home for it: it is a working copy, not another keeper, and deleting
  *   the match's videos sweeps it by name (deleteJoinedVideos).
  *
- * The clean pieces never take part: they are an internal source for replays
- * and highlights, not a video anyone watches. Throws when there is nothing
- * playable (no finished main piece, or the file has gone) — the caller shows
- * the message.
+ * This is clean camera video: no scoreboard or graphics are burned in (the
+ * graphics version of a YouTube stream is its VOD). Throws when there is
+ * nothing playable (no finished piece, or the file has gone) — the caller
+ * shows the message.
  */
 export async function playableMatchVideo(m: VideoCarrier): Promise<string> {
-  const pieces = mainPieces(m);
+  const pieces = recordingPieces(m);
   const only = pieces.length === 1 ? pieces[0] : undefined;
   if (only) {
     if (!(await videoFileExists(only.path))) throw new Error('The recording file is no longer on this phone.');
