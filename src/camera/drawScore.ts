@@ -786,7 +786,8 @@ function factLineC(ctx: CanvasRenderingContext2D, m: ScoreModel, slots: number, 
     ctx.font = font(800, size);
     const w = ctx.measureText(t).width;
     if (fx > x && fx + w > limitX) break;
-    factC(ctx, t, fx, baseline, size, labelC, valueC);
+    // Even the first fact must end by limitX (the bar's edge).
+    factC(ctx, fx + w > limitX ? fitText(ctx, t, Math.max(0, limitX - fx)) : t, fx, baseline, size, labelC, valueC);
     fx += w + 20;
   }
 }
@@ -6794,9 +6795,12 @@ function drawArrow(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasIm
   ctx.textAlign = 'center';
   ctx.fillText('THIS OVER', 750, 566);
   ctx.textAlign = 'left';
-  const shownChips = m.chips.slice(-6);
-  shownChips.forEach((c, i) => {
-    ballDiscC(ctx, c, 750 - (shownChips.length - 1) * 18.5 + i * 37, 628, 16, p);
+  // Every ball of the over (wides included), one row inside the zone.
+  const nChips = m.chips.length;
+  const spacing = nChips > 1 ? Math.min(37, 208 / (nChips - 1)) : 37;
+  const radius = Math.max(9, Math.min(16, spacing / 2 - 2));
+  m.chips.forEach((c, i) => {
+    ballDiscC(ctx, c, 750 - ((nChips - 1) * spacing) / 2 + i * spacing, 628, radius, p);
   });
   // The bowler block.
   disc3dC(ctx, 892, 600, 10, oc, m.opponent);
@@ -6822,22 +6826,27 @@ function drawArrow(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasIm
   ctx.fillStyle = '#FFFFFF';
   ctx.fillText(fitText(ctx, rrrValue, 40), 1094, 634);
   ctx.textAlign = 'left';
-  // The hanging Target tab.
+  // The hanging Target tab: grows with its text (a long toss line) but
+  // never past the bar's span; text shrinks to fit inside (FAISAL, 2026-12-11).
+  ctx.font = font(900, 16);
+  const hangTextW = ctx.measureText(hangText).width;
+  const hangW = Math.min(700, Math.max(164, hangTextW + 44));
+  const hangX = 750 - hangW / 2;
   ctx.beginPath();
-  ctx.moveTo(668, 678);
-  ctx.lineTo(832, 678);
-  ctx.lineTo(814, 704);
-  ctx.lineTo(686, 704);
+  ctx.moveTo(hangX, 678);
+  ctx.lineTo(hangX + hangW, 678);
+  ctx.lineTo(hangX + hangW - 18, 704);
+  ctx.lineTo(hangX + 18, 704);
   ctx.closePath();
   ctx.fillStyle = '#0A0F16';
   ctx.fill();
   ctx.lineWidth = 1.4;
   ctx.strokeStyle = gold;
   ctx.stroke();
-  ctx.font = font(900, 16);
+  if (hangTextW > hangW - 44 && hangTextW > 0) ctx.font = font(900, (16 * (hangW - 44)) / hangTextW);
   ctx.fillStyle = gold;
   ctx.textAlign = 'center';
-  ctx.fillText(fitText(ctx, hangText, 150), 750, 698);
+  ctx.fillText(fitText(ctx, hangText, hangW - 40), 750, 698);
   ctx.textAlign = 'left';
 }
 

@@ -560,11 +560,17 @@ const upper = (s: string) => s.toUpperCase();
 const NO_STRIP = new Set(['ticker', 'corner', 'stack', 'minimal', 'bug', 'badge', 'blocks', 'tvbug', 'probug', 'glassleague', 'grand', 'psl', 'depth3d', 'glassstack', 'metalshield', 'clay', 'anglesteps', 'waves', 'versus', 'cardstack', 'equation', 'proud', 'neumorph', 'glassmorph', 'skeuo', 'brutal', 'slim', 'maximal', 'bento', 'y2k', 'retrofuture', 'swiss', 'memphis', 'cyberpunk', 'flat3d', 'isometric', 'liquid', 'organic', 'holographic', 'metallic3d', 'hud', 'material', 'artdeco', 'vaporwave', 'synthwave', 'neobrutal', 'glassneon', 'editorial', 'retrobroadcast', 'modernbroadcast', 'led', 'arrow']);
 
 function Chips({ chips, size = 26 }: { chips: Chip[]; size?: number }) {
+  // One row, always: balls shrink (and the gap tightens) as wides/no-balls
+  // stretch the over, instead of wrapping to a second row hanging below the
+  // bar (FAISAL, 2026-12-11). Six legal balls keep the design's size.
+  const n = chips.length;
+  const eff = n > 6 ? Math.max(13, (size * 6) / n) : size;
+  const gap = n > 8 ? 2 : 4;
   return (
-    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4, justifyContent: 'flex-end' }}>
+    <View style={{ flexDirection: 'row', flexWrap: 'nowrap', gap, justifyContent: 'flex-end' }}>
       {chips.map((c, i) => {
         const latest = i === chips.length - 1;
-        const s = latest ? size + 2 : size;
+        const s = latest ? eff + 2 : eff;
         return (
           <View
             key={i}
@@ -744,20 +750,21 @@ function Strip({ m }: { m: ScoreModel }) {
   if (!m.strip.length && !m.facts.length) return null;
   const segs: StripItem[] = m.facts.length ? items.map((f) => ({ text: f.text, hot: f.key === 'need' || !!f.urgent })) : m.strip;
   return (
-    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignSelf: 'flex-start', marginTop: 4, borderRadius: 4, overflow: 'hidden', backgroundColor: p.bg }}>
-      <FactFade cycle={m.facts.length ? cycle : 'strip'} style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
+    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignSelf: 'flex-start', maxWidth: '100%', marginTop: 4, borderRadius: 4, overflow: 'hidden', backgroundColor: p.bg }}>
+      <FactFade cycle={m.facts.length ? cycle : 'strip'} style={{ flexDirection: 'row', flexWrap: 'wrap', maxWidth: '100%' }}>
         {segs.map((s: StripItem, i) => (
           <View
             key={s.text}
             style={{
               paddingHorizontal: 10,
               paddingVertical: 4,
+              maxWidth: '100%',
               backgroundColor: s.hot ? p.accent : 'transparent',
               borderLeftWidth: i > 0 && !s.hot ? 1 : 0,
               borderLeftColor: p.panel,
             }}
           >
-            <Text style={{ color: s.hot ? readableOn(p.accent) : p.text, fontSize: 12, fontWeight: '800', letterSpacing: 1, fontFamily: CONDENSED }}>{s.text}</Text>
+            <Text style={{ color: s.hot ? readableOn(p.accent) : p.text, fontSize: 12, fontWeight: '800', letterSpacing: 1, fontFamily: CONDENSED, flexShrink: 1 }} numberOfLines={1} ellipsizeMode="tail">{s.text}</Text>
           </View>
         ))}
       </FactFade>
@@ -790,17 +797,20 @@ function Balls({ m, size = 20, glass = false }: { m: ScoreModel; size?: number; 
             : glass
               ? 'rgba(255,255,255,0.16)'
               : '#22335C';
+  // One row always: shrink as wides/no-balls stretch the over (see Chips).
+  const nBalls = m.chips.length;
+  const effSize = nBalls > 6 ? Math.max(12, (size * 6) / nBalls) : size;
   return (
-    <View style={{ flexDirection: 'row', gap: 5, alignItems: 'center' }}>
+    <View style={{ flexDirection: 'row', flexWrap: 'nowrap', gap: nBalls > 8 ? 2 : 5, alignItems: 'center' }}>
       {m.chips.map((c, i) => {
         const bg = bgFor(c);
         return (
           <View
             key={i}
             style={{
-              minWidth: size,
-              height: size,
-              borderRadius: size / 2,
+              minWidth: effSize,
+              height: effSize,
+              borderRadius: effSize / 2,
               paddingHorizontal: 3,
               backgroundColor: bg,
               alignItems: 'center',
@@ -809,7 +819,7 @@ function Balls({ m, size = 20, glass = false }: { m: ScoreModel; size?: number; 
               borderColor: 'rgba(255,255,255,0.55)',
             }}
           >
-            <Text style={{ color: c.kind === 'extra' ? readableOn(p.accent) : '#FFFFFF', fontSize: size * 0.48, fontWeight: '900', ...cond }}>{c.label}</Text>
+            <Text style={{ color: c.kind === 'extra' ? readableOn(p.accent) : '#FFFFFF', fontSize: effSize * 0.48, fontWeight: '900', ...cond }}>{c.label}</Text>
           </View>
         );
       })}
@@ -9137,18 +9147,33 @@ function Arrow({ m, narrow, width = 0 }: { m: ScoreModel; narrow: boolean; width
   const thisOver = (
     <View style={{ alignItems: 'center', justifyContent: 'center' }}>
       <View>
-        <Chips chips={m.chips} size={30} />
+        {/* 26, not 30: six balls + gaps must fit the 196-wide zone in one row. */}
+        <Chips chips={m.chips} size={26} />
       </View>
     </View>
   );
+  // The hanging tab grows with its text but never past the bar's own span,
+  // and the text shrinks to fit inside it — a long toss line used to spill
+  // out of both sides of the tab and clip (FAISAL, 2026-12-11). Width is
+  // estimated from the condensed face (~0.52em per glyph + letter spacing);
+  // the wrapper spans the bar so the tab stays centred at any width.
+  const hangEst = hangText.length * (14.5 * 0.52 + 1.2) + 36;
+  const hangW = Math.min(Math.max(240, hangEst), narrow ? 360 : 640);
+  const hangFont = Math.min(14.5, (hangW - 36) / Math.max(1, hangText.length * (0.52 + 1.2 / 14.5)));
   const hangTab = (
-    <View pointerEvents="none" style={{ position: 'absolute', bottom: -19, left: '50%', marginLeft: -120, width: 240, height: 25, alignItems: 'center' }}>
-      <Svg width={240} height={25} viewBox="0 0 240 25" style={{ position: 'absolute', top: 0, left: 0 }}>
-        <Polygon points="6,1 234,1 218,24 22,24" fill="#0A0F16" stroke="#E3B341" strokeWidth={1.4} />
-      </Svg>
-      <Text style={{ color: '#E3B341', fontSize: 14.5, fontWeight: '900', letterSpacing: 1.2, marginTop: 3.5, ...cond, ...TABULAR }} numberOfLines={1}>
-        {hangText}
-      </Text>
+    <View pointerEvents="none" style={{ position: 'absolute', bottom: -19, left: 0, right: 0, height: 25, alignItems: 'center' }}>
+      <View style={{ width: hangW, maxWidth: '94%', height: 25, alignItems: 'center' }}>
+        <Svg width="100%" height={25} viewBox={`0 0 ${hangW} 25`} preserveAspectRatio="none" style={{ position: 'absolute', top: 0, left: 0 }}>
+          <Polygon points={`6,1 ${hangW - 6},1 ${hangW - 22},24 22,24`} fill="#0A0F16" stroke="#E3B341" strokeWidth={1.4} />
+        </Svg>
+        <Text
+          style={{ color: '#E3B341', fontSize: hangFont, fontWeight: '900', letterSpacing: 1.2, marginTop: 3.5, maxWidth: '92%', textAlign: 'center', ...cond, ...TABULAR }}
+          numberOfLines={1}
+          ellipsizeMode="tail"
+        >
+          {hangText}
+        </Text>
+      </View>
     </View>
   );
   const thisOverTab = (

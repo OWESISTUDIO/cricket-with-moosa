@@ -70,6 +70,7 @@ class CleanTapFilter : BaseFilterRender() {
   private var eglConfig: EGLConfig? = null
   private var windowSurface: EGLSurface? = null
   private var boundSurface: Surface? = null
+  private var boundContext: EGLContext? = null
   /** Consecutive frames the encoder draw could not run at all; a long run means the
    *  piece is collecting sound with no picture, so it is failed honestly. */
   private var missedFrames = 0
@@ -156,7 +157,13 @@ class CleanTapFilter : BaseFilterRender() {
    *  honestly instead of leaving an audio-only file the replay cutter then
    *  silently skips — every silent return below used to hide exactly that. */
   private fun missed(rec: CleanRecorder, reason: String) {
-    if (++missedFrames >= 90) {
+    // ~4-8 s of frames: long enough for the GL surface to be rebuilt after the
+    // app comes back from the background (FAISAL, 2026-12-11: he popped over to
+    // YouTube mid-live and the recording died on return), short enough that a
+    // truly dead encoder still fails the piece honestly instead of writing
+    // minutes of sound with no picture. The view restarts a fresh piece after
+    // a failure, so this only bounds the gap.
+    if (++missedFrames >= 240) {
       missedFrames = 0
       rec.failPiece(reason)
     }
@@ -197,7 +204,10 @@ class CleanTapFilter : BaseFilterRender() {
         missed(rec, "recording stopped: the recording encoder could not be drawn to")
       }
     } catch (e: Exception) {
-      rec.failPiece("recording stopped: ${e.message ?: "gl tap failed"}")
+      // One bad frame (surface being rebuilt, context swap) must not kill the
+      // piece: count it like any other missed frame and let a long run fail.
+      dropWindowSurface()
+      missed(rec, "recording stopped: ${e.message ?: "gl tap failed"}")
     } finally {
       // The detour must not leak GL errors into the main chain's own checks.
       try {
@@ -217,6 +227,14 @@ class CleanTapFilter : BaseFilterRender() {
     if (display == null || display === EGL14.EGL_NO_DISPLAY) return false
     val context: EGLContext = EGL14.eglGetCurrentContext() ?: return false
     if (context === EGL14.EGL_NO_CONTEXT) return false
+    // A new GL context (the view was replaced going to/from the background)
+    // invalidates the cached config and window surface: both belong to the
+    // old context, and drawing through them fails every frame from then on.
+    if (boundContext !== context) {
+      destroyWindowSurface(display)
+      eglConfig = null
+      boundContext = context
+    }
     if (boundSurface !== surface || windowSurface == null) {
       destroyWindowSurface(display)
       val config = configFor(display, context) ?: return false
@@ -228,15 +246,36 @@ class CleanTapFilter : BaseFilterRender() {
     val win = windowSurface ?: return false
     val prevDraw = EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW)
     val prevRead = EGL14.eglGetCurrentSurface(EGL14.EGL_READ)
-    if (!EGL14.eglMakeCurrent(display, win, win, context)) return false
+    if (!EGL14.eglMakeCurrent(display, win, win, context)) {
+      // Self-heal: drop the window surface so the next frame builds a fresh
+      // one on the encoder. Caching a dead surface here is what turned a
+      // transient background/return hiccup into a dead recording.
+      destroyWindowSurface(display)
+      return false
+    }
     try {
       render.setTexId(texId)
       render.drawEncoder(width, height, portraitFrame, 0, false, false, null)
       EGLExt.eglPresentationTimeANDROID(display, win, System.nanoTime())
-      return EGL14.eglSwapBuffers(display, win)
+      val swapped = EGL14.eglSwapBuffers(display, win)
+      if (!swapped) destroyWindowSurface(display)
+      return swapped
     } finally {
       EGL14.eglMakeCurrent(display, prevDraw, prevRead, context)
     }
+  }
+
+  /** Drops the cached encoder window surface (best effort, any thread state). */
+  private fun dropWindowSurface() {
+    try {
+      val display = EGL14.eglGetCurrentDisplay()
+      if (display != null && display !== EGL14.EGL_NO_DISPLAY) destroyWindowSurface(display)
+    } catch (_: Exception) {
+    }
+    windowSurface = null
+    boundSurface = null
+    boundContext = null
+    eglConfig = null
   }
 
   /** The EGL config of the stream's own context, so the window surface can share it. */

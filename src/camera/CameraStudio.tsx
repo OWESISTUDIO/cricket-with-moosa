@@ -595,34 +595,34 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
   const freeBytes = useFreeSpace(willRecord && (streaming || recording));
   const guardLevel = willRecord ? storageLevel(freeBytes) : 'ok';
   const guardMinutes = freeBytes != null ? recordingMinutesLeft(freeBytes, recordingBytesPerHour(quality)) : 0;
-  // Live viewer count (YouTube broadcasts only): read every 30 s while
+  // Live viewer count (YouTube broadcasts only): read every 15 s while
   // streaming, and quietly — Facebook has no such number here, a broadcast
-  // that is not live yet has none, and any failed read just hides the pill.
+  // that is not live yet has none. YouTube omits concurrentViewers on some
+  // reads even mid-live, so a missing number keeps the last known count
+  // instead of making the pill vanish; it clears when the stream stops.
   // Nothing in this path may disturb the stream, so every failure is swallowed.
   const [viewers, setViewers] = useState<number | null>(null);
+  const ytBroadcastId = ytBroadcast?.id ?? null;
   useEffect(() => {
     if (!streaming) return;
     let stop = false;
     const tick = async () => {
-      const yt = sessions.current.find((s) => s.platform === 'youtube' && s.id);
-      if (!yt?.id) {
-        if (!stop) setViewers(null);
-        return;
-      }
+      const id = ytBroadcastId ?? sessions.current.find((s) => s.platform === 'youtube' && s.id)?.id;
+      if (!id) return;
       try {
-        const n = await youTubeViewers(yt.id, await youTubeToken());
-        if (!stop) setViewers(n);
+        const n = await youTubeViewers(id, await youTubeToken());
+        if (!stop && n != null) setViewers(n);
       } catch {
-        if (!stop) setViewers(null);
+        // Keep the last known count; the next tick retries.
       }
     };
     void tick();
-    const t = setInterval(() => void tick(), 30_000);
+    const t = setInterval(() => void tick(), 15_000);
     return () => {
       stop = true;
       clearInterval(t);
     };
-  }, [streaming]);
+  }, [streaming, ytBroadcastId]);
 
   const changePlan = (patch: Partial<LivePlan>) => {
     if (!plan) return;
@@ -1079,6 +1079,16 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
     return (
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap', justifyContent: align }}>
         {toggle}
+        {/* The viewer count stays visible next to LIVE without opening the
+            status row (FAISAL, 2026-12-11: "pehle nazar aata tha ke kitne
+            bande dekh rahe hain, ab nahi aata" — it was hidden behind the
+            row's chevron). */}
+        {streaming && viewers != null ? (
+          <View style={pill}>
+            <Ionicons name="eye" size={15} color="#FFF" />
+            <Text style={pillText}>{viewers} watching</Text>
+          </View>
+        ) : null}
         {statusOpen ? (
           <>
             {platforms.map((d) => {
@@ -1108,12 +1118,6 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
                 </Pressable>
               );
             })}
-            {streaming && viewers != null ? (
-              <View style={pill}>
-                <Ionicons name="eye" size={15} color="#FFF" />
-                <Text style={pillText}>{viewers} watching</Text>
-              </View>
-            ) : null}
             {!platforms.length && !remote ? (
               <Pressable onPress={() => setWhereOpen(true)} hitSlop={PILL_HITSLOP} style={({ pressed }) => [pill, { opacity: pressed ? 0.7 : 1 }]}>
                 <Ionicons name="add-circle-outline" size={15} color="#FFF" />

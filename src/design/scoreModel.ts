@@ -157,7 +157,14 @@ export function scoreModel(state: MatchState, designId: string, teamColours: [st
   const card = (id: string) => inn.batters.find((b) => b.player === id);
   const bowler = inn.bowlers.find((b) => b.player === inn.bowler);
   const need = chase(state);
-  const recent: BallMark[] = inn.thisOver.length ? inn.thisOver : (inn.overs[inn.overs.length - 1] ?? []);
+  // This-over chips are the CURRENT over only. The engine keeps a completed
+  // over in thisOver until the next over starts, while the bowler already
+  // shows the next bowler (0-0 (0.0)) — that put the old bowler's balls under
+  // the new bowler's name (FAISAL, 2026-12-11). A completed over's chips are
+  // empty until the new over's first ball.
+  const bpoEarly = state.setup.rules.ballsPerOver;
+  const overComplete = inn.thisOver.filter((b) => b.legal).length >= bpoEarly;
+  const recent: BallMark[] = overComplete ? [] : inn.thisOver;
   const r = state.result;
   const strip = stripFor(state);
   // The other side's own innings, once they have batted (the full-width designs show it

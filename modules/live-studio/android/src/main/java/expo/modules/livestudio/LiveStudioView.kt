@@ -68,6 +68,11 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
   private var replayGeneration = 0
   private var restartAfterReplayCancel = false
   private var restartAfterRecordingFailure = false
+  /** A mid-piece recording failure being recovered by restarting a fresh piece.
+   *  The app is only told (and warned) if the restart cannot get recording
+   *  going again — a recovered hiccup must not flash a "recording failed"
+   *  warning for a span that is, in fact, being recorded again. */
+  private var pendingRecordFailure: String? = null
   private var replaySlow = true
   private var replayFilter: SurfaceFilterRender? = null
   private var replayPlayer: MediaPlayer? = null
@@ -100,7 +105,11 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     if (!recordOn || camera.isRecording || !camera.isOnPreview) return
     // After a piece closed while not live, the library had shut the encoders: prepare them again.
     if (!camera.isStreaming && !prepare()) {
-      onRecord(mapOf("state" to "failed", "path" to "", "at" to System.currentTimeMillis().toDouble(), "message" to "encoder"))
+      // During failure recovery the restart loop owns the warning (it emits
+      // once, only if every attempt fails); don't warn per attempt.
+      if (pendingRecordFailure == null) {
+        onRecord(mapOf("state" to "failed", "path" to "", "at" to System.currentTimeMillis().toDouble(), "message" to "encoder"))
+      }
       return
     }
     try {
@@ -117,9 +126,13 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
       // Throws with the native reason if the sole recording cannot start; the
       // catch below reports that as a recording failure, honestly.
       camera.startRecord(path, null as RecordController.Listener?)
+      // Recording is running again: any failure being recovered is over.
+      pendingRecordFailure = null
       onRecord(mapOf("state" to "started", "path" to path, "at" to recordStart.toDouble()))
     } catch (e: Exception) {
-      onRecord(mapOf("state" to "failed", "path" to "", "at" to System.currentTimeMillis().toDouble(), "message" to (e.message ?: "")))
+      if (pendingRecordFailure == null) {
+        onRecord(mapOf("state" to "failed", "path" to "", "at" to System.currentTimeMillis().toDouble(), "message" to (e.message ?: "")))
+      }
     }
   }
 
@@ -168,9 +181,13 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
       if (recordOnly || wantLive) restartRecording(15)
     } else if (restartAfterRecordingFailure) {
       restartAfterRecordingFailure = false
-      // One fresh attempt after a mid-piece failure; if the encoder refuses
-      // again, startRecording reports it and we do not loop on it.
-      if (recordOn && (recordOnly || wantLive)) restartRecording(0)
+      // Restart a fresh piece after a mid-piece failure, retrying while the
+      // preview/encoders settle (coming back from the background, the preview
+      // may not be up yet — a single attempt then used to give up and leave
+      // the rest of the match unrecorded). The warning is emitted by the
+      // restart loop only if recording truly cannot resume.
+      if (recordOn && (recordOnly || wantLive)) restartRecording(25)
+      else pendingRecordFailure = null
     }
   }
   private var previousPiece: Triple<String, Long, Long>? = null
@@ -178,9 +195,20 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
   private val restartInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
 
   private fun restartRecording(triesLeft: Int) {
-    if (released || (!recordOnly && !wantLive)) return
-    if (camera.isRecording) return
-    if (!restartInFlight.compareAndSet(false, true)) return
+    if (released || (!recordOnly && !wantLive)) {
+      pendingRecordFailure = null
+      return
+    }
+    if (camera.isRecording) {
+      pendingRecordFailure = null
+      return
+    }
+    if (!restartInFlight.compareAndSet(false, true)) {
+      // Another restart is already running; check back instead of dropping
+      // this one (a dropped recovery restart left recording dead).
+      if (triesLeft > 0) main.postDelayed({ restartRecording(triesLeft - 1) }, 200)
+      return
+    }
     // Preparing encoders and starting the muxers can block for seconds on a
     // busy phone; on the main thread that is an ANR (FAISAL, 2026-12-10:
     // Replay tap froze the app). The retry clock stays on main.
@@ -190,8 +218,20 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
       } finally {
         restartInFlight.set(false)
       }
-      if (!camera.isRecording && triesLeft > 0 && !released) {
+      if (camera.isRecording) {
+        pendingRecordFailure = null
+      } else if (triesLeft > 0 && !released) {
         main.postDelayed({ restartRecording(triesLeft - 1) }, 200)
+      } else {
+        // Recovery truly failed: now the app gets the honest warning, once,
+        // with the original reason.
+        val pending = pendingRecordFailure
+        pendingRecordFailure = null
+        if (pending != null && !released) {
+          main.post {
+            onRecord(mapOf("state" to "failed", "path" to "", "at" to System.currentTimeMillis().toDouble(), "message" to pending))
+          }
+        }
       }
     }.start()
   }
@@ -1035,9 +1075,19 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     cleanRecorder.onFailed = { message ->
       main.post {
         if (!released && recordOn && (recordOnly || wantLive) && replaySeconds == 0) {
+          // Recover first: pieceClosed restarts a fresh piece, and the app is
+          // warned only if that cannot get recording running again.
           restartAfterRecordingFailure = true
+          pendingRecordFailure = message
+          // If the piece already closed before this ran, pieceClosed will not
+          // come again to trigger the restart — start it here.
+          if (cleanRecorder.currentPath() == null && !camera.isRecording) {
+            restartAfterRecordingFailure = false
+            restartRecording(25)
+          }
+        } else {
+          onRecord(mapOf("state" to "failed", "path" to "", "at" to System.currentTimeMillis().toDouble(), "message" to message))
         }
-        onRecord(mapOf("state" to "failed", "path" to "", "at" to System.currentTimeMillis().toDouble(), "message" to message))
       }
     }
     // A file's own sound (ad video, replay) reaches the stream through the mic path — see FileAudioFeed.
@@ -1853,6 +1903,12 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
         attachOverlay()
       } catch (e: Exception) {
         emit("failed", 0, "Preview did not come back: ${e.message}")
+      }
+      // Back from the background (e.g. a quick trip to the YouTube app): if
+      // the recording died while away, get a fresh piece going instead of
+      // leaving the rest of the match unrecorded.
+      if (recordOn && wantLive && replaySeconds == 0 && !camera.isRecording) {
+        restartRecording(25)
       }
       return
     }

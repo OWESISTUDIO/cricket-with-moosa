@@ -36,6 +36,25 @@ describe('score bar on the stream', () => {
     expect(m.chips.map((c) => c.label)).toEqual(['4', '1', 'Wd']);
   });
 
+  it('at the over break the chips clear instead of showing the old bowler’s balls under the new bowler', () => {
+    const two: MatchSetup = { ...setup, overs: 2 };
+    const events: MatchEvent[] = [
+      open,
+      ball(4, { boundary: true }), ball(4, { boundary: true }), ball(4, { boundary: true }),
+      ball(1), ball(6, { boundary: true }), ball(6, { boundary: true }),
+      { type: 'bowler', player: 'B2' },
+    ];
+    const st = replay(two, events);
+    const m = scoreModel(st, 'arrow', ['#1e7a4c', '#2563a8']);
+    expect(m.overs).toBe('1.0 / 2');
+    expect(m.bowler?.name).toBe('B 2');
+    expect(m.bowler?.figures).toBe('0-0 (0.0)');
+    expect(m.chips).toEqual([]);
+    // The new over's first ball starts the chips again.
+    const st2 = replay(two, [...events, ball(1)]);
+    expect(scoreModel(st2, 'arrow', ['#1e7a4c', '#2563a8']).chips.map((c) => c.label)).toEqual(['1']);
+  });
+
   it('celebrates the six that ends the first innings, though the second has begun', () => {
     const st = play([open, ball(0), ball(0), ball(0), ball(0), ball(0), ball(6, { boundary: true })]);
     expect(st.innings).toHaveLength(2);
