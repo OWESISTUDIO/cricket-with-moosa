@@ -320,12 +320,60 @@ class FileAudioFeed {
     return true
   }
 
+  /**
+   * External PCM mode (mirror live): another player (ExoPlayer) decodes
+   * the source live and pushes 44.1 kHz stereo PCM16 here; it replaces
+   * the mic exactly like a file's sound. The queue is kept short
+   * (~1.5 s) and drops the OLDEST audio past that, so a stall can never
+   * build up delay — the mirror stays as close to live as the source
+   * allows. Returns a token: pushes/stops with a stale token (a retired
+   * mirror session) are ignored, so they cannot silence or feed over a
+   * newer sound.
+   */
+  private var externalToken: Any? = null
+
+  fun startExternal(): Any {
+    stop()
+    val token = Any()
+    synchronized(lock) {
+      externalToken = token
+      isActive = true
+    }
+    return token
+  }
+
+  fun pushExternal(token: Any, pcm: ByteArray) {
+    if (pcm.isEmpty()) return
+    synchronized(lock) {
+      if (externalToken !== token) return
+      queue.addLast(pcm)
+      queuedBytes += pcm.size
+      val cap = OUT_SAMPLE_RATE * 4 * 3 / 2
+      while (queuedBytes > cap && queue.size > 1) {
+        val dropped = queue.removeFirst()
+        queuedBytes -= dropped.size
+        if (leftover === dropped) {
+          leftover = null
+          leftoverPos = 0
+        }
+      }
+    }
+  }
+
+  fun stopExternal(token: Any) {
+    synchronized(lock) {
+      if (externalToken !== token) return
+    }
+    stop()
+  }
+
   /** Stops any feeding, releases the decoder and hands the mic back. Safe to call repeatedly. */
   fun stop() {
     synchronized(lock) {
       // Retire this worker immediately. It releases its own codec in finally;
       // the UI must not wait for a codec thread to finish during a replay switch.
       decodeThread = null
+      externalToken = null
       isActive = false
       clipRemaining = 0L
       clipOnEnded = null

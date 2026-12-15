@@ -80,7 +80,7 @@ describe('pass 45A recording/native', () => {
 
   it('sender rotation, endpoint and retired-loop queue', () => {
     expect(sender).toContain('Math.round(raw / 90f) * 90');
-    expect(sender).toContain('host.isBlank() || port !in 1..65535');
+    expect(sender).toContain('port !in 1..65535');
     expect(sender).toContain('if (sendGeneration.get() == generation) synchronized(sendQueue) { clearQueueLocked() }');
   });
 

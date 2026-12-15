@@ -101,7 +101,7 @@ describe('pass 40A recording/native', () => {
     const restart = sender.slice(sender.indexOf('private fun restartSession'), sender.indexOf('// ---- encoder'));
     expect(restart).toContain('try {\n        startEncoder()');
     expect(restart).toContain('notifyStatus("failed", "Could not start the Camera 2 encoder")');
-    expect(sender).toContain('val posted = try { cameraHandler.post(block) } catch (_: Exception) { false }');
+    expect(sender).toContain('val posted = try { cameraHandler.post(block) } catch (_: Throwable) { false }');
     expect(sender).not.toContain('cameraHandler.post {');
     expect(sender).toContain('postCamera(cleanup)');
   });

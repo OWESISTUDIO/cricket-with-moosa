@@ -205,7 +205,7 @@ describe('event word flips inside the score zone (FAISAL 2026-12-13)', () => {
     expect(liveView).not.toContain('momentLive');
     expect(liveView).toContain('back.paint(model, celebration, overlayBitmap,');
     expect(liveView).toContain('if (frameOwned) -1f else flipT');
-    expect(liveView).toContain('if (frameOwned) null else lane');
+    expect(liveView).toContain('if (frameOwned || barAnimKind != null) null else lane');
     expect(painter).toContain('canvas.clipRect(zone)');
     expect(painter).toContain('flipWord(zone, ev)');
   });

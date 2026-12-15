@@ -77,9 +77,9 @@ describe('pass 49A recording/native', () => {
   });
 
   it('sender drops stale queued frames on (re)connect', () => {
-    const stream = sender.slice(sender.indexOf('private fun streamTo'));
+    const stream = sender.slice(sender.indexOf('private fun pumpFrames'));
     const clear = stream.indexOf('synchronized(sendQueue) { clearQueueLocked() }');
-    expect(clear).toBeGreaterThan(stream.indexOf('writeRecord(out, CameraFeedWire.HEADER'));
+    expect(clear).toBeGreaterThan(stream.indexOf('recordBytes(CameraFeedWire.HEADER'));
     expect(clear).toBeLessThan(stream.indexOf('postCamera { restartSession(previewOnly = false) }'));
   });
 

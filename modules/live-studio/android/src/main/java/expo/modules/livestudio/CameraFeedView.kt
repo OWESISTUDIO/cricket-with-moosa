@@ -34,7 +34,7 @@ class CameraFeedView(context: Context, appContext: AppContext) : ExpoView(contex
       // escaped into that thread (killing the send loop with sending
       // still claimed) and the first throw skipped the preview tail
       // below — wantSending stayed claimed and Camera 2 never started.
-      postMainOrInline { try { onFeedStatus(mapOf("state" to state, "message" to message)) } catch (_: Exception) {} }
+      postMainOrInline { try { onFeedStatus(mapOf("state" to state, "message" to message)) } catch (_: Throwable) {} }
       if (state == "preview") {
         postMainOrInline {
           // Guarded inside the post: postMainOrInline only guards
@@ -52,6 +52,10 @@ class CameraFeedView(context: Context, appContext: AppContext) : ExpoView(contex
         }
       }
     }
+
+    override fun onSignal(json: String) {
+      postMainOrInline { try { onFeedStatus(mapOf("state" to "signal", "message" to json)) } catch (_: Throwable) {} }
+    }
   })
 
   private fun postMainOrInline(block: () -> Unit) {
@@ -59,7 +63,7 @@ class CameraFeedView(context: Context, appContext: AppContext) : ExpoView(contex
     // throwing: the claimed-state callback simply never ran.
     val posted = try { main.post(block) } catch (_: Exception) { false }
     if (!posted) {
-      try { block() } catch (_: Exception) {}
+      try { block() } catch (_: Throwable) {}
     }
   }
 
@@ -76,8 +80,19 @@ class CameraFeedView(context: Context, appContext: AppContext) : ExpoView(contex
   private var sendingPort = 0
 
   init {
-    addView(textureView)
-    textureView.surfaceTextureListener = this
+    // Guarded: a view-construction throw here was the app exit on
+    // tapping "Open this phone as Camera 2" (FAISAL, 2026-12-15).
+    try {
+      addView(textureView)
+      textureView.surfaceTextureListener = this
+    } catch (_: Throwable) {
+    }
+  }
+
+  /** WebRTC signalling from Camera 1 (via MQTT), for the internet road. */
+  fun setSignal(json: String) {
+    if (released) return
+    try { sender.setSignal(json) } catch (_: Throwable) {}
   }
 
   fun setHost(value: String) {
@@ -105,7 +120,7 @@ class CameraFeedView(context: Context, appContext: AppContext) : ExpoView(contex
     if (!on) {
       sendingHost = ""
       sendingPort = 0
-      try { sender.stopSending() } catch (_: Exception) {}
+      try { sender.stopSending() } catch (_: Throwable) {}
       return
     }
     if (previewReady) startSendingNow()
@@ -114,20 +129,19 @@ class CameraFeedView(context: Context, appContext: AppContext) : ExpoView(contex
 
   private fun startSendingNow() {
     if (released) return
-    if (host.isEmpty()) {
-      // Guarded: wantSending is already claimed, so a dispatcher throw
-      // escaped setSending / the preview post and the failure was lost.
-      try { onFeedStatus(mapOf("state" to "failed", "message" to "The main camera's address is missing")) } catch (_: Exception) {}
-      return
-    }
+    // No LAN address known (different internet): the sender takes
+    // the WebRTC road instead of failing — both networks work.
+
     if (sendingHost.isNotEmpty() && (sendingHost != host || sendingPort != port)) {
       // Endpoint changed under a running loop: stop it first, or
       // startSending no-ops and the old address keeps being dialled.
-      try { sender.stopSending() } catch (_: Exception) {}
+      try { sender.stopSending() } catch (_: Throwable) {}
     }
     sendingHost = host
     sendingPort = port
-    sender.startSending(host, port)
+    try { sender.startSending(host, port) } catch (_: Throwable) {
+      try { onFeedStatus(mapOf("state" to "failed", "message" to "Camera 2 could not start on this phone")) } catch (_: Throwable) {}
+    }
   }
 
   override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
@@ -136,13 +150,13 @@ class CameraFeedView(context: Context, appContext: AppContext) : ExpoView(contex
     if (released) return
     // Guarded like the preview callback's post: a transform/start
     // throw here crashed main instead of skipping this surface.
-    try { textureView.setTransform(sender.previewTransform(width, height)) } catch (_: Exception) {}
+    try { textureView.setTransform(sender.previewTransform(width, height)) } catch (_: Throwable) {}
     previewReady = true
-    try { sender.startPreview(texture) } catch (_: Exception) {}
+    try { sender.startPreview(texture) } catch (_: Throwable) {}
   }
 
   override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) {
-    try { textureView.setTransform(sender.previewTransform(width, height)) } catch (_: Exception) {}
+    try { textureView.setTransform(sender.previewTransform(width, height)) } catch (_: Throwable) {}
   }
 
   override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
@@ -151,7 +165,7 @@ class CameraFeedView(context: Context, appContext: AppContext) : ExpoView(contex
     // the session drawing into it and releases it. Before, nobody
     // released it and the camera kept repeating into a dead texture.
     try { sender.detachPreview(texture) } catch (_: Exception) {
-      try { texture.release() } catch (_: Exception) {}
+      try { texture.release() } catch (_: Throwable) {}
     }
     return true
   }
@@ -167,6 +181,6 @@ class CameraFeedView(context: Context, appContext: AppContext) : ExpoView(contex
     previewReady = false
     sendingHost = ""
     sendingPort = 0
-    try { sender.stop() } catch (_: Exception) {}
+    try { sender.stop() } catch (_: Throwable) {}
   }
 }

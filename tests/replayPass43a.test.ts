@@ -68,11 +68,11 @@ describe('pass 43A recording/native', () => {
   it('the sender re-sends its header when the encoder fallback shrinks the picture', () => {
     expect(sender).toContain('@Volatile private var feedWidth = 1280');
     expect(sender).toContain('var headerWidth = feedWidth');
-    const stream = sender.slice(sender.indexOf('private fun streamTo'));
+    const stream = sender.slice(sender.indexOf('private fun pumpFrames'));
     expect(stream.indexOf('feedWidth != headerWidth')).toBeLessThan(
-      stream.indexOf('CameraFeedWire.writeRecord(out, CameraFeedWire.FRAME, frame)'),
+      stream.indexOf('write(recordBytes(CameraFeedWire.FRAME, frame))'),
     );
-    expect(sender).toContain('try { feedRotation = computeRotation() } catch (_: Exception) {}');
+    expect(sender).toContain('try { feedRotation = computeRotation() } catch (_: Throwable) {}');
     const transform = sender.slice(sender.indexOf('fun previewTransform'));
     expect(transform).toContain('feedRotation = computeRotation()');
   });

@@ -105,7 +105,7 @@ class LiveStudioModule : Module() {
     }
 
     View(LiveStudioView::class) {
-      Events("onStatus", "onZoom", "onExposure", "onFocusTap", "onRecord", "onReplay", "onAdVideo", "onFeed", "onLens")
+      Events("onStatus", "onZoom", "onExposure", "onFocusTap", "onRecord", "onReplay", "onAdVideo", "onMirror", "onFeed", "onLens")
 
       Prop("urls") { view: LiveStudioView, urls: List<String>? -> view.setUrls(urls ?: emptyList()) }
       Prop("resumeBreak") { view: LiveStudioView, on: Boolean? -> view.setResumeBreak(on == true) }
@@ -121,6 +121,8 @@ class LiveStudioModule : Module() {
       Prop("graphic") { view: LiveStudioView, g: String? -> view.setGraphic(g ?: "") }
       /** Graphic show/hide whooshes in the stream (default on). */
       Prop("graphicSounds") { view: LiveStudioView, on: Boolean? -> view.setGraphicSounds(on != false) }
+      /** The scoreboard itself is on air: a flip animates it in/out with its whoosh. */
+      Prop("scoreBar") { view: LiveStudioView, on: Boolean? -> view.setScoreBar(on == true) }
       /** The scoreboard size factor (item 85) for the fallback painter's own bar. */
       Prop("barScale") { view: LiveStudioView, v: Double? -> view.setBarScale(v?.toFloat() ?: 1f) }
       /** JSON {uri, corner} of the persistent corner sponsor logo, or "" for none. */
@@ -137,15 +139,18 @@ class LiveStudioModule : Module() {
       Prop("grade") { view: LiveStudioView, json: String? -> view.setGrade(json ?: "") }
       Prop("focusAt") { view: LiveStudioView, f: String? -> view.setFocusAt(f ?: "") }
       Prop("adVideo") { view: LiveStudioView, v: String? -> view.setAdVideo(v ?: "") }
+      Prop("mirror") { view: LiveStudioView, v: String? -> view.setMirror(v ?: "") }
       Prop("celebration") { view: LiveStudioView, json: String? -> view.setCelebration(json) }
       /** JSON {port}: listen on the LAN for the second camera's feed (main camera). */
       Prop("feedListen") { view: LiveStudioView, json: String? -> view.setFeedListen(json ?: "") }
+      /** WebRTC signalling from Camera 2 (via MQTT), for the internet road. */
+      Prop("feedSignal") { view: LiveStudioView, json: String? -> if (!json.isNullOrEmpty()) view.setFeedSignal(json) }
       /** "1|id" / "2|id": which camera angle is live (a new id applies it once). */
       Prop("angle") { view: LiveStudioView, v: String? -> view.setAngle(v ?: "") }
 
       // Guarded: a release throw escaped the destroy callback into
       // Expo's own view teardown.
-      OnViewDestroys { view: LiveStudioView -> try { view.release() } catch (_: Exception) {} }
+      OnViewDestroys { view: LiveStudioView -> try { view.release() } catch (_: Throwable) {} }
     }
 
     View(CameraFeedView::class) {
@@ -154,8 +159,10 @@ class LiveStudioModule : Module() {
       Prop("host") { view: CameraFeedView, host: String? -> view.setHost(host ?: "") }
       Prop("port") { view: CameraFeedView, port: Int? -> view.setPort(port ?: FEED_PORT) }
       Prop("sending") { view: CameraFeedView, on: Boolean? -> view.setSending(on == true) }
+      /** WebRTC signalling from Camera 1 (via MQTT), for the internet road. */
+      Prop("signal") { view: CameraFeedView, json: String? -> if (!json.isNullOrEmpty()) view.setSignal(json) }
 
-      OnViewDestroys { view: CameraFeedView -> try { view.release() } catch (_: Exception) {} }
+      OnViewDestroys { view: CameraFeedView -> try { view.release() } catch (_: Throwable) {} }
     }
   }
 }

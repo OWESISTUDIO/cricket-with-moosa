@@ -54,9 +54,9 @@ describe('pass 35A recording/native', () => {
 
   it('no bare dispatcher emit remains in the studio view', () => {
     expect(view).not.toMatch(/^\s+(onReplay|onFeed|onAdVideo|onFocusTap|onStatus)\(/m);
-    expect(view.match(/try \{ onReplay\(/g)).toHaveLength(8);
-    expect(view.match(/try \{ onFeed\(/g)).toHaveLength(6);
-    expect(view.match(/try \{ onAdVideo\(/g)).toHaveLength(10);
+    expect(view.match(/try \{ onReplay\(/g)).toHaveLength(9); // + mirror refusal
+    expect(view.match(/try \{ onFeed\(/g)).toHaveLength(7); // + signal emit (Camera 2 internet)
+    expect(view.match(/try \{ onAdVideo\(/g)).toHaveLength(11); // + mirror refusal
     expect(view.match(/try \{ onStatus\(/g)).toHaveLength(1);
     expect(view.match(/try \{ onFocusTap\(/g)).toHaveLength(1);
     // The playing emits that used to fail a playing showing.
@@ -68,7 +68,7 @@ describe('pass 35A recording/native', () => {
 
   it('the second-camera view guards its status emits, posted or not', () => {
     expect(feedView).not.toMatch(/^\s+onFeedStatus\(/m);
-    expect(feedView.match(/try \{ onFeedStatus\(/g)).toHaveLength(2);
+    expect(feedView.match(/try \{ onFeedStatus\(/g)).toHaveLength(3); // + signal emit
     expect(feedView).toContain('postMainOrInline { try { onFeedStatus(');
   });
 

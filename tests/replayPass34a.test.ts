@@ -57,7 +57,7 @@ describe('pass 34A recording/native', () => {
 
   it('the second-camera view posts status/preview post-or-inline, independently', () => {
     expect(feedView).toContain('private fun postMainOrInline(block: () -> Unit)');
-    expect(feedView.match(/postMainOrInline \{/g)).toHaveLength(2);
+    expect(feedView.match(/postMainOrInline \{/g)).toHaveLength(3); // + signal emit (Camera 2 internet)
     expect(feedView).not.toContain('main.post {');
     const status = feedView.slice(feedView.indexOf('override fun onStatus'), feedView.indexOf('private fun postMainOrInline'));
     // The preview tail is its own post, not behind the status post.
@@ -82,7 +82,7 @@ describe('pass 34A recording/native', () => {
     expect(receiver).toContain('notify { callbacks.onFeedConnected(feedWidth, feedHeight, feedRotation) }');
     expect(receiver).toContain('notify { callbacks.onFeedLost(message) }');
     // 4 since pass 43A added the invalid-port error report.
-    expect(receiver.match(/notify \{ callbacks\.onFeedError\(/g)).toHaveLength(4); // +40A accept failure
+    expect(receiver.match(/notify \{ callbacks\.onFeedError\(/g)).toHaveLength(5); // +40A accept failure, +RTC failure
     const stats = receiver.slice(receiver.indexOf('callbacks.onFeedStats('));
     expect(receiver.indexOf('notify {')).toBeLessThan(receiver.indexOf('callbacks.onFeedStats('));
     expect(stats).toContain('framesInWindow = 0');

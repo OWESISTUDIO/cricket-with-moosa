@@ -97,8 +97,14 @@ describe('pass 44A recording/native', () => {
 
   it('a send loop retired while connecting does not restart the encoder', () => {
     const stream = sender.slice(sender.indexOf('private fun streamTo'));
+    // LAN connect checks the generation before pumping; the pump
+    // (shared with the internet road) owns the encoder restart.
     expect(stream.indexOf('sendGeneration.get() != generation) return')).toBeLessThan(
-      stream.indexOf('postCamera { restartSession(previewOnly = false) }'),
+      stream.indexOf('pumpFrames(generation'),
+    );
+    const pump = sender.slice(sender.indexOf('private fun pumpFrames'));
+    expect(pump.indexOf('recordBytes(CameraFeedWire.HEADER')).toBeLessThan(
+      pump.indexOf('postCamera { restartSession(previewOnly = false) }'),
     );
     expect(sender).toContain('sensorFacing == CameraCharacteristics.LENS_FACING_FRONT');
     // Superseded in 45A: rotation is normalised to quarter turns

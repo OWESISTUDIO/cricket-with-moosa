@@ -1,5 +1,6 @@
 package expo.modules.livestudio
 
+import android.content.Context
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.graphics.SurfaceTexture
@@ -39,6 +40,8 @@ class CameraFeedReceiver(
     fun onFeedLost(message: String)
     /** Something unrecoverable about the listener itself (e.g. the port is taken). */
     fun onFeedError(message: String)
+    /** WebRTC signalling for the internet road, to Camera 2 via MQTT. */
+    fun onFeedSignal(json: String)
   }
 
   /** Guarded callback: connected/stats are claimed before these
@@ -47,7 +50,7 @@ class CameraFeedReceiver(
    *  running/feedListenPort still claimed, and listening never
    *  restarted for the same port. */
   private fun notify(block: () -> Unit) {
-    try { block() } catch (_: Exception) {}
+    try { block() } catch (_: Throwable) {}
   }
 
   @Volatile
@@ -68,6 +71,10 @@ class CameraFeedReceiver(
   private var server: ServerSocket? = null
   private var client: Socket? = null
   private var acceptThread: Thread? = null
+  /** The internet road (WebRTC answerer), beside the LAN listener. */
+  @Volatile private var rtc: CameraFeedRtc? = null
+  private val pendingSignals = ArrayList<String>()
+  @Volatile private var rtcContext: Context? = null
   private val running = AtomicBoolean(false)
 
   /**
@@ -280,7 +287,85 @@ class CameraFeedReceiver(
     }
   }
 
+  /**
+   * The internet road: answer Camera 2's WebRTC offer (signalling via
+   * MQTT) and feed its records into the same decoder as the LAN
+   * socket. Started beside the LAN listener; whichever road delivers
+   * frames is the feed. Guarded throughout — a WebRTC failure must
+   * never take the main camera down.
+   */
+  fun startRtc(context: Context) {
+    rtcContext = context.applicationContext
+    if (stopped || rtc != null) return
+    try {
+      val created = CameraFeedRtc(
+        context,
+        offerer = false,
+        onSignal = { json -> notify { callbacks.onFeedSignal(json) } },
+        onRecord = { record -> handleRecordBytes(record) },
+        onState = { state, message ->
+          if (state == "failed" && message != null) notify { callbacks.onFeedError(message) }
+          if (state == "disconnected" || state == "closed") {
+            if (connected) markLost("Camera 2 disconnected")
+          }
+        },
+      )
+      rtc = created
+      val queued = synchronized(pendingSignals) {
+        val copy = ArrayList(pendingSignals)
+        pendingSignals.clear()
+        copy
+      }
+      for (json in queued) try { created.setSignal(json) } catch (_: Throwable) {}
+      try { created.start() } catch (_: Throwable) {}
+      // Silence watchdog for the internet road (the LAN socket has
+      // its own in readLoop): a frozen WebRTC feed with no disconnect
+      // event must not stay claimed as connected forever.
+      Thread({
+        while (!stopped) {
+          try { Thread.sleep(2000) } catch (_: Throwable) { break }
+          try {
+            if (connected && lastFrameAt > 0 && System.currentTimeMillis() - lastFrameAt > 10_000) {
+              markLost("Camera 2 picture stopped")
+            }
+          } catch (_: Throwable) {
+          }
+        }
+      }, "cam2-rtc-watchdog").apply { isDaemon = true }.start()
+    } catch (_: Throwable) {
+      rtc = null
+    }
+  }
+
+  fun setSignal(json: String) {
+    val current = rtc
+    if (current != null) {
+      try { current.setSignal(json) } catch (_: Throwable) {}
+    } else {
+      synchronized(pendingSignals) { if (pendingSignals.size < 64) pendingSignals.add(json) }
+      // An offer arriving before startRtc (screen still opening):
+      // start the answerer now if a context is known.
+      rtcContext?.let { startRtc(it) }
+    }
+  }
+
+  /** One whole feed record from the internet road (LAN wire bytes). */
+  private fun handleRecordBytes(record: ByteArray) {
+    try {
+      if (record.size < 5) return
+      val length = ((record[0].toInt() and 0xFF) shl 24) or ((record[1].toInt() and 0xFF) shl 16) or
+        ((record[2].toInt() and 0xFF) shl 8) or (record[3].toInt() and 0xFF)
+      if (length < 1 || length > 8 * 1024 * 1024 || record.size < 4 + length) return
+      val type = record[4]
+      val payload = record.copyOfRange(5, 4 + length)
+      handleRecord(type, payload)
+    } catch (_: Throwable) {
+    }
+  }
+
   fun stop() {
+    try { rtc?.close() } catch (_: Throwable) {}
+    rtc = null
     // Under the same lock as the bind hand-over, so a socket bound a moment
     // ago is always the one closed here — never missed, never leaked.
     synchronized(bindLock) {
@@ -449,48 +534,7 @@ class CameraFeedReceiver(
           break
         }
         val (type, payload) = record
-        if (type == CameraFeedWire.HEADER) {
-          val header = CameraFeedWire.parseHeader(payload) ?: continue
-          val (w, h, r) = header
-          val sizeChanged = w != feedWidth || h != feedHeight
-          val rotationChanged = r != feedRotation
-          feedWidth = w
-          feedHeight = h
-          feedRotation = r
-          if (rotationChanged && !sizeChanged && connected) {
-            // Rotation is the view's fit, not the decoder's size:
-            // releasing the decoder for a phone turn blacked
-            // angle 2 until the next IDR for a picture that was
-            // decoding fine. Refit only.
-            notify { callbacks.onFeedConnected(feedWidth, feedHeight, feedRotation) }
-          }
-          if (sizeChanged) {
-            decoderConfigured = false
-            releaseDecoder()
-            // The cached parameter sets describe the OLD size: kept,
-            // configureDecoder rebuilt the decoder from them at the
-            // new size before the sender's fresh SPS/PPS arrived,
-            // and the real sets then queued into a decoder already
-            // configured wrong. Wait for the fresh pair instead.
-            sps = null
-            pps = null
-            // The view fits the picture from the connected report:
-            // a size/rotation change mid-connection (encoder
-            // fallback, phone turned) never re-fired it, so the
-            // feed stayed fitted to the old picture.
-            if (connected) notify { callbacks.onFeedConnected(feedWidth, feedHeight, feedRotation) }
-          }
-          continue
-        }
-        if (type != CameraFeedWire.FRAME) continue
-        if (payload.isEmpty()) continue
-        // An older sender build sent Annex-B access units whole:
-        // split them here too, or its SPS/PPS read as type 0 and
-        // this phone never configured a decoder for it.
-        for (nal in CameraFeedWire.splitAnnexB(payload)) {
-          handleFrame(nal)
-          if (!running.get() || socket.isClosed) break
-        }
+        handleRecord(type, payload)
       }
     } finally {
       try {
@@ -500,6 +544,52 @@ class CameraFeedReceiver(
       try { releaseDecoder() } catch (_: Exception) {}
       if (connected) markLost("Camera 2 disconnected")
     }
+  }
+
+  /** One feed record, from either road (LAN socket or internet). */
+  private fun handleRecord(type: Byte, payload: ByteArray) {
+if (type == CameraFeedWire.HEADER) {
+  val header = CameraFeedWire.parseHeader(payload) ?: return
+  val (w, h, r) = header
+  val sizeChanged = w != feedWidth || h != feedHeight
+  val rotationChanged = r != feedRotation
+  feedWidth = w
+  feedHeight = h
+  feedRotation = r
+  if (rotationChanged && !sizeChanged && connected) {
+    // Rotation is the view's fit, not the decoder's size:
+    // releasing the decoder for a phone turn blacked
+    // angle 2 until the next IDR for a picture that was
+    // decoding fine. Refit only.
+    notify { callbacks.onFeedConnected(feedWidth, feedHeight, feedRotation) }
+  }
+  if (sizeChanged) {
+    decoderConfigured = false
+    releaseDecoder()
+    // The cached parameter sets describe the OLD size: kept,
+    // configureDecoder rebuilt the decoder from them at the
+    // new size before the sender's fresh SPS/PPS arrived,
+    // and the real sets then queued into a decoder already
+    // configured wrong. Wait for the fresh pair instead.
+    sps = null
+    pps = null
+    // The view fits the picture from the connected report:
+    // a size/rotation change mid-connection (encoder
+    // fallback, phone turned) never re-fired it, so the
+    // feed stayed fitted to the old picture.
+    if (connected) notify { callbacks.onFeedConnected(feedWidth, feedHeight, feedRotation) }
+  }
+  return
+}
+if (type != CameraFeedWire.FRAME) return
+if (payload.isEmpty()) return
+// An older sender build sent Annex-B access units whole:
+// split them here too, or its SPS/PPS read as type 0 and
+// this phone never configured a decoder for it.
+for (nal in CameraFeedWire.splitAnnexB(payload)) {
+  handleFrame(nal)
+  if (stopped) break
+}
   }
 
   /** One bare NAL unit from the sender (see splitAnnexB in readLoop). */

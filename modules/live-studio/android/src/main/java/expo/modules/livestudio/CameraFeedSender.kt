@@ -53,6 +53,8 @@ class CameraFeedSender(
   interface Callbacks {
     /** preview | connecting | sending | reconnecting | failed */
     fun onStatus(state: String, message: String?)
+    /** WebRTC signalling for the internet road, to the other phone via MQTT. */
+    fun onSignal(json: String)
   }
 
   /** Guarded status report: several sites claim state (sending, the
@@ -60,7 +62,7 @@ class CameraFeedSender(
    *  callback throw wedged sending claimed with no loop, or killed
    *  the loop it was only meant to describe. */
   private fun notifyStatus(state: String, message: String?) {
-    try { callbacks.onStatus(state, message) } catch (_: Exception) {}
+    try { callbacks.onStatus(state, message) } catch (_: Throwable) {}
   }
 
   /** Posts to the camera thread, running inline when the post is
@@ -68,14 +70,27 @@ class CameraFeedSender(
    *  Handler.post returns false on a dead looper instead of
    *  throwing, and cleanup posted that way simply never ran. */
   private fun postCamera(block: () -> Unit) {
-    val posted = try { cameraHandler.post(block) } catch (_: Exception) { false }
+    val posted = try { cameraHandler.post(block) } catch (_: Throwable) { false }
     if (!posted) {
-      try { block() } catch (_: Exception) {}
+      try { block() } catch (_: Throwable) {}
     }
   }
 
-  private val cameraThread = HandlerThread("camera-feed-camera").apply { start() }
-  private val cameraHandler = Handler(cameraThread.looper)
+  private val cameraThread = HandlerThread("camera-feed-camera")
+  @Volatile private var cameraThreadFailed = false
+  private val cameraHandler: Handler
+
+  init {
+    // A thread that cannot start (the click crash shape) must fail
+    // the preview honestly, not take the app down in the constructor.
+    cameraHandler = try {
+      cameraThread.start()
+      Handler(cameraThread.looper)
+    } catch (_: Throwable) {
+      cameraThreadFailed = true
+      Handler(android.os.Looper.getMainLooper())
+    }
+  }
 
   private var cameraManager: CameraManager? = null
   private var cameraDevice: CameraDevice? = null
@@ -130,6 +145,9 @@ class CameraFeedSender(
   private var sendThread: Thread? = null
   private var encodeThread: Thread? = null
   private var socket: Socket? = null
+  /** The internet road (WebRTC), when the LAN cannot reach Camera 1. */
+  @Volatile private var rtc: CameraFeedRtc? = null
+  private val pendingSignals = ArrayList<String>()
 
   /** Frames waiting to go out; guarded by its own monitor. */
   private val sendQueue = ArrayDeque<ByteArray>()
@@ -165,6 +183,10 @@ class CameraFeedSender(
   /** Opens the back camera and shows it in the view's TextureView. */
   fun startPreview(texture: SurfaceTexture) {
     if (stopped) return
+    if (cameraThreadFailed) {
+      notifyStatus("failed", "Camera did not open on this phone")
+      return
+    }
     previewTexture = texture
     // Guarded: a post throw escaped the caller with the texture
     // claimed and no camera ever opening or failing honestly.
@@ -176,7 +198,7 @@ class CameraFeedSender(
       try {
         if (cameraDevice != null) restartSession(previewOnly = !sending.get())
         else if (!cameraOpening) openCamera()
-      } catch (e: Exception) {
+      } catch (e: Throwable) {
         cameraOpening = false
         notifyStatus("failed", "Camera did not open: ${e.message ?: "unknown"}")
       }
@@ -210,12 +232,55 @@ class CameraFeedSender(
     }
   }
 
-  /** Starts sending the camera to the main phone at `host:port`. */
+  /** WebRTC signalling from Camera 1 (via MQTT); queued until the
+   *  internet road starts, so an early answer is never lost. */
+  fun setSignal(json: String) {
+    val current = rtc
+    if (current != null) {
+      try { current.setSignal(json) } catch (_: Throwable) {}
+    } else {
+      synchronized(pendingSignals) { if (pendingSignals.size < 64) pendingSignals.add(json) }
+    }
+  }
+
+  private fun startRtc(): CameraFeedRtc {
+    rtc?.let { return it }
+    val created = CameraFeedRtc(
+      context,
+      offerer = true,
+      onSignal = { json -> try { callbacks.onSignal(json) } catch (_: Throwable) {} },
+      onRecord = {},
+      onState = { state, message ->
+        if (state == "failed" && message != null) notifyStatus("failed", message)
+      },
+    )
+    rtc = created
+    val queued = synchronized(pendingSignals) {
+      val copy = ArrayList(pendingSignals)
+      pendingSignals.clear()
+      copy
+    }
+    for (json in queued) try { created.setSignal(json) } catch (_: Throwable) {}
+    try { created.start() } catch (_: Throwable) {}
+    return created
+  }
+
+  private fun closeRtc() {
+    val current = rtc
+    rtc = null
+    try { current?.close() } catch (_: Throwable) {}
+  }
+
+  /** Starts sending the camera to the main phone at `host:port`.
+   *  A blank host means no LAN address is known (different internet):
+   *  the WebRTC road is used from the start. With a host, the LAN is
+   *  tried first and the internet road takes over when it cannot
+   *  reach Camera 1 — both networks work (FAISAL, 2026-12-15). */
   fun startSending(host: String, port: Int) {
     // An out-of-range port / blank host threw out of every connect
     // attempt and the loop reported "reconnecting" forever instead
     // of failing plainly once.
-    if (host.isBlank() || port !in 1..65535) {
+    if (port !in 1..65535) {
       notifyStatus("failed", "Camera 2 address is not valid")
       return
     }
@@ -232,13 +297,26 @@ class CameraFeedSender(
     synchronized(sendQueue) { clearQueueLocked() }
     notifyStatus("connecting", null)
     val thread = Thread({
+      var lanFailures = 0
       while (sending.get() && sendGeneration.get() == generation) {
         try {
-          streamTo(host, port, generation)
+          if (host.isBlank() || lanFailures >= 2) {
+            // No LAN road (different internet), or it kept failing:
+            // the internet road carries the same records.
+            streamRtc(generation)
+            lanFailures = 0
+          } else {
+            streamTo(host, port, generation)
+            lanFailures = 0
+          }
         } catch (_: InterruptedException) {
           break
-        } catch (_: Exception) {
-          // The socket broke: try again in a moment, for as long as sending is on.
+        } catch (_: Throwable) {
+          // The link broke: try again in a moment, for as long as
+          // sending is on. Throwable, not Exception: an Error in
+          // this thread used to kill the whole app.
+          if (host.isNotBlank()) lanFailures++
+          closeRtc()
         }
         if (!sending.get() || sendGeneration.get() != generation) break
         notifyStatus("reconnecting", null)
@@ -263,6 +341,7 @@ class CameraFeedSender(
   }
 
   fun stopSending() {
+    closeRtc()
     sending.set(false)
     sendGeneration.incrementAndGet()
     synchronized(sendQueue) { clearQueueLocked() }
@@ -280,6 +359,7 @@ class CameraFeedSender(
   }
 
   fun stop() {
+    closeRtc()
     stopped = true
     sessionGeneration.incrementAndGet()
     sending.set(false)
@@ -365,7 +445,9 @@ class CameraFeedSender(
             return
           }
           cameraDevice = device
-          restartSession(previewOnly = !sending.get())
+          try { restartSession(previewOnly = !sending.get()) } catch (_: Throwable) {
+            notifyStatus("failed", "Could not start the camera")
+          }
           notifyStatus("preview", null)
         }
 
@@ -553,7 +635,8 @@ class CameraFeedSender(
       sps = null
       pps = null
     }
-    bitrateStep = 0
+    // bitrateStep is the caller's road choice (LAN starts at the top,
+    // internet lower); restarting the encoder must not reset it.
     // Encoder fallback for low-end phones: chosen size first, then smaller
     // rungs (same aspect, even dimensions) before giving up — a second-angle
     // phone with no H.264 encoder at the chosen size still sends a picture.
@@ -568,7 +651,7 @@ class CameraFeedSender(
       try {
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h)
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-        format.setInteger(MediaFormat.KEY_BIT_RATE, BITRATE_STEPS_KBPS[0] * 1000)
+        format.setInteger(MediaFormat.KEY_BIT_RATE, BITRATE_STEPS_KBPS[bitrateStep.coerceIn(0, BITRATE_STEPS_KBPS.size - 1)] * 1000)
         format.setInteger(MediaFormat.KEY_FRAME_RATE, 30)
         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, KEYFRAME_INTERVAL_S)
         codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
@@ -779,119 +862,130 @@ class CameraFeedSender(
     }
   }
 
+  private fun recordBytes(type: Byte, payload: ByteArray): ByteArray {
+    val out = ByteArray(5 + payload.size)
+    val length = payload.size + 1
+    out[0] = (length ushr 24).toByte(); out[1] = (length ushr 16).toByte()
+    out[2] = (length ushr 8).toByte(); out[3] = length.toByte()
+    out[4] = type
+    System.arraycopy(payload, 0, out, 5, payload.size)
+    return out
+  }
+
+  /**
+   * The frame pump both roads share: header first, encoder restarted
+   * so a keyframe leads, then queued NALs written as records until
+   * the road dies or frames stop. [write] returns false when the
+   * road is gone; [buffered] is its backlog for bitrate stepping.
+   */
+  private fun pumpFrames(
+    generation: Int,
+    write: (ByteArray) -> Boolean,
+    buffered: () -> Long,
+  ) {
+    try { feedRotation = computeRotation() } catch (_: Throwable) {}
+    var headerWidth = feedWidth
+    var headerHeight = feedHeight
+    var headerRotation = feedRotation
+    if (!write(recordBytes(CameraFeedWire.HEADER, CameraFeedWire.headerJson(headerWidth, headerHeight, headerRotation)))) {
+      throw IOException("Camera 2 link closed")
+    }
+    synchronized(sendQueue) { clearQueueLocked() }
+    postCamera { restartSession(previewOnly = false) }
+    notifyStatus("sending", null)
+    lastAdaptAt = System.currentTimeMillis()
+    var lastFrameSentAt = System.currentTimeMillis()
+    while (sending.get() && sendGeneration.get() == generation) {
+      if (System.currentTimeMillis() - lastFrameSentAt > 5000) {
+        throw IOException("no frames from the camera")
+      }
+      val frame = synchronized(sendQueue) {
+        while (sendQueue.isEmpty() && sending.get() && sendGeneration.get() == generation) {
+          (sendQueue as Object).wait(500)
+        }
+        sendQueue.pollFirst()?.also { queueBytes -= it.size }
+      } ?: continue
+      if (feedWidth != headerWidth || feedHeight != headerHeight || feedRotation != headerRotation) {
+        headerWidth = feedWidth
+        headerHeight = feedHeight
+        headerRotation = feedRotation
+        if (!write(recordBytes(CameraFeedWire.HEADER, CameraFeedWire.headerJson(headerWidth, headerHeight, headerRotation)))) {
+          throw IOException("Camera 2 link closed")
+        }
+      }
+      if (!write(recordBytes(CameraFeedWire.FRAME, frame))) throw IOException("Camera 2 link closed")
+      lastFrameSentAt = System.currentTimeMillis()
+      val now = System.currentTimeMillis()
+      if (now - lastAdaptAt >= 2000) {
+        val depth = synchronized(sendQueue) { sendQueue.size }
+        val backlog = buffered()
+        val codec = encoder
+        if ((depth > 45 || backlog > 1024 * 1024) && bitrateStep < BITRATE_STEPS_KBPS.size - 1) {
+          bitrateStep++
+          try { codec?.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, BITRATE_STEPS_KBPS[bitrateStep] * 1000) }) } catch (_: Throwable) {}
+          synchronized(sendQueue) {
+            val iterator = sendQueue.iterator()
+            while (iterator.hasNext()) {
+              val queued = iterator.next()
+              val type = CameraFeedWire.nalType(queued)
+              if (type != 5 && type != 7 && type != 8) {
+                iterator.remove()
+                queueBytes -= queued.size
+              }
+            }
+          }
+        } else if (depth == 0 && backlog == 0L && bitrateStep > 0 && now - lastDropAt > 10_000) {
+          bitrateStep--
+          try { codec?.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, BITRATE_STEPS_KBPS[bitrateStep] * 1000) }) } catch (_: Throwable) {}
+        }
+        lastAdaptAt = now
+      }
+    }
+  }
+
+  /** The LAN road: direct socket to Camera 1 on the same network. */
   private fun streamTo(host: String, port: Int, generation: Int) {
     val sock = Socket()
     socket = sock
     try {
       sock.tcpNoDelay = true
       sock.connect(InetSocketAddress(host, port), 5000)
-      // Retired while connecting (stopSending ran before this loop
-      // had assigned its socket, so its close missed this one):
-      // writing the header, restarting the encoder session and
-      // reporting "sending" after the toggle-off left the encoder
-      // running into a queue nobody drained.
       if (!sending.get() || sendGeneration.get() != generation) return
+      bitrateStep = 0
       val out = DataOutputStream(sock.getOutputStream())
-      // Rotation is recomputed here, not only at camera open: the
-      // phone may have turned since the preview opened, and the
-      // header then told the receiver to turn an upright picture.
-      try { feedRotation = computeRotation() } catch (_: Exception) {}
-      // The header first, so the receiver knows the picture's size and rotation.
-      var headerWidth = feedWidth
-      var headerHeight = feedHeight
-      var headerRotation = feedRotation
-      CameraFeedWire.writeRecord(out, CameraFeedWire.HEADER, CameraFeedWire.headerJson(headerWidth, headerHeight, headerRotation))
-      out.flush()
-      // The encoder (re)starts with the session, so the first keyframe follows at once.
-      // Guarded: a post throw here read as a socket failure and the
-      // reconnect loop retried the same throw forever, encoder never
-      // restarting. Restart inline in the degenerate case.
-      // Drop whatever the still-running encoder queued while this
-      // connection was down (the reconnect wait + connect): those
-      // frames are seconds old, and writing them first made the
-      // receiver burst-decode stale picture and catch up late —
-      // P-frames whose IDR was shed from the queue reached a fresh
-      // decoder with no reference at all. The restarted encoder's
-      // first keyframe is the first frame of this connection.
-      synchronized(sendQueue) { clearQueueLocked() }
-      postCamera { restartSession(previewOnly = false) }
-      notifyStatus("sending", null)
-      lastAdaptAt = System.currentTimeMillis()
-      var lastFrameSentAt = System.currentTimeMillis()
-      while (sending.get() && sendGeneration.get() == generation && !sock.isClosed) {
-        // No frames for 5 s — at connect (encoder never started)
-        // or mid-stream (encoder died, drain thread gone):
-        // reconnect, whose restart rebuilds the encoder.
-        // Mid-stream this used to hold the socket open forever
-        // reporting "sending" over a frozen Camera 2, while the
-        // receiver had long fallen back.
-        if (System.currentTimeMillis() - lastFrameSentAt > 5000) {
-          throw IOException("no frames from the camera")
-        }
-        val frame = synchronized(sendQueue) {
-          while (sendQueue.isEmpty() && sending.get() && sendGeneration.get() == generation && !sock.isClosed) {
-            (sendQueue as Object).wait(500)
-          }
-          sendQueue.pollFirst()?.also { queueBytes -= it.size }
-        } ?: continue
-        // The encoder (re)starts AFTER the first header above, and
-        // its fallback rung can shrink the picture below the size
-        // that header reported: the receiver then configured its
-        // decoder for the wrong size and Camera 2 stayed black
-        // while connected. Re-send the header whenever the real
-        // size/rotation differs, before the frame that follows it
-        // (the wire already allows a fresh header mid-stream).
-        if (feedWidth != headerWidth || feedHeight != headerHeight || feedRotation != headerRotation) {
-          headerWidth = feedWidth
-          headerHeight = feedHeight
-          headerRotation = feedRotation
-          CameraFeedWire.writeRecord(out, CameraFeedWire.HEADER, CameraFeedWire.headerJson(headerWidth, headerHeight, headerRotation))
-        }
+      pumpFrames(generation, write = { record ->
         try {
-          CameraFeedWire.writeRecord(out, CameraFeedWire.FRAME, frame)
-          lastFrameSentAt = System.currentTimeMillis()
-        } catch (e: IOException) {
-          throw e
+          out.write(record)
+          true
+        } catch (_: Throwable) {
+          false
         }
-        // Step the bitrate to what the link actually carries, with hysteresis.
-        val now = System.currentTimeMillis()
-        if (now - lastAdaptAt >= 2000) {
-          val depth = synchronized(sendQueue) { sendQueue.size }
-          val codec = encoder
-          if (depth > 45 && bitrateStep < BITRATE_STEPS_KBPS.size - 1) {
-            bitrateStep++
-            // Guarded: the encoder can stop under this (stopSending
-            // on the camera thread), and the throw read as a socket
-            // failure — a needless disconnect/reconnect of a feed
-            // whose only fault was a bitrate step.
-            try { codec?.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, BITRATE_STEPS_KBPS[bitrateStep] * 1000) }) } catch (_: Exception) {}
-            synchronized(sendQueue) {
-              // Shed the backlog at once; the next keyframe rebuilds the picture.
-              val iterator = sendQueue.iterator()
-              while (iterator.hasNext()) {
-                val queued = iterator.next()
-                val type = CameraFeedWire.nalType(queued)
-                if (type != 5 && type != 7 && type != 8) {
-                  iterator.remove()
-                  queueBytes -= queued.size
-                }
-              }
-            }
-          } else if (depth == 0 && bitrateStep > 0 && now - lastDropAt > 10_000) {
-            bitrateStep--
-            try { codec?.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, BITRATE_STEPS_KBPS[bitrateStep] * 1000) }) } catch (_: Exception) {}
-          }
-          lastAdaptAt = now
-        }
-      }
+      }, buffered = { 0L })
     } finally {
-      try {
-        sock.close()
-      } catch (_: Exception) {
-      }
+      try { sock.close() } catch (_: Throwable) {}
       if (socket === sock) socket = null
-      // Only this loop's own queue: a retired loop finishing after a
-      // quick stop/start cleared the NEW session's queued keyframe.
+      if (sendGeneration.get() == generation) synchronized(sendQueue) { clearQueueLocked() }
+    }
+  }
+
+  /**
+   * The internet road: WebRTC to Camera 1, wherever it is. Starts
+   * lower (1.5 Mbps) than the LAN — mobile data and TURN relays are
+   * not a hotspot — and the pump steps it to what the link carries.
+   */
+  private fun streamRtc(generation: Int) {
+    val transport = startRtc()
+    val deadline = System.currentTimeMillis() + 25_000
+    while (!transport.open && sending.get() && sendGeneration.get() == generation) {
+      if (System.currentTimeMillis() > deadline) throw IOException("Camera 2 internet link did not connect")
+      Thread.sleep(200)
+    }
+    if (!sending.get() || sendGeneration.get() != generation) return
+    if (bitrateStep < 2) bitrateStep = 2
+    try {
+      pumpFrames(generation, write = { record -> transport.open && transport.sendRecord(record) },
+        buffered = { transport.bufferedAmount() })
+    } finally {
       if (sendGeneration.get() == generation) synchronized(sendQueue) { clearQueueLocked() }
     }
   }

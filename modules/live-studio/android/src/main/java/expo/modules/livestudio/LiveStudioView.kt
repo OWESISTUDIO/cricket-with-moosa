@@ -10,6 +10,7 @@ import android.media.PlaybackParams
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.view.Choreographer
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.animation.LinearInterpolator
@@ -901,6 +902,13 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
       if (kind != null) runMoment(kind, true) {
         if (hideGeneration == replayGeneration) endReplay()
       } else endReplay()
+      return
+    }
+    if (mirrorFilter != null) {
+      // The source phone's replay is already in the mirrored picture;
+      // a local replay would fight the mirror for the frame and the
+      // clean recording here is only this phone's camera anyway.
+      try { onReplay(mapOf("state" to "failed", "message" to "Mirror chal raha hai — replay doosre phone se chalega, wahi picture yahan dikhegi.")) } catch (_: Exception) {}
       return
     }
     if (replayPlayer != null || replayBusy) {
@@ -1888,6 +1896,29 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
    *  graphic sting's sound it never started. */
   private var adAudioStarted = false
   private var adWatchdog: Runnable? = null
+
+  /* ---- mirror live ---------------------------------------------------------------------
+   * The other phone's Facebook/YouTube live shown full-frame on this
+   * phone's stream (FAISAL, 2026-12-15), like a sponsor ad video that
+   * never ends: one scoring on the source phone, this phone only
+   * re-streams the picture (scoreboard already burned in) to the other
+   * platform. Mirror owns the frame while it is on: ads and replays
+   * refuse with a plain message instead of fighting it, and its sound
+   * replaces the mic through FileAudioFeed's external mode.
+   */
+  private val onMirror by EventDispatcher<Map<String, Any?>>()
+  private var mirrorPlayer: MirrorPlayer? = null
+  private var mirrorFilter: SurfaceFilterRender? = null
+  private var mirrorBackdrop: ImageObjectFilterRender? = null
+  private var mirrorTexture: SurfaceTexture? = null
+  private var mirrorGeneration = 0
+  private var lastMirrorId = ""
+  /** Last mirror video size: a re-chained filter / frame-size change
+   *  re-fits from this instead of waiting for a size change that may
+   *  never come (the picture stayed stretched after a quality flip). */
+  private var mirrorVideoW = 0
+  private var mirrorVideoH = 0
+  private var mirrorSurfaceTimeout: Runnable? = null
   /** A sponsor ad's or replay's own sound, decoded and fed into the stream (see FileAudioFeed). */
   private val fileAudio = FileAudioFeed()
 
@@ -1919,6 +1950,18 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
   private var pendingAngle2 = false
   private var restoreFeedAfterReplay = false
   private var lastFeedStatsAt = 0L
+  /** Signalling that arrived before the receiver existed. */
+  private val pendingFeedSignals = ArrayList<String>()
+
+  /** WebRTC signalling from Camera 2 (via MQTT), for the internet road. */
+  fun setFeedSignal(json: String) {
+    try {
+      val receiver = feedReceiver
+      if (receiver != null) receiver.setSignal(json)
+      else if (pendingFeedSignals.size < 64) pendingFeedSignals.add(json)
+    } catch (_: Throwable) {
+    }
+  }
 
   /** "1|id" / "2|id" from the app: which camera angle is live (a new id applies it once). */
   fun setAngle(value: String) {
@@ -2019,10 +2062,19 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
       }
 
       override fun onFeedError(message: String) {
-        postMainOrInline { if (generation == feedGeneration) try { onFeed(mapOf("state" to "failed", "angle" to feedAngle, "message" to message)) } catch (_: Exception) {} }
+        postMainOrInline { if (generation == feedGeneration) try { onFeed(mapOf("state" to "failed", "angle" to feedAngle, "message" to message)) } catch (_: Throwable) {} }
+      }
+
+      override fun onFeedSignal(json: String) {
+        postMainOrInline { if (generation == feedGeneration) try { onFeed(mapOf("state" to "signal", "angle" to feedAngle, "message" to json)) } catch (_: Throwable) {} }
       }
     })
     feedReceiver = receiver
+    // The internet road beside the LAN listener: Camera 2 on a
+    // different network reaches this phone over WebRTC instead.
+    try { receiver.startRtc(context) } catch (_: Throwable) {}
+    for (json in pendingFeedSignals) try { receiver.setSignal(json) } catch (_: Throwable) {}
+    pendingFeedSignals.clear()
     // No GL filter yet: it is created and chained when a sender connects
     // (ensureFeedFilterInChain), so a match with no second camera pays
     // nothing for the feature beyond the listening socket.
@@ -2620,8 +2672,162 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
       try { onAdVideo(mapOf("state" to "failed", "message" to "Replay is playing — the ad will not start now.")) } catch (_: Exception) {}
       return
     }
+    if (mirrorFilter != null) {
+      try { onAdVideo(mapOf("state" to "failed", "message" to "Mirror chal raha hai — ad doosre phone se chalega, wahi picture yahan dikhegi.")) } catch (_: Exception) {}
+      return
+    }
     lastAdVideoId = id
     startAdVideo(uri)
+  }
+
+  /** JSON {id, url} to mirror the other phone's live, or "" to stop. A new id restarts
+   *  (the app re-resolves an expiring manifest URL and sends the fresh one). */
+  fun setMirror(json: String) {
+    if (json.isBlank()) {
+      if (lastMirrorId.isNotEmpty() || mirrorFilter != null) {
+        lastMirrorId = ""
+        endMirror(notify = false)
+      }
+      return
+    }
+    val obj = try {
+      JSONObject(json)
+    } catch (_: Exception) {
+      null
+    } ?: return
+    val id = obj.optString("id")
+    val url = obj.optString("url")
+    if (id.isBlank() || url.isBlank() || id == lastMirrorId) return
+    if (!url.startsWith("https://") && !url.startsWith("http://")) {
+      try { onMirror(mapOf("state" to "failed", "message" to "Mirror link theek nahi hai.")) } catch (_: Exception) {}
+      return
+    }
+    if (replayPlayer != null || replayBusy) {
+      try { onMirror(mapOf("state" to "failed", "message" to "Replay chal raha hai — mirror abhi shuru nahi hoga.")) } catch (_: Exception) {}
+      return
+    }
+    lastMirrorId = id
+    startMirror(url)
+  }
+
+  private fun startMirror(url: String) {
+    endMirror(notify = false)
+    if (adVideoFilter != null || lastAdVideoId.isNotEmpty()) endAdVideo(notify = false)
+    val generation = mirrorGeneration
+    try {
+      lateinit var filter: SurfaceFilterRender
+      filter = SurfaceFilterRender(object : SurfaceFilterRender.SurfaceReadyCallback {
+        override fun surfaceReady(texture: SurfaceTexture) {
+          postMainOrInline {
+            if (generation != mirrorGeneration || mirrorFilter !== filter) return@postMainOrInline
+            val existing = mirrorPlayer
+            if (existing != null) {
+              if (texture !== mirrorTexture) {
+                mirrorTexture = texture
+                try { existing.setSurface(Surface(texture)) } catch (_: Exception) { endMirror() }
+              }
+              return@postMainOrInline
+            }
+            try {
+              lateinit var player: MirrorPlayer
+              player = MirrorPlayer(context, fileAudio, object : MirrorPlayer.Callbacks {
+                override fun onState(state: String, message: String?) {
+                  postMainOrInline {
+                    if (generation != mirrorGeneration || mirrorPlayer !== player) return@postMainOrInline
+                    // The mirror's sound owns the mic path while it plays;
+                    // re-apply so the encoder keeps its audio input open
+                    // even with the operator's mic off.
+                    applyMic()
+                    try { onMirror(mapOf("state" to state, "message" to message)) } catch (_: Exception) {}
+                  }
+                }
+
+                override fun onVideoSize(width: Int, height: Int) {
+                  postMainOrInline {
+                    if (generation == mirrorGeneration && mirrorPlayer === player) fitMirror(width, height)
+                  }
+                }
+              })
+              mirrorSurfaceTimeout?.let { try { main.removeCallbacks(it) } catch (_: Exception) {} }
+              mirrorSurfaceTimeout = null
+              mirrorPlayer = player
+              mirrorTexture = texture
+              player.start(url, Surface(texture))
+              applyMic()
+            } catch (e: Exception) {
+              endMirror(notify = false)
+              try { onMirror(mapOf("state" to "failed", "message" to "Mirror shuru nahi ho saka — dobara koshish karen.")) } catch (_: Exception) {}
+            }
+          }
+        }
+      })
+      filter.alpha = 0f
+      mirrorFilter = filter
+      // Same slot as the ad video: above the graded camera, below the
+      // scoreboard (which the app hides while mirroring — the source
+      // picture already carries its own).
+      val matte = ImageObjectFilterRender()
+      matte.setScale(100f, 100f)
+      matte.setPosition(0f, 0f)
+      matte.setImage(Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLACK) })
+      mirrorBackdrop = matte
+      val at = graphicInsertIndex()
+      camera.getGlInterface().addFilter(at, matte)
+      camera.getGlInterface().addFilter(at + 1, filter)
+      // If the GL surface never arrives (preview not running, chain
+      // wedged) the black matte would sit over the camera forever with
+      // only "buffering" to show for it. Fail plainly instead.
+      val timeout = Runnable {
+        if (generation == mirrorGeneration && mirrorPlayer == null) {
+          endMirror(notify = false)
+          try { onMirror(mapOf("state" to "failed", "message" to "Mirror shuru nahi ho saka — camera preview chala kar dobara koshish karen.")) } catch (_: Exception) {}
+        }
+      }
+      mirrorSurfaceTimeout = timeout
+      try { main.postDelayed(timeout, 10_000) } catch (_: Exception) {}
+      try { onMirror(mapOf("state" to "buffering")) } catch (_: Exception) {}
+    } catch (e: Exception) {
+      endMirror(notify = false)
+      try { onMirror(mapOf("state" to "failed", "message" to "Mirror shuru nahi ho saka — dobara koshish karen.")) } catch (_: Exception) {}
+    }
+  }
+
+  private fun fitMirror(width: Int, height: Int) {
+    if (width <= 0 || height <= 0) return
+    mirrorVideoW = width
+    mirrorVideoH = height
+    val filter = mirrorFilter ?: return
+    val frameWidth = if (frameUpright) size.second else size.first
+    val frameHeight = if (frameUpright) size.first else size.second
+    // Fit, never crop: the source scoreboard sits at the picture's
+    // edges, and cropping to fill would cut it off.
+    val scale = minOf(frameWidth.toFloat() / width, frameHeight.toFloat() / height)
+    val scaleX = 100f * width * scale / frameWidth
+    val scaleY = 100f * height * scale / frameHeight
+    filter.setScale(scaleX, scaleY)
+    filter.setPosition((100f - scaleX) / 2f, (100f - scaleY) / 2f)
+    filter.alpha = 1f
+  }
+
+  private fun endMirror(notify: Boolean = true) {
+    mirrorGeneration++
+    mirrorSurfaceTimeout?.let { try { main.removeCallbacks(it) } catch (_: Exception) {} }
+    mirrorSurfaceTimeout = null
+    mirrorVideoW = 0
+    mirrorVideoH = 0
+    try { mirrorPlayer?.stop() } catch (_: Exception) {}
+    mirrorPlayer = null
+    mirrorTexture = null
+    mirrorFilter?.let {
+      try { camera.getGlInterface().removeFilter(it) } catch (_: Exception) {}
+    }
+    mirrorFilter = null
+    mirrorBackdrop?.let {
+      try { camera.getGlInterface().removeFilter(it) } catch (_: Exception) {}
+    }
+    mirrorBackdrop = null
+    applyMic()
+    if (notify) try { onMirror(mapOf("state" to "ended")) } catch (_: Exception) {}
   }
 
   private val main = Handler(Looper.getMainLooper())
@@ -2800,6 +3006,33 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
    * show/hide whooshes are on: only a change of the graphic plays a sound. */
   private var graphicOnAir = ""
   private var graphicSoundsOn = true
+  /** When the graphic last changed: a scoreboard entrance/exit in the same
+   * moment is the graphic's other half, and its whoosh already sounded —
+   * the board must not whoosh over it. */
+  private var graphicChangedAt = 0L
+  /** Whether the scoreboard itself is the thing on air (the app's scoreBar
+   * prop: no graphic, ad, break slate or hidden bar). Null until the first
+   * prop lands. Its flips drive the board's entrance / exit animation and
+   * whoosh (FAISAL, 2026-12-15). */
+  private var scoreBarOnAir: Boolean? = null
+  /** The board animation running now: "in" (slide up + fade), "out" (slide
+   * down + fade, held at alpha 0 until the replacement picture lands) or
+   * "cross" (the replacement picture crossfading over the held board). */
+  private var barAnimKind: String? = null
+  private var barAnimStartedAt = 0L
+  private var barAnimDur = 300L
+  /** The picture being replaced, held for the crossfade; recycled when the
+   * animation ends, never while it is still being drawn. */
+  private var animFromBitmap: android.graphics.Bitmap? = null
+  private var animFromWasBar = true
+  /** The board is coming back but its picture has not landed yet: the
+   * entrance starts on the swap, so the slide and the whoosh land with
+   * the board itself, not with the tap. */
+  private var pendingBarEntrance = false
+  private var pendingBarWhoosh = false
+  private val barAnimTicker = Runnable { tickBarAnim() }
+  private var barExitWhoosh: Runnable? = null
+  private var barEntranceTimeout: Runnable? = null
   private val overlayTicker = Runnable { tickOverlay() }
   /** The scoreboard as the app drew it (any design); null falls back to the native painter. */
   private var overlayBitmap: android.graphics.Bitmap? = null
@@ -4010,8 +4243,42 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
         if (uri.startsWith("file://")) android.net.Uri.parse(uri).path ?: uri.removePrefix("file://") else uri, 1920)
     }) { next ->
       val old = overlayBitmap
-      overlayBitmap = next
-      if (old !== next) old?.recycle()
+      when {
+        // The board's picture landed: its entrance starts now, crossfading
+        // over whatever was showing (a graphic, a slate, an ad).
+        pendingBarEntrance -> {
+          overlayBitmap = next
+          startBarEntrance(old)
+        }
+        // The replacement picture landed while the board was sliding out:
+        // crossfade it in over the held board instead of popping.
+        barAnimKind == "out" -> {
+          overlayBitmap = next
+          animFromBitmap = old
+          animFromWasBar = true
+          barAnimKind = "cross"
+          barAnimDur = 260L
+          barAnimStartedAt = System.currentTimeMillis()
+          armBarAnimTicker()
+        }
+        // A graphic arriving or leaving while the board stays hidden (or
+        // one graphic replacing another): crossfade its picture too, so
+        // no broadcast graphic pops. The whoosh is setGraphic's.
+        barAnimKind == null && old != null && next != null &&
+          System.currentTimeMillis() - graphicChangedAt < 1500 -> {
+          overlayBitmap = next
+          animFromBitmap = old
+          animFromWasBar = false
+          barAnimKind = "cross"
+          barAnimDur = 260L
+          barAnimStartedAt = System.currentTimeMillis()
+          armBarAnimTicker()
+        }
+        else -> {
+          overlayBitmap = next
+          if (old !== next && old !== animFromBitmap) old?.recycle()
+        }
+      }
     }
   }
 
@@ -4190,10 +4457,173 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     if (name == graphicOnAir) return
     val arriving = name.isNotEmpty()
     graphicOnAir = name
-    if (!graphicSoundsOn) return
+    graphicChangedAt = System.currentTimeMillis()
+    if (!graphicSoundsOn || mirrorFilter != null) return
     // Light whoosh (FAISAL, 2026-12-15): well under the mic, and from
     // memory so it lands with the graphic, not after it.
     playStreamClip(if (arriving) "whoosh-in.wav" else "whoosh-out.wav", WHOOSH_GAIN)
+  }
+
+  /**
+   * The scoreboard itself is on air or not (the app's scoreBar prop). A
+   * flip is the board's real entrance or exit — the Show score bar toggle,
+   * a graphic / ad / break slate taking the frame, or the board returning
+   * after one — so it gets the broadcast treatment FAISAL asked for
+   * (2026-12-15): a slide-and-fade animation with the light whoosh, in
+   * step with the picture. When a graphic is the other half of the flip
+   * its whoosh already sounded, so the board stays silent and only
+   * animates. A replay never flips this (the app holds it steady), so
+   * the wipe owns that transition alone.
+   */
+  fun setScoreBar(on: Boolean) {
+    if (scoreBarOnAir == on) return
+    val prev = scoreBarOnAir
+    scoreBarOnAir = on
+    if (released) return
+    if (prev == null) {
+      // First prop: the board's first picture slides in when it lands,
+      // silently — nobody asked for a sound yet.
+      if (on) pendingBarEntrance = true
+      return
+    }
+    if (replayPlayer != null || replayBusy) {
+      pendingBarEntrance = false
+      return
+    }
+    val now = System.currentTimeMillis()
+    if (on) {
+      pendingBarEntrance = true
+      pendingBarWhoosh = graphicSoundsOn && now - graphicChangedAt > 600
+      if (overlayBitmap == null && model != null && barAnimKind == null) {
+        // The fallback painter draws the board itself: nothing to wait for.
+        startBarEntrance(null)
+      } else {
+        // If the capture never lands, do not animate a stale picture late.
+        barEntranceTimeout?.let { try { main.removeCallbacks(it) } catch (_: Exception) {} }
+        val timeout = Runnable { pendingBarEntrance = false; pendingBarWhoosh = false }
+        barEntranceTimeout = timeout
+        try { main.postDelayed(timeout, 1500) } catch (_: Exception) {}
+      }
+    } else {
+      pendingBarEntrance = false
+      pendingBarWhoosh = false
+      barEntranceTimeout?.let { try { main.removeCallbacks(it) } catch (_: Exception) {} }
+      // Slide the showing board out now; the replacement picture
+      // crossfades over it when it lands (setOverlayImage).
+      if (animFromBitmap !== overlayBitmap) animFromBitmap?.recycle()
+      animFromBitmap = null
+      barAnimKind = "out"
+      barAnimDur = 240L
+      barAnimStartedAt = now
+      armBarAnimTicker()
+      repaint()
+      // The exit whoosh waits a beat: if a graphic is arriving in the
+      // same render its in-whoosh is the sound, not two at once. An ad
+      // taking the frame owns the audio itself.
+      barExitWhoosh?.let { try { main.removeCallbacks(it) } catch (_: Exception) {} }
+      val whoosh = Runnable {
+        if (!released && scoreBarOnAir == false && graphicSoundsOn &&
+          System.currentTimeMillis() - graphicChangedAt > 600 && adVideoFilter == null && mirrorFilter == null) {
+          playStreamClip("whoosh-out.wav", WHOOSH_GAIN)
+        }
+      }
+      barExitWhoosh = whoosh
+      try { main.postDelayed(whoosh, 140) } catch (_: Exception) {}
+    }
+  }
+
+  /** Starts the board's entrance over [from], the picture it replaces. */
+  private fun startBarEntrance(from: android.graphics.Bitmap?) {
+    pendingBarEntrance = false
+    barEntranceTimeout?.let { try { main.removeCallbacks(it) } catch (_: Exception) {} }
+    if (animFromBitmap !== from && animFromBitmap !== overlayBitmap) animFromBitmap?.recycle()
+    animFromBitmap = from
+    animFromWasBar = false
+    barAnimKind = "in"
+    barAnimDur = 300L
+    barAnimStartedAt = System.currentTimeMillis()
+    if (pendingBarWhoosh && graphicSoundsOn &&
+      barAnimStartedAt - graphicChangedAt > 600) {
+      playStreamClip("whoosh-in.wav", WHOOSH_GAIN)
+    }
+    pendingBarWhoosh = false
+    armBarAnimTicker()
+    repaint()
+  }
+
+  private fun armBarAnimTicker() {
+    // Vsync-driven, not a 33 ms timer: the timer capped the board at
+    // ~30 fps and drifted against the display, which read as laggy /
+    // not smooth (FAISAL, 2026-12-15). Choreographer lands each frame
+    // on the display's own beat; durations are short (300/240 ms) so
+    // the board feels fast, not floaty.
+    try {
+      Choreographer.getInstance().postFrameCallback { tickBarAnim() }
+    } catch (_: Throwable) {
+      try { main.postDelayed(barAnimTicker, 16) } catch (_: Exception) {}
+    }
+  }
+
+  private fun tickBarAnim() {
+    val kind = barAnimKind ?: return
+    repaint()
+    val t = (System.currentTimeMillis() - barAnimStartedAt).toFloat() / barAnimDur
+    if (t < 1f) {
+      armBarAnimTicker()
+    } else if (kind != "out") {
+      // "out" holds at alpha 0 until the replacement picture lands and
+      // crossfades; finishing here would flash the held board back.
+      barAnimKind = null
+      if (animFromBitmap !== overlayBitmap) animFromBitmap?.recycle()
+      animFromBitmap = null
+      repaint()
+    }
+  }
+
+  /** Where the board's top edge sits in the frame, from the measured
+   * board box: only the picture below it slides, so the ticker and the
+   * sponsor bug above stay put while the board moves. */
+  private fun boardClipTop(): Float {
+    val box = model?.optJSONObject("boardBox")
+    val y = box?.optDouble("y")?.toFloat() ?: Float.NaN
+    val h = painters[front].H.toFloat()
+    return if (y.isFinite() && y > 40f && y < h - 40f) y - 12f else h * 0.66f
+  }
+
+  /** This frame of the board animation, for the painter. */
+  private fun currentOverlayAnim(now: Long): OverlayAnim? {
+    val hide = scoreBarOnAir == false
+    val kind = barAnimKind ?: return if (hide) OverlayAnim(hideBar = true) else null
+    val t = ((now - barAnimStartedAt).toFloat() / barAnimDur).coerceIn(0f, 1f)
+    val clip = boardClipTop()
+    val dyMax = 64f * painters[front].H / 720f
+    return when (kind) {
+      "in" -> {
+        val e = 1f - (1f - t) * (1f - t) * (1f - t)
+        OverlayAnim(
+          imageAlpha = e, imageDy = (1f - e) * dyMax, imageClipTop = clip,
+          under = animFromBitmap, underAlpha = 1f - e, underDy = e * dyMax * 0.5f,
+          underClipTop = if (animFromWasBar) clip else 0f,
+          barAlpha = e, barDy = (1f - e) * dyMax,
+        )
+      }
+      "out" -> {
+        val e = t * t * t
+        OverlayAnim(
+          imageAlpha = 1f - e, imageDy = e * dyMax, imageClipTop = clip,
+          barAlpha = 1f - e, barDy = e * dyMax,
+        )
+      }
+      else -> {
+        val e = t * t * (3f - 2f * t)
+        OverlayAnim(
+          imageAlpha = e, imageDy = (1f - e) * dyMax * 0.45f,
+          under = animFromBitmap, underAlpha = 1f - e, underDy = e * dyMax * 0.75f,
+          underClipTop = if (animFromWasBar) clip else 0f,
+          barAlpha = e, barDy = (1f - e) * dyMax, hideBar = hide,
+        )
+      }
+    }
   }
 
   /**
@@ -4203,7 +4633,23 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
    * is skipped — a one-shot sound never talks over them.
    */
   private fun playStreamClip(asset: String, gain: Float) {
+    // The mirror's sound owns the feed; a one-shot starting in the gap
+    // before its audio token landed was stopped by it — or worse,
+    // replaced it and the mirror stayed silent.
+    if (mirrorFilter != null) return
     if (fileAudio.isActive) return
+    // Not live: the stream audio feed has no consumer, so the whoosh was
+    // never heard at all (FAISAL, 2026-12-15: "graphics sound was not
+    // coming"). Play it on the phone speaker instead; while live it
+    // rides the stream feed only, so the mic never hears it twice.
+    if (!try { camera.isStreaming } catch (_: Exception) { false }) {
+      playClipOnSpeaker(asset, gain)
+      return
+    }
+    // Decode on demand if the preload thread has not landed yet: the
+    // startAsset fallback cannot decode these WAVs on every phone, so a
+    // graphic shown right after the camera opened stayed silent.
+    try { fileAudio.preloadClip(context.assets, asset, gain) } catch (_: Exception) {}
     // Preloaded clips play instantly; the decode path is only a fallback
     // for a clip that could not be preloaded.
     val instant = try {
@@ -4234,6 +4680,26 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     // mic choice is re-applied like the ad/replay starts do — or a
     // mic-off scorer's mic stayed enabled and leaked into the stream.
     applyMic()
+  }
+
+  /** A bundled one-shot clip on the phone speaker (not-live preview). */
+  private fun playClipOnSpeaker(asset: String, gain: Float) {
+    try {
+      val afd = context.assets.openFd(asset)
+      val player = MediaPlayer()
+      player.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+      afd.close()
+      player.setVolume(gain, gain)
+      player.setOnCompletionListener { try { it.release() } catch (_: Exception) {} }
+      player.setOnErrorListener { p, _, _ ->
+        try { p.release() } catch (_: Exception) {}
+        true
+      }
+      player.prepare()
+      player.start()
+    } catch (_: Exception) {
+      // Sound is a nicety; the graphic still shows without it.
+    }
   }
 
   // The two sides' logos, resolved from the score model for the frames this view
@@ -4514,7 +4980,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
       // A graphic on air, a sponsor ad or a replay owns the frame instead: a
       // moment never covers them (the graphic's picture IS the frame then),
       // so the word is suppressed there too.
-      val frameOwned = graphicOnAir.isNotEmpty() || adVideoFilter != null || replayPlayer != null || replayBusy
+      val frameOwned = graphicOnAir.isNotEmpty() || adVideoFilter != null || replayPlayer != null || replayBusy || mirrorFilter != null
       // The lane (50-truck / duck) rides over the app's own scoreboard
       // picture — never drop it for the painter's bar, or two different
       // scoreboards swap/double during the animation (FAISAL, 2026-12-15).
@@ -4523,7 +4989,13 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
       // app-captured graphics and sponsor bugs arriving during playback.
       if (replayPlayer != null) {
         back.paint(null, null, stinger = stinger, moment = moment)
-      } else back.paint(model, celebration, overlayBitmap, stinger, moment, showConnectionBreak, bowlerT, if (frameOwned) -1f else flipT, if (frameOwned) null else lane, bugBitmap, bugCorner, teamLogoBitmap, opponentLogoBitmap)
+      } else if (mirrorFilter != null) {
+        // Mirror owns the frame: nothing of this phone's paints over the
+        // source picture — no fallback bar, lane, flip, sponsor bug or
+        // moment (the overlay picture itself is already empty: the app
+        // hides bar/ticker/bug while mirroring).
+        back.paint(null, null, overlayBitmap, null, null, showConnectionBreak, -1f, -1f, null, null, bugCorner, null, null, null)
+      } else back.paint(model, celebration, overlayBitmap, stinger, moment, showConnectionBreak, bowlerT, if (frameOwned) -1f else flipT, if (frameOwned || barAnimKind != null) null else lane, bugBitmap, bugCorner, teamLogoBitmap, opponentLogoBitmap, currentOverlayAnim(now))
       overlayFilter.setImage(back.bitmap)
       front = 1 - front
     } catch (_: Exception) {
@@ -4743,6 +5215,19 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     gl.addFilter(gradeFilter)
     gl.addFilter(overlayFilter)
     adVideoFilter?.let { attachAdFilters(it, graphicInsertIndex()) }
+    mirrorFilter?.let {
+      // Re-chain matte + mirror like the ad pair; surfaceReady rebinds
+      // the player to the fresh texture without restarting playback.
+      val matte = ImageObjectFilterRender()
+      matte.setScale(100f, 100f)
+      matte.setPosition(0f, 0f)
+      matte.setImage(Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLACK) })
+      mirrorBackdrop = matte
+      val at = graphicInsertIndex()
+      gl.addFilter(at, matte)
+      gl.addFilter(at + 1, it)
+      if (mirrorVideoW > 0 && mirrorVideoH > 0) fitMirror(mirrorVideoW, mirrorVideoH)
+    }
     replayFilter?.let { gl.addFilter(graphicInsertIndex(), it) }
     overlayFilter.setScale(100f, 100f)
     overlayFilter.setPosition(0f, 0f)
@@ -4957,6 +5442,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     try { stingerAnim?.cancel() } catch (_: Exception) {}
     try { endReplay() } catch (_: Exception) {}
     try { endAdVideo(notify = false) } catch (_: Exception) {}
+    try { endMirror(notify = false) } catch (_: Exception) {}
     // Every remaining teardown step guarded like the two above:
     // released is claimed, so one bare throw (file-audio stop, feed
     // stop, a disarm, stopLive/stopRecording) lost every step after
@@ -4970,6 +5456,9 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     try { disarmReplayWatchdog() } catch (_: Exception) {}
     try { main.removeCallbacks(endConnectionBreak) } catch (_: Exception) {}
     try { main.removeCallbacks(overlayTicker) } catch (_: Exception) {}
+    try { main.removeCallbacks(barAnimTicker) } catch (_: Exception) {}
+    barExitWhoosh?.let { try { main.removeCallbacks(it) } catch (_: Exception) {} }
+    barEntranceTimeout?.let { try { main.removeCallbacks(it) } catch (_: Exception) {} }
     try { stopLive() } catch (_: Exception) {}
     // The view is going away: stop the recording outright. stopLive() above only stops it
     // when record-only is off, so with recording on (the default) the recorder used to keep
@@ -4996,7 +5485,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     /** When the parked truck honks: the moment its roll-in ends (0.34 of the journey). */
     const val TRUCK_HORN_AT_MS = 1768L
     /** Graphic whoosh volume: light, under the mic (FAISAL, 2026-12-15). */
-    const val WHOOSH_GAIN = 0.35f
+    const val WHOOSH_GAIN = 0.4f
   }
 }
 

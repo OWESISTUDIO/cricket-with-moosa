@@ -48,16 +48,16 @@ const all = [view, clean, receiver, sender, feedAudio, read(dir + 'CameraFeedVie
 describe('pass 36A recording/native', () => {
   it('pass 35A invariants still hold', () => {
     expect(view).not.toMatch(/^\s+(onReplay|onFeed|onAdVideo|onFocusTap|onStatus)\(/m);
-    expect(view.match(/try \{ onReplay\(/g)).toHaveLength(8);
+    expect(view.match(/try \{ onReplay\(/g)).toHaveLength(9); // + mirror refusal
     expect(view.match(/try \{ (animator|momentAnim|stingerAnim)\?\.cancel\(\) \} catch/g)).toHaveLength(13);
     expect(view.match(/try \{ atCover\(\) \} catch/g)).toHaveLength(6);
   });
 
   it('every dispatcher emit is guarded, named or multiline', () => {
-    const names = 'onStatus|onZoom|onExposure|onFocusTap|onRecord|onReplay|onFeed|onLens|onAdVideo';
+    const names = 'onStatus|onZoom|onExposure|onFocusTap|onRecord|onReplay|onFeed|onLens|onAdVideo|onMirror';
     // 39 calls total (including clean video buffering): 33 inline-guarded + 6 in multiline trys below.
-    expect(view.match(new RegExp(`\\b(${names})\\(`, 'g'))).toHaveLength(39);
-    expect(view.match(new RegExp(`try \\{ (${names})\\(`, 'g'))).toHaveLength(33);
+    expect(view.match(new RegExp(`\\b(${names})\\(`, 'g'))).toHaveLength(50); // + signal emit; + mirror emits/refusals + surface-timeout failure, all guarded
+    expect(view.match(new RegExp(`try \\{ (${names})\\(`, 'g'))).toHaveLength(44); // + signal emit, guarded; + mirror + surface-timeout failure
     expect(view).toContain('if (failure == null) onReplay(mapOf("state" to "ended"))');
     expect(view).toMatch(/try \{\n\s+if \(failure == null\) onReplay/);
     expect(view).toMatch(/try \{\n\s+onRecord\(/);
@@ -74,9 +74,9 @@ describe('pass 36A recording/native', () => {
     // Receiver/sender reports only through their guarded notifiers.
     // +40A accept-failure report; +43A invalid-port error and
     // changed-header connected re-report — both through notify.
-    expect(receiver.match(/notify \{ callbacks\./g)).toHaveLength(8); // 51A: + rotation refit
+    expect(receiver.match(/notify \{ callbacks\./g)).toHaveLength(10); // 51A: + rotation refit; +RTC signal/error
     expect(receiver).toMatch(/notify \{\n\s+callbacks\.onFeedStats\(/);
-    expect(receiver.match(/callbacks\.\w+\(/g)).toHaveLength(9); // 51A: + rotation refit
+    expect(receiver.match(/callbacks\.\w+\(/g)).toHaveLength(11); // 51A rotation; +RTC signal/error
     expect(sender).toContain('try { callbacks.onStatus(state, message) } catch');
     // Recorder/audio invokes and status reports: guarded inline or multiline.
     expect(clean.match(/try \{ (onFailed|onPieceClosed)\?\.invoke\(/g)).toHaveLength(3);
@@ -89,7 +89,8 @@ describe('pass 36A recording/native', () => {
   });
 
   it('every handler cancel is guarded after its claim', () => {
-    for (const [src, n] of [[view, 14], [clean, 3]] as const) {
+    // view 23: bar ticker is Choreographer now; +2 mirror surface-timeout cancels, both guarded.
+    for (const [src, n] of [[view, 23], [clean, 3]] as const) {
       expect(src.match(/removeCallbacks/g)).toHaveLength(n);
       expect(src.match(/try \{ (main|imageWorker)\.removeCallbacks(AndMessages)?\(/g)).toHaveLength(n);
       expect(src).not.toMatch(/^\s+(main|imageWorker)\.removeCallbacks/m);

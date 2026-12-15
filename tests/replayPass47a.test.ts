@@ -112,7 +112,7 @@ describe('pass 47A recording/native', () => {
 
   it('moment sub-line and duck plate shrink to fit', () => {
     expect(moment).toContain('textWidth > W * 0.94f');
-    expect(lane).toContain('minOf(360f, w * 0.6f)');
+    expect(lane).toContain('min(360f * s, (right - left) * 0.6f)');
     expect(lane).toContain('text(labelSize,');
   });
 

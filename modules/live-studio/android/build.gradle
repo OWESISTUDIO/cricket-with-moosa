@@ -17,4 +17,12 @@ android {
 dependencies {
   // Camera → H.264/AAC → several RTMP(S) servers at once (YouTube + Facebook). Apache-2.0.
   implementation 'com.github.pedroSG94.RootEncoder:library:2.8.1'
+  // Camera 2 over the internet: WebRTC data channel carrying the same
+  // feed records as the LAN socket (CameraFeedRtc.kt).
+  implementation 'io.github.webrtc-sdk:android:144.7559.09'
+  // Mirror live: plays the other phone's Facebook/YouTube live (HLS/DASH)
+  // full-frame into this phone's stream (MirrorPlayer.kt). Apache-2.0.
+  implementation 'androidx.media3:media3-exoplayer:1.5.1'
+  implementation 'androidx.media3:media3-exoplayer-hls:1.5.1'
+  implementation 'androidx.media3:media3-exoplayer-dash:1.5.1'
 }

@@ -37,3 +37,32 @@ describe('YouTube publication separate from RTMP and viewer count', () => {
       async () => new Response('',{status:403}))).rejects.toThrow('403');
   });
 });
+
+describe('long match status recovery', () => {
+  it('refreshes a rejected token once and checks the same broadcast', async () => {
+    const {probeYouTube} = await import('../src/accounts/ingest');
+    const calls: boolean[] = [];
+    let n = 0;
+    const result = await probeYouTube('inn2',async force=>{ calls.push(!!force); return 'token'; },
+      new AbortController().signal,async url=>{
+        n++;
+        if (n === 1) return new Response('',{status:401});
+        if (n === 2) expect(String(url)).toContain('id=inn2');
+        const item = n===2 ? {status:{lifeCycleStatus:'live'},contentDetails:{boundStreamId:'bound2'}}
+          : {status:{streamStatus:'active',healthStatus:{status:'good'}}};
+        return Response.json({items:[item]});
+      });
+    expect(calls).toEqual([false,true]);
+    expect(result).toBe('live');
+  });
+  it('does not refresh repeatedly on failures or reuse an aborted request',async()=>{
+    const {probeYouTube} = await import('../src/accounts/ingest');
+    const c = new AbortController();
+    let hits = 0;
+    const run = () => probeYouTube('x',async()=>'',c.signal,async()=>{ hits++;return new Response('',{status:401}); });
+    expect(await run()).toBe('unknown');
+    c.abort();
+    expect(await run()).toBe('unknown');
+    expect(hits).toBe(2);
+  });
+});

@@ -97,10 +97,10 @@ describe('pass 43C JS UI', () => {
 
   it('panels are keyed by match/code so armed state cannot cross matches', () => {
     const match = read('src/app/match/[id].tsx');
-    expect(match).toContain('<ScoringPanel key={match.setup.id}');
+    expect(match).toContain('<ScoringPanel key={`${match.setup.id}-');
     const remote = read('src/app/remote/[code].tsx');
     expect(remote).toContain('<CameraStudio key={code ?? \'\'}');
-    expect(remote).toContain('<ScoringPanel key={code ?? \'\'}');
+    expect(remote).toContain('<ScoringPanel key={`${code ?? \'\'}-');
     expect(remote).toContain("<RemoteDesk key={'desk-'+code}");
     const owner = read('src/team/OwnerLivePanel.tsx');
     expect(owner).toContain('key={matchId}\n        sections={sections}');

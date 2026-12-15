@@ -73,7 +73,7 @@ const high = read(dir + 'Highlights.kt');
 describe('pass 37A recording/native', () => {
   it('pass 36A invariants still hold', () => {
     expect(view).toContain('try { apply(bitmap) } catch (_: Exception) {}');
-    expect(view.match(/try \{ (main|imageWorker)\.removeCallbacks(AndMessages)?\(/g)).toHaveLength(14);
+    expect(view.match(/try \{ (main|imageWorker)\.removeCallbacks(AndMessages)?\(/g)).toHaveLength(23); // bar ticker Choreographer; +2 mirror surface-timeout cancels
     expect(view).toContain('try { imageThread.quitSafely() } catch');
     expect(receiver).toContain('try { acceptThread?.interrupt() } catch');
     expect(sender.match(/try \{ (sendThread|encodeThread)\?\.interrupt\(\) \} catch/g)).toHaveLength(3);

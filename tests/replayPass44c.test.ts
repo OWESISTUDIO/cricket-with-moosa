@@ -157,6 +157,6 @@ describe('pass 44C JS UI', () => {
     const match = read('src/app/match/[id].tsx');
     expect(match).toContain("<OpenAbsorb key={`${match.events.some((e) => e.type === 'ball') ? 'ball' : ''}|${match.liveSession?.yt ? 'yt' : ''}|${state.result ? 'result' : ''}|${voice.on ? 'voice' : ''}`} open={moreOpen} />");
     const cam = read('src/camera/CameraStudio.tsx');
-    expect(cam).toContain("|${adsState.activeAdId ?? ''}|${adsState.sponsorBugAdId ?? ''}`}>");
+    expect(cam).toContain("|${adsState.activeAdId ?? ''}|${adsState.sponsorBugAdId ?? ''}|${mirror ? mirrorState ?? 'on' : ''}`}>");
   });
 });
