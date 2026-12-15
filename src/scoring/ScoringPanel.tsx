@@ -1,14 +1,14 @@
 import { Ionicons } from '@expo/vector-icons';
-import { type ReactNode, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { Alert, Modal, Platform, Pressable, ScrollView, Share, Vibration, View, type ViewStyle } from 'react-native';
+import { markBack } from '@/ui/backClaim';
 import { Text } from '@/ui/Text';
 import { parScore } from '@/engine/dls';
 import { batsmanForm, formLine, headToHead, matchup, matchupLine } from '@/engine/history';
 import { summaryText } from '@/engine/summary';
 import { liveUrl } from '@/live/links';
 import type { DismissalKind, Extra, MatchEvent, MatchState, NoBallRunsFrom, PlayerId } from '@/engine/types';
-import { readableOn } from '@/design/themes';
-import { clearAutoSpeed, getAutoSpeedState, SUGGESTION_FRESH_MS } from '@/live/autoSpeed';
+import { clearAutoSpeed, getAutoSpeedState, isAutoSpeedEnabled, SUGGESTION_FRESH_MS, useAutoSpeed, useAutoSpeedEnabled } from '@/live/autoSpeed';
 import { record, stateOf, undo, useMatches, usePersistError, type StoredMatch } from '@/store/matches';
 import { Button, Choice, Label } from '@/ui/kit';
 import { ResultCard } from './ResultCard';
@@ -34,12 +34,29 @@ type Sheet = { kind: 'extra'; extra: Extra } | { kind: 'wicket' } | null;
  * anyone actually wants to send it.
  */
 function ShareScoreButton({ match, state }: { match: StoredMatch; state: MatchState }) {
+  // One share sheet at a time (35C): this was the last unclaimed share —
+  // a double tap opened two sheets, like every other share before its claim.
+  const busyRef = useRef(false);
+  // Mount absorb (36C): this button swaps in where the pad was at the
+  // innings break / result, so the second tap of a ball double tap
+  // opened the share sheet unasked.
+  // Infinity until the mount effect stamps it (37C): 0 read as "long
+  // ago", so a tap landing before the effect flushed passed the guard.
+  const mountedAt = useRef(Number.POSITIVE_INFINITY);
+  useEffect(() => { mountedAt.current = Date.now(); }, []);
   return (
     <Button
       title="Share score on WhatsApp"
       tone="secondary"
       icon={<Ionicons name="logo-whatsapp" size={18} color="#1E7A4C" />}
-      onPress={() => void Share.share({ message: summaryText(state, liveUrl(match.liveCode), match.events) }).catch(() => undefined)}
+      onPress={() => {
+        if (busyRef.current || Date.now() - mountedAt.current < 400) return;
+        busyRef.current = true;
+        void Share.share({ message: summaryText(state, liveUrl(match.liveCode), match.events) }).then(
+          () => { busyRef.current = false; },
+          () => { busyRef.current = false; },
+        );
+      }}
     />
   );
 }
@@ -54,7 +71,7 @@ export interface ScoreActions {
   undo: () => Promise<string | null>;
 }
 
-export function ScoringPanel({ match, state, compact, actions, allowEndInnings, split, cameraOpen }: { match: StoredMatch; state: MatchState; compact?: boolean; actions?: ScoreActions; allowEndInnings?: boolean; split?: boolean; cameraOpen?: boolean }) {
+export function ScoringPanel({ match, state, compact, actions, allowEndInnings, split, cameraOpen, floatPickers, shiftKey }: { match: StoredMatch; state: MatchState; compact?: boolean; actions?: ScoreActions; allowEndInnings?: boolean; split?: boolean; cameraOpen?: boolean; floatPickers?: boolean; shiftKey?: string }) {
   const act: ScoreActions = actions ?? {
     record: (event) => record(match.setup.id, event),
     undo: async () => {
@@ -73,6 +90,20 @@ export function ScoringPanel({ match, state, compact, actions, allowEndInnings, 
   const [pendingSpeed, setPendingSpeed] = useState<number | null>(null);
   // Bumps when a ball is recorded, so the timer remounts fresh for the next ball.
   const [speedNonce, setSpeedNonce] = useState(0);
+  // 42C: Redo and the measured speed belong to the exact moment they
+  // were armed. A remote ball/undo after a local undo left the Redo
+  // bar offering to re-record a ball that was no longer "the last
+  // ball undone" on top of the remote one; a remote ball likewise
+  // left a measured speed armed to attach to the FOLLOWING delivery.
+  // Both clear when the event/ball count moves from the armed point
+  // (a local send clears them itself; these effects only catch the
+  // other phone). -1 = nothing armed.
+  const undoneAtLength = useRef(-1);
+  // 44C: the Redo offer's context is the exact post-undo event list,
+  // not just its length — a same-length remote edit while the bar sat
+  // up left Redo re-recording the pre-edit ball onto the edited score.
+  const undoneAtContext = useRef<string | null>(null);
+  const speedAtBalls = useRef(-1);
   const names = new Map(match.setup.teams.flatMap((t) => t.players.map((p) => [p.id, p.name] as const)));
   const name = (p: PlayerId | null) => (p ? (names.get(p) ?? '?') : '—');
   // History from the OTHER matches on this phone: the head-to-head line
@@ -101,36 +132,297 @@ export function ScoringPanel({ match, state, compact, actions, allowEndInnings, 
 
   // Two deliveries are always seconds apart; a second ball inside 400 ms is a thumb bouncing
   // on the key in the sun, not cricket. It is ignored so it never becomes a phantom ball.
-  const lastBallAt = useRef(0);
-  const send = async (event: MatchEvent) => {
-    setUndone(null);
+  const lastBallAt = useRef(Number.POSITIVE_INFINITY); // until the mount stamp below (37C, see ShareScoreButton)
+  // Mount absorb (35C): the pad appearing under a double tap — card tap
+  // into the match screen, "Also score" on the remote screen, the camera
+  // Score tool — recorded a phantom ball from the second tap. Balls in
+  // the first 400 ms after the panel mounts are that bounce, not cricket.
+  useEffect(() => { lastBallAt.current = Date.now(); }, []);
+  // Swap absorb from ANY source (37C): the stamps above cover this
+  // phone's own ball/pick, but a remote scorer's ball ending the over
+  // (or their undo restoring the pad) swapped picker↔pad under a tap
+  // already aimed at the old surface, with no local stamp. Every
+  // needs/result/innings change re-stamps the bounce clock.
+  useEffect(() => { lastBallAt.current = Date.now(); }, [inn.needs, state.result?.kind, state.innings.length]);
+  // 38C: needs can stay 'batter' across a remote event (another wicket
+  // / retired return while the picker is open) — the candidate grid
+  // shifts under a tap aimed at the old name, with no needs change to
+  // stamp. Every event-count change re-stamps; a local ball's own
+  // guard already runs 400 ms, so this only extends it to the render.
+  useEffect(() => { lastBallAt.current = Date.now(); }, [match.events.length]);
+  // 39C: length alone missed same-length shifts of the candidate grid —
+  // an edit-ball turning the last ball retired→bowled removes the
+  // retired candidate with needs and length unchanged, and a roster
+  // add/reorder arriving remotely shifts every row. The grid's inputs
+  // (both rosters in order, the last event's record) re-stamp too; a
+  // rename keeps ids and spots, so it needs no stamp.
+  // 40C: the last event alone missed same-length edits to EARLIER
+  // balls — retired→bowled two overs ago removes a candidate, an
+  // edited previous over changes lastOverBowler — and the askStrike
+  // choice appearing/disappearing shifts the grid down. The derived
+  // candidate inputs (batting side, order, dismissal kinds,
+  // lastOverBowler, the pair at the crease) and other matches'
+  // results (the form sub-line under a name) re-stamp too.
+  // 41C: 40C keyed other matches by innings/result alone, but the form
+  // sub-line derives from their batters (a same-length edit there, or a
+  // ball in another live match, adds/removes a sub-line and shifts the
+  // grid), and the head-to-head / matchup / rain bars above the pad
+  // appear and wrap on their own inputs (team names, the current
+  // bowler, the pair's record, a revised target) — each appearance
+  // pushed the pad down unstamped. All of those inputs join the key.
+  const gridKey = `${match.setup.teams.map((t) => `${t.name}/${t.short}:${t.players.map((p) => p.id).join(',')}`).join('|')}#${match.events.length ? JSON.stringify(match.events[match.events.length - 1]) : ''}#${inn.batting}|${inn.order.join(',')}|${inn.batters.map((b) => `${b.player}:${b.out?.kind ?? ''}`).join(',')}|${inn.lastOverBowler ?? ''}|${inn.bowler ?? ''}|${inn.striker ?? ''}|${inn.nonStriker ?? ''}#${JSON.stringify(h2h)}|${pairNow ? `${pairNow.sName}v${pairNow.bName}:${pairNow.m.balls}/${pairNow.m.runs}/${pairNow.m.outs}` : ''}|${state.setup.targetOverride ?? ''}#${otherStates.map((s) => `${s.setup.teams.map((t) => `${t.name}:${t.players.map((p) => p.name).join(',')}`).join('|')}:${s.innings.map((i) => `${i.batting}[${i.batters.map((b) => `${b.player}:${b.runs}:${b.out ? 1 : 0}`).join(',')}]`).join(';')}:${s.result?.kind ?? ''}`).join('#')}`;
+  useEffect(() => { lastBallAt.current = Date.now(); }, [gridKey]);
+  const ballCount = match.events.filter((e) => e.type === 'ball').length;
+  useEffect(() => {
+    if (undoneAtLength.current >= 0 && match.events.length !== undoneAtLength.current) {
+      undoneAtLength.current = -1;
+      undoneAtContext.current = null;
+      setUndone(null);
+    }
+    if (undoneAtContext.current !== null && undoneAtContext.current !== `${match.setup.id}|${JSON.stringify(match.events)}`) {
+      undoneAtLength.current = -1;
+      undoneAtContext.current = null;
+      setUndone(null);
+    }
+    if (speedAtBalls.current >= 0 && ballCount !== speedAtBalls.current) {
+      speedAtBalls.current = -1;
+      setPendingSpeed(null);
+    }
+  }, [match.events, match.setup.id, ballCount]);
+  // 43C: a measured speed also dies with its innings. End-innings
+  // (local or remote) and the Super Over change no ball count, so the
+  // speed stayed armed and attached to the next innings' first ball.
+  const speedAtInnings = useRef(-1);
+  useEffect(() => {
+    if (speedAtInnings.current >= 0 && state.innings.length !== speedAtInnings.current) {
+      speedAtInnings.current = -1;
+      speedAtBalls.current = -1;
+      setPendingSpeed(null);
+    }
+  }, [state.innings.length]);
+  // 43C: an open extra/wicket sheet belongs to the ball it was opened
+  // for. A remote event while it sat open (ball, undo, swap, end of
+  // over/innings) left it confirmable against the new pair/bowler —
+  // the extra sheet shows no player name at all, so nothing on it
+  // said the context had changed. Any event-count move closes it;
+  // a refused local send moves no count, so its choices survive.
+  const sheetRef = useRef<Sheet>(null);
+  useEffect(() => { sheetRef.current = sheet; }, [sheet]);
+  const sheetAtLength = useRef(match.events.length);
+  useEffect(() => {
+    if (match.events.length !== sheetAtLength.current && sheetRef.current) setSheet(null);
+    sheetAtLength.current = match.events.length;
+  }, [match.events.length]);
+  // 44C: length alone missed SAME-LENGTH context moves while the
+  // sheet sat open — a remote edit-ball (bowler/pair/score rewritten
+  // in place) or a roster rename/removal (the wicket sheet's fielder
+  // pick pointing at a player no longer there) left the sheet
+  // confirmable against a context it was never opened for, the
+  // 39C/40C gridKey lesson on the sheet itself. The full event list,
+  // rosters and crease/bowler are the sheet's context; any move
+  // closes it. A refused local send moves none of it, so its choices
+  // still survive the retry.
+  const sheetContext = `${match.setup.id}|${JSON.stringify(match.events)}|${match.setup.teams.map((t) => t.players.map((p) => `${p.id}:${p.name}`).join(',')).join('|')}|${String(inn.batting)}|${inn.striker ?? ''}|${inn.nonStriker ?? ''}|${inn.bowler ?? ''}`;
+  const sheetContextRef = useRef(sheetContext);
+  useEffect(() => {
+    if (sheetContextRef.current !== sheetContext && sheetRef.current) setSheet(null);
+    sheetContextRef.current = sheetContext;
+  }, [sheetContext]);
+  // 43C: the message/persist bars sit ABOVE Undo/Strike/End, so one
+  // appearing (async persist failure, a refusal) pushed those rows
+  // down and one clearing pulled End up into Undo's spot — a tap
+  // aimed at the old row hit its neighbour, unstamped. A separate
+  // shift stamp guards only the rows below the bars: stamping
+  // lastBallAt here would re-eat the pad/sheet retry 42C freed.
+  const layoutShiftAt = useRef(0);
+  useEffect(() => { layoutShiftAt.current = Date.now(); }, [message, persistError]);
+  // 43C: a host line above the panel (the match screen's note)
+  // appearing/clearing shifts the whole pad under a tap aimed at a
+  // key. The host passes it as shiftKey; the bounce clock stamps.
+  useEffect(() => { if (shiftKey !== undefined) lastBallAt.current = Date.now(); }, [shiftKey]);
+  // 44C: the auto-speed suggestion is tagged with the delivery it was
+  // measured for (match|balls|innings); it attaches / is offered only
+  // while this panel is still on that exact context. Untagged or
+  // stale-context suggestions never attach (a remote ball, innings
+  // end or match swap inside the fresh minute used to inherit it).
+  const speedContext = `${match.setup.id}|${String(ballCount)}|${String(state.innings.length)}`;
+  // 44C: the SpeedTimer block above the pad grows/shrinks as a
+  // measurement lands (measuring → measured/failed, Use row), pushing
+  // the pad under a tap aimed at a key with no stamp — gridKey never
+  // carried the auto state. Its status/confidence/switch stamp the
+  // bounce clock like every other shift input.
+  const autoSpeed = useAutoSpeed();
+  const autoSpeedOn = useAutoSpeedEnabled();
+  const autoSpeedKey = `${autoSpeed.status}|${autoSpeed.status === 'measured' ? autoSpeed.confidence : ''}|${autoSpeedOn ? 'on' : 'off'}`;
+  useEffect(() => { lastBallAt.current = Date.now(); }, [autoSpeedKey]);
+  // One scoring action in flight across send/undo/redo: only balls had
+  // the 400 ms bounce guard, so a double tap on a batter/bowler pick,
+  // Strike, Super Over or End innings sent the event twice while the
+  // first await (a remote ack can take seconds) was still running —
+  // and Undo twice undid two balls, Redo twice recorded the ball twice
+  // (it bypassed send entirely). The pad stays live to look at; a tap
+  // inside the claim is the bounce, not the next ball, whose base the
+  // owner would refuse as stale anyway.
+  const actingRef = useRef(false);
+  // 41C: send reports whether the event landed. The wicket sheet reset
+  // its choices after ANY await, so a bounce/acting refusal (a remote
+  // ball stamps the clock while the sheet is open) silently reset
+  // run-out/non-striker back to bowled/striker — the retry recorded
+  // the wrong wicket. A problem answer keeps the choices too.
+  // `confirmed` is for the End-innings dialog's deliberate confirm:
+  // the bounce stamp (possibly a remote ball's, landing while the
+  // dialog sat open) must not silently swallow it; the picker/share
+  // surfaces it swaps in carry their own mount absorb.
+  const send = async (event: MatchEvent, confirmed = false): Promise<boolean> => {
+    if (actingRef.current) return false;
+    // Bounce guard for EVERY event (36C), not just balls: the reverse
+    // swap was unguarded — a ball that ended an over/innings swapped
+    // the pad for the batter/bowler picker (or Super Over at a tie),
+    // and the second tap of the double tap picked that player / started
+    // the super over. A pick swapping back to the pad was already
+    // covered by the completion stamp; now the stamp guards both
+    // directions, and a double tap on Strike cannot swap twice.
+    // Checked before setUndone so a bounce tap keeps the Redo offer.
+    const now = Date.now();
+    if (!confirmed && now - lastBallAt.current < 400) return false;
+    lastBallAt.current = now;
+    // 42C: the Redo offer clears only when this event lands (below).
+    // Clearing it before the await lost it on a refused send, when
+    // the undone ball was still the last thing that happened.
     if (event.type === 'ball') {
-      const now = Date.now();
-      if (now - lastBallAt.current < 400) return;
-      lastBallAt.current = now;
       // The speed on the ball: a fresh high-confidence auto measurement from
       // the replay. A medium auto speed only lands here if the scorer tapped
       // Use in the speed panel (it sets pendingSpeed).
       let speed = pendingSpeed;
       if (speed === null) {
         const auto = getAutoSpeedState();
-        if (auto.status === 'measured' && auto.confidence === 'high' && now - auto.at < SUGGESTION_FRESH_MS) {
+        if (isAutoSpeedEnabled() && auto.status === 'measured' && auto.confidence === 'high' && auto.context === speedContext && now - auto.at < SUGGESTION_FRESH_MS) {
           speed = auto.speedKmh;
         }
       }
       if (speed !== null) event = { ...event, speedKmh: speed };
     }
-    const problem = await act.record(event);
-    setMessage(problem);
-    if (!problem) {
+    actingRef.current = true;
+    try {
+      const problem = await act.record(event);
+      setMessage(problem);
+      if (problem) {
+        // 42C: nothing landed and no surface swapped, so the bounce
+        // stamp must not silently eat the deliberate retry tap that
+        // follows a fast refusal (sheet confirm included).
+        lastBallAt.current = Date.now() - 400;
+        return false;
+      }
+      undoneAtLength.current = -1;
+      undoneAtContext.current = null;
+      setUndone(null);
+      // Stamp the bounce clock at completion, for every event (35C):
+      // a batter/bowler/openers pick swaps the picker for the keypad
+      // and a sheet ball closes the sheet over the pad, so the second
+      // tap of a double tap landed on a pad key and recorded a phantom
+      // ball — the 400 ms guard only ran from a ball's start, and a
+      // slow remote ack closed the sheet long after it expired.
+      lastBallAt.current = Date.now();
       setSheet(null);
       if (event.type === 'ball') {
+        speedAtBalls.current = -1;
+        speedAtInnings.current = -1;
         setPendingSpeed(null);
         // The delivery is scored: forget its auto suggestion so it can never
         // leak onto the next ball.
         clearAutoSpeed();
         setSpeedNonce((n) => n + 1);
       }
+      return true;
+    } finally {
+      actingRef.current = false;
+    }
+  };
+
+  // Undo/Redo share send's claim (above). Redo is offered only when the
+  // undo actually landed — a refused remote undo used to leave Redo up
+  // for a ball still on the score, and tapping it recorded it twice —
+  // and a refused redo keeps its offer instead of clearing it first.
+  const undoOnce = async () => {
+    if (actingRef.current) return;
+    // Sheet-close fallthrough (35C): the wicket/extra confirm sits over
+    // the Undo row, so a double tap undid the ball just recorded.
+    if (Date.now() - lastBallAt.current < 400 || Date.now() - layoutShiftAt.current < 400) return;
+    actingRef.current = true;
+    const ev = match.events[match.events.length - 1] ?? null;
+    try {
+      setMessage(null);
+      const problem = await act.undo();
+      setMessage(problem);
+      if (!problem) { lastBallAt.current = Date.now(); undoneAtLength.current = match.events.length - 1; undoneAtContext.current = `${match.setup.id}|${JSON.stringify(match.events.slice(0, -1))}`; setUndone(ev); }
+    } finally {
+      actingRef.current = false;
+    }
+  };
+  const redoOnce = async () => {
+    if (actingRef.current || !undone) return;
+    // The Redo bar appears where the double tap on Undo already is (35C).
+    if (Date.now() - lastBallAt.current < 400 || Date.now() - layoutShiftAt.current < 400) return;
+    actingRef.current = true;
+    const ev = undone;
+    try {
+      const problem = await act.record(ev);
+      setMessage(problem);
+      if (!problem) { lastBallAt.current = Date.now(); undoneAtLength.current = -1; undoneAtContext.current = null; setUndone(null); }
+    } finally {
+      actingRef.current = false;
+    }
+  };
+  // One End-innings confirm at a time: a fast double tap queued two
+  // dialogs, and confirming both ended the next innings too. Cancel
+  // (and Android's dismiss) releases the claim.
+  const endingRef = useRef(false);
+  const askEndInnings = () => {
+    // Same swap (36C): End innings appears under the pad a pick just
+    // restored — the pick's double tap must not open this dialog.
+    if (endingRef.current || Date.now() - lastBallAt.current < 400 || Date.now() - layoutShiftAt.current < 400) return;
+    endingRef.current = true;
+    // 43C: the dialog can sit open while the other phone scores or
+    // ends the innings; end-innings is always engine-valid, so a
+    // stale confirm ended the NEXT innings. Refuse if the event
+    // count moved since the dialog opened.
+    const askedAtLength = match.events.length;
+    // 44C: same-length edits too — the score the dialog was asked
+    // over must still be the score being ended (see sheetContext).
+    const askedContext = sheetContextRef.current;
+    const release = () => { endingRef.current = false; };
+    // Settled once, claim held until the send lands: releasing in
+    // end() let a second End dialog queue while the first innings
+    // was still ending, and confirming it ended the NEXT innings.
+    let settled = false;
+    const end = () => {
+      if (settled) return;
+      settled = true;
+      markBack(); // 35C: alert-dismiss fallthrough to Back underneath
+      if (sheetAtLength.current !== askedAtLength || sheetContextRef.current !== askedContext) {
+        setMessage('The score changed on another phone — check it, then tap End innings again.');
+        release();
+        return;
+      }
+      void send({ type: 'end-innings', reason: 'declared' }, true).then(
+        (sent) => {
+          // 41C: a confirm refused by the in-flight claim closed the
+          // dialog with the innings still running and nothing said.
+          if (!sent) setMessage('The innings did not end — tap End innings again.');
+          release();
+        },
+        release,
+      );
+    };
+    const cancel = () => { if (!settled) { settled = true; markBack(); release(); } };
+    if (Platform.OS === 'web') {
+      if (typeof window !== 'undefined' && window.confirm('End this innings now?')) end();
+      else cancel();
+    } else {
+      Alert.alert('End innings?', 'This innings will end now.', [
+        { text: 'Cancel', style: 'cancel', onPress: cancel },
+        { text: 'End', onPress: end },
+      ], { onDismiss: cancel });
     }
   };
 
@@ -140,7 +432,7 @@ export function ScoringPanel({ match, state, compact, actions, allowEndInnings, 
       <View style={{ gap: space(3) }}>
         <ResultCard state={state} colours={match.teamColours} />
         {state.result.kind === 'tie' ? (
-          <Button title="Play a Super Over" onPress={() => void send({ type: 'super-over' })} />
+          <Button title="Play a Super Over" onPress={() => send({ type: 'super-over' })} />
         ) : null}
         <ShareScoreButton match={match} state={state} />
       </View>
@@ -162,6 +454,12 @@ export function ScoringPanel({ match, state, compact, actions, allowEndInnings, 
     }
     main = (
       <PickOne
+        // 42C: keyed by the crease/order so the On-strike choice made
+        // for one incoming batter cannot stay armed for the next when
+        // a remote wicket keeps this picker mounted (needs stays
+        // 'batter'). A refused pick keeps the key, so its choice and
+        // the grid survive the retry.
+        key={`${inn.order.length}-${inn.striker ?? ''}-${inn.nonStriker ?? ''}`}
         title="New batter"
         players={candidates}
         name={name}
@@ -194,18 +492,23 @@ export function ScoringPanel({ match, state, compact, actions, allowEndInnings, 
 
   // In the camera split the pane never scrolls (FAISAL's ruling): the pad is a fixed,
   // flex-sized block, and anything that is not the pad — the pickers, the result card —
-  // floats over it in an overlay instead of pushing it down the page.
-  const overlayMain = !!split && (state.result !== null || inn.needs !== null);
+  // floats over it in an overlay instead of pushing it down the page. ONLY the camera
+  // split floats them (floatPickers): on the owner/remote scoring screens the panel sits
+  // in a fixed-height pad box inside a scrolling page, and floating the picker there
+  // clipped it inside a dark frame (FAISAL, 2026-12-14 — "Who is on strike?" cut off).
+  // There the picker renders inline at its full height and the page scrolls.
+  const overlayMain = !!floatPickers && (state.result !== null || inn.needs !== null);
+  const inlineMain = !overlayMain && (state.result !== null || inn.needs !== null);
 
   return (
-    <View style={split ? { flex: 1, gap: space(2) } : { gap: space(3) }}>
+    <View style={split && !inlineMain ? { flex: 1, gap: space(2) } : { gap: space(3) }}>
       {/* Ball speed belongs to the camera (FAISAL, 2026-12-08): the panel shows
           only where the studio passes cameraOpen — its scoring sheet, with the
           camera measuring. On the plain scoring screen and on a remote scorer's
           phone there is no camera, so the option is hidden there entirely. The
           split never shows it either: that pane must fit without scrolling, and
           high-confidence speeds still attach to the ball by themselves (send). */}
-      {!split && cameraOpen && !state.result && inn.needs === null ? <SpeedTimer key={speedNonce} onMeasured={setPendingSpeed} /> : null}
+      {!split && cameraOpen && !state.result && inn.needs === null ? <SpeedTimer key={speedNonce} context={speedContext} onMeasured={(v) => { speedAtBalls.current = ballCount; speedAtInnings.current = state.innings.length; setPendingSpeed(v); }} /> : null}
       {/* Head-to-head (item 27): the all-time record between these two teams on
           this phone — wins for both sides, ties counted, no-results kept
           separate. App-only by FAISAL's ruling: never on a poster. */}
@@ -241,11 +544,7 @@ export function ScoringPanel({ match, state, compact, actions, allowEndInnings, 
           <Pressable accessibilityLabel="Redo"
             accessibilityRole="button"
             hitSlop={8}
-            onPress={async () => {
-              const ev = undone;
-              setUndone(null);
-              if (ev) setMessage(await act.record(ev));
-            }}
+            onPress={() => void redoOnce()}
           >
             <Text style={{ color: c.primary, fontWeight: '800' }}>Redo</Text>
           </Pressable>
@@ -261,43 +560,58 @@ export function ScoringPanel({ match, state, compact, actions, allowEndInnings, 
           <Text style={{ color: c.danger, fontWeight: '700', textAlign: 'center' }}>{message}</Text>
         </View>
       ) : null}
-      {match.events.length === 0 ? null : (
-      <View style={{ flexDirection: 'row', gap: space(3) }}>
-        <Button
-          title="↶ Undo"
-          tone="secondary"
-          style={{ flex: 1 }}
-          disabled={match.events.length === 0}
-          onPress={async () => {
-            setMessage(null);
-            setUndone(match.events[match.events.length - 1] ?? null);
-            setMessage(await act.undo());
-          }}
-        />
-        {!state.result && inn.striker && inn.nonStriker ? (
-          <Button title="⇄ Strike" tone="secondary" style={{ flex: 1 }} onPress={() => send({ type: 'swap' })} />
-        ) : null}
-      </View>
+      {inlineMain ? null : split ? (
+        // One compact row in the split (FAISAL, 2026-12-14): Undo, Strike and
+        // End innings share a single short row so the pad keeps the height.
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          <Button
+            title="↶ Undo"
+            tone="secondary"
+            style={{ flex: 1, minHeight: 42, paddingHorizontal: 4 }}
+            disabled={match.events.length === 0}
+            onPress={() => void undoOnce()}
+          />
+          {!state.result && inn.striker && inn.nonStriker ? (
+            <Button title="⇄ Strike" tone="secondary" style={{ flex: 1, minHeight: 42, paddingHorizontal: 4 }} onPress={() => { if (Date.now() - layoutShiftAt.current >= 400) void send({ type: 'swap' }); }} />
+          ) : null}
+          {!state.result && allowEndInnings && inn.order.length > 0 ? (
+            <Button
+              title="End innings"
+              tone="ghost"
+              style={{ flex: 1, minHeight: 42, paddingHorizontal: 4 }}
+              onPress={askEndInnings}
+            />
+          ) : null}
+        </View>
+      ) : (
+        <>
+          {match.events.length === 0 ? null : (
+            <View style={{ flexDirection: 'row', gap: space(3) }}>
+              <Button
+                title="↶ Undo"
+                tone="secondary"
+                style={{ flex: 1 }}
+                disabled={match.events.length === 0}
+                onPress={() => void undoOnce()}
+              />
+              {!state.result && inn.striker && inn.nonStriker ? (
+                <Button title="⇄ Strike" tone="secondary" style={{ flex: 1 }} onPress={() => { if (Date.now() - layoutShiftAt.current >= 400) void send({ type: 'swap' }); }} />
+              ) : null}
+            </View>
+          )}
+          {!state.result && (!compact || allowEndInnings) && inn.order.length > 0 ? (
+            <Button
+              title="End innings"
+              tone="ghost"
+              onPress={askEndInnings}
+            />
+          ) : null}
+        </>
       )}
-      {!state.result && (!compact || allowEndInnings) && inn.order.length > 0 ? (
-        <Button
-          title="End innings"
-          tone="ghost"
-          onPress={() => {
-            const end = () => void send({ type: 'end-innings', reason: 'declared' });
-            if (Platform.OS === 'web') {
-              if (typeof window !== 'undefined' && window.confirm('End this innings now?')) end();
-            } else {
-              Alert.alert('End innings?', 'This innings will end now.', [{ text: 'Cancel' }, { text: 'End', onPress: end }]);
-            }
-          }}
-        />
-      ) : null}
-
       {overlayMain ? (
         // The pickers and the result card float over the pad (own internal scroll for a
         // long player list) — the pane behind them stays fixed and never scrolls.
-        <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: '#0C1220', zIndex: 10 }}>
+        <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: '#F7F5EF', zIndex: 10 }}>
           <ScrollView contentContainerStyle={{ padding: space(2), gap: space(3) }} keyboardShouldPersistTaps="handled">
             {main}
           </ScrollView>
@@ -309,19 +623,18 @@ export function ScoringPanel({ match, state, compact, actions, allowEndInnings, 
           <Pressable accessibilityLabel="Redo"
             accessibilityRole="button"
             hitSlop={8}
-            onPress={async () => {
-              const ev = undone;
-              setUndone(null);
-              if (ev) setMessage(await act.record(ev));
-            }}
+            onPress={() => void redoOnce()}
           >
             <Text style={{ color: c.primary, fontWeight: '800' }}>Redo</Text>
           </Pressable>
         </View>
       ) : null}
 
-      <ExtraSheet sheet={sheet} onClose={() => setSheet(null)} onSend={send} />
-      <WicketSheet open={sheet?.kind === 'wicket'} state={state} name={name} onClose={() => setSheet(null)} onSend={send} />
+      {/* Close locks while a ball is sending (backdrop and Android
+          back alike): closing mid-send hid the refusal message and
+          lost the wicket choices the scorer had picked. */}
+      <ExtraSheet sheet={sheet} onClose={() => { if (!actingRef.current) setSheet(null); }} onSend={send} />
+      <WicketSheet open={sheet?.kind === 'wicket'} state={state} name={name} onClose={() => { if (!actingRef.current) setSheet(null); }} onSend={send} />
     </View>
   );
 }
@@ -331,7 +644,7 @@ function tick(strong = false): void {
   if (Platform.OS === 'android') Vibration.vibrate(strong ? 35 : 12);
 }
 
-function Key({ label, sub, onPress, bg, fg, big, strong, fill }: { label: string; sub?: string; onPress: () => void; bg: string; fg: string; big?: boolean; strong?: boolean; fill?: boolean }) {
+function Key({ label, sub, onPress, bg, fg, big, strong, fill, wide }: { label: string; sub?: string; onPress: () => void; bg: string; fg: string; big?: boolean; strong?: boolean; fill?: boolean; wide?: boolean }) {
   return (
     <Pressable
       accessibilityRole="button"
@@ -341,7 +654,7 @@ function Key({ label, sub, onPress, bg, fg, big, strong, fill }: { label: string
         onPress();
       }}
       style={({ pressed }) => ({
-        flexGrow: 1,
+        flexGrow: wide ? 1.7 : 1,
         flexBasis: fill ? '0%' : '22%',
         ...(fill ? {} : { height: big ? 70 : 54 }),
         borderRadius: 20,
@@ -357,10 +670,12 @@ function Key({ label, sub, onPress, bg, fg, big, strong, fill }: { label: string
         elevation: pressed ? 1 : 3,
       })}
     >
-      <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6} style={{ color: fg, fontSize: big ? 28 : 16, fontWeight: '800', paddingHorizontal: 4 }}>
+      {/* In the split the rows share a short landscape pane: label + sub must
+          fit by construction (FAISAL, 2026-12-14 — 0 DOT / 4 FOUR clipped). */}
+      <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6} style={{ color: fg, fontSize: fill ? (big ? 24 : 15) : big ? 28 : 16, lineHeight: fill ? (big ? 27 : 18) : undefined, fontWeight: '800', paddingHorizontal: 4 }}>
         {label}
       </Text>
-      {sub ? <Text style={{ color: fg, fontSize: 10, fontWeight: '700', opacity: 0.85, letterSpacing: 1 }}>{sub}</Text> : null}
+      {sub ? <Text numberOfLines={1} style={{ color: fg, fontSize: 10, lineHeight: 12, fontWeight: '700', opacity: 0.85, letterSpacing: 1 }}>{sub}</Text> : null}
     </Pressable>
   );
 }
@@ -385,21 +700,24 @@ function Keypad({
   const row: ViewStyle = fill ? { flexDirection: 'row', gap: 8, flex: 1 } : { flexDirection: 'row', gap: 8 };
   return (
     <View style={fill ? { flex: 1, gap: 8 } : { gap: 8 }}>
+      {/* Design 1 demo exactly (FAISAL 2026-12-12/13): same rounded shape as
+          the "4" button for every key — 0-3 white with navy numbers, 4 blue,
+          6 purple, OUT red, extras light. */}
       <View style={row}>
-        {[0, 1, 2, 3].map((r) => (
-          <Key key={r} fill={fill} big={!compact} label={r === 0 ? '0' : String(r)} sub={r === 0 ? 'dot' : undefined} bg={c.surface} fg={c.text} onPress={() => onRuns(r)} />
+        {([0, 1, 2, 3] as const).map((r) => (
+          <Key key={r} fill={fill} big={!compact || fill} strong label={String(r)} sub={r === 0 ? 'DOT' : undefined} bg="#FFFFFF" fg="#0A1F44" onPress={() => onRuns(r)} />
         ))}
       </View>
       <View style={row}>
-        <Key fill={fill} big={!compact} strong label="4" sub="FOUR" bg={c.four} fg={readableOn(c.four)} onPress={() => onRuns(4)} />
-        <Key fill={fill} big={!compact} strong label="6" sub="SIX" bg={c.six} fg={readableOn(c.six)} onPress={() => onRuns(6)} />
-        <Key fill={fill} big={!compact} strong label="OUT" bg={c.danger} fg={readableOn(c.danger)} onPress={onWicket} />
+        <Key fill={fill} big={!compact || fill} strong label="4" sub="FOUR" bg="#1D6FD1" fg="#FFFFFF" onPress={() => onRuns(4)} />
+        <Key fill={fill} big={!compact || fill} strong label="6" sub="SIX" bg="#7C3AED" fg="#FFFFFF" onPress={() => onRuns(6)} />
+        <Key fill={fill} big={!compact || fill} strong label="OUT" wide bg="#E11D2E" fg="#FFFFFF" onPress={onWicket} />
       </View>
       <View style={row}>
-        <Key fill={fill} label="Wide" bg={c.accentSoft} fg={c.accent} onPress={() => onExtra('wide')} />
-        <Key fill={fill} label="No-ball" bg={c.accentSoft} fg={c.accent} onPress={() => onExtra('noball')} />
-        <Key fill={fill} label="Bye" bg={c.infoSoft} fg={c.info} onPress={() => onExtra('bye')} />
-        <Key fill={fill} label="Leg-bye" bg={c.infoSoft} fg={c.info} onPress={() => onExtra('legbye')} />
+        <Key fill={fill} strong label="Wide" bg="#EEF1F6" fg="#0A1F44" onPress={() => onExtra('wide')} />
+        <Key fill={fill} strong label="No ball" bg="#EEF1F6" fg="#0A1F44" onPress={() => onExtra('noball')} />
+        <Key fill={fill} strong label="Bye" bg="#EEF1F6" fg="#0A1F44" onPress={() => onExtra('bye')} />
+        <Key fill={fill} strong label="Leg bye" bg="#EEF1F6" fg="#0A1F44" onPress={() => onExtra('legbye')} />
       </View>
     </View>
   );
@@ -407,25 +725,58 @@ function Keypad({
 
 function BottomSheet({ open, onClose, title, children }: { open: boolean; onClose: () => void; title: string; children: ReactNode }) {
   const c = useColors();
+  // Open absorb (35C): a double tap on Wide/No ball/OUT put the second
+  // tap on the sheet's own options as it slid up over the pad — an extra
+  // (or wicket) sent that the scorer never chose. The sheet eats taps
+  // for its slide-in, like the launch intro eats its skip's second tap.
+  // 38C: mount-open absorbs too, like OpenAbsorb — this copy still
+  // initialised absorb=false, so a sheet mounting already open ate
+  // no tap at all.
+  const [absorb, setAbsorb] = useState(open);
+  const [prevOpen, setPrevOpen] = useState(open);
+  const [opens, setOpens] = useState(open ? 1 : 0); // reopen restarts the timer (37C, see OpenAbsorb)
+  if (prevOpen !== open) {
+    setPrevOpen(open);
+    setAbsorb(open);
+    if (open) setOpens((n) => n + 1);
+  }
+  useEffect(() => {
+    if (!absorb) return undefined;
+    const t = setTimeout(() => setAbsorb(false), 350);
+    return () => clearTimeout(t);
+  }, [absorb, opens]);
   return (
-    <Modal visible={open} transparent animationType="slide" onRequestClose={onClose} supportedOrientations={['portrait', 'landscape']}>
-      <Pressable accessibilityRole="button" accessibilityLabel="Close" style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.4)' }} onPress={onClose} />
+    <Modal visible={open} transparent animationType="slide" onRequestClose={() => { markBack(); onClose(); }} supportedOrientations={['portrait', 'landscape']}>
+      <Pressable pointerEvents={open ? 'auto' : 'none'} accessibilityRole="button" accessibilityLabel="Close" style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.4)' }} onPress={() => { markBack(); onClose(); }} />
       {/* At most most of the screen tall, and scrolling inside, so the last choices are reachable. */}
-      <View style={{ backgroundColor: c.surface, borderTopLeftRadius: 24, borderTopRightRadius: 24, maxHeight: '88%', maxWidth: 720, width: '100%', alignSelf: 'center' }}>
+      <View pointerEvents={open ? 'auto' : 'none'} style={{ backgroundColor: c.surface, borderTopLeftRadius: 24, borderTopRightRadius: 24, maxHeight: '88%', maxWidth: 720, width: '100%', alignSelf: 'center' }}>
         <ScrollView contentContainerStyle={{ padding: space(5), paddingBottom: space(8), gap: space(3) }} keyboardShouldPersistTaps="handled">
           <View style={{ alignSelf: 'center', width: 40, height: 4, borderRadius: 2, backgroundColor: c.line, marginBottom: 4 }} />
           <Text style={{ color: c.text, fontSize: 20, fontWeight: '800' }}>{title}</Text>
           {children}
         </ScrollView>
       </View>
+      {/* 39C: the absorb covers the backdrop too, like OpenAbsorb — it
+          sat inside the sheet alone, so the opener's second tap landing
+          above the sheet (the Wide key in the split pane) hit the
+          backdrop and closed the sheet it had just opened. */}
+      {absorb ? <Pressable accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }} onPress={() => undefined} /> : null}
     </Modal>
   );
 }
 
-function ExtraSheet({ sheet, onClose, onSend }: { sheet: Sheet; onClose: () => void; onSend: (e: MatchEvent) => Promise<void> }) {
+function ExtraSheet({ sheet, onClose, onSend }: { sheet: Sheet; onClose: () => void; onSend: (e: MatchEvent) => Promise<boolean> }) {
   const c = useColors();
   const [from, setFrom] = useState<NoBallRunsFrom>('bat');
   const extra = sheet?.kind === 'extra' ? sheet.extra : null;
+  // 41C: choices reset on every opening. Backing out of a no-ball
+  // sheet with "Bye" picked left it picked for the next no-ball, whose
+  // runs then went to byes instead of the bat with no tap choosing it.
+  const [prevExtra, setPrevExtra] = useState(extra);
+  if (prevExtra !== extra) {
+    setPrevExtra(extra);
+    if (extra) setFrom('bat');
+  }
   const title =
     extra === 'wide' ? 'Wide: runs run?' : extra === 'noball' ? 'No-ball: runs?' : extra === 'bye' ? 'Bye: runs?' : 'Leg-bye: runs?';
   const options = extra === 'noball' ? [0, 1, 2, 3, 4, 6] : extra === 'wide' ? [0, 1, 2, 3, 4] : [1, 2, 3, 4];
@@ -454,7 +805,9 @@ function ExtraSheet({ sheet, onClose, onSend }: { sheet: Sheet; onClose: () => v
               fg={c.text}
               onPress={() => {
                 if (!extra) return;
-                const boundary = r === 4 || (r === 6 && extra === 'noball');
+                // A wide that reaches the boundary is 5 wides, not a boundary: the
+                // engine refuses boundary:true on a wide, so never send it.
+                const boundary = extra !== 'wide' && (r === 4 || (r === 6 && extra === 'noball'));
                 void onSend({
                   type: 'ball',
                   runs: r,
@@ -481,13 +834,32 @@ function WicketSheet({
   state: MatchState;
   name: (p: PlayerId | null) => string;
   onClose: () => void;
-  onSend: (e: MatchEvent) => Promise<void>;
+  onSend: (e: MatchEvent) => Promise<boolean>;
 }) {
   const inn = state.current;
   const [kind, setKind] = useState<DismissalKind>('bowled');
   const [out, setOut] = useState<'striker' | 'nonStriker'>('striker');
   const [runs, setRuns] = useState(0);
   const [fielder, setFielder] = useState<PlayerId | ''>('');
+  // 41C: fresh choices on every opening, like ExtraSheet — backing out
+  // of a run-out/non-striker pick left it armed for the next wicket,
+  // whose confirm then recorded that dismissal instead of bowled.
+  const [prevOpen, setPrevOpen] = useState(open);
+  // 42C: choices are made for a crease pair. A remote ball/wicket
+  // while the sheet sat open swapped the pair, leaving run-out /
+  // non-striker armed for a different person than the one picked.
+  const crease = `${inn.striker ?? ''}|${inn.nonStriker ?? ''}`;
+  const [prevCrease, setPrevCrease] = useState(crease);
+  if (prevOpen !== open || (open && prevCrease !== crease)) {
+    setPrevOpen(open);
+    setPrevCrease(crease);
+    if (open) {
+      setKind('bowled');
+      setOut('striker');
+      setRuns(0);
+      setFielder('');
+    }
+  }
   const bowling = state.setup.teams[inn.batting === 0 ? 1 : 0];
   const either = kind === 'runout' || kind === 'retired';
   const needsFielder = kind === 'caught' || kind === 'runout' || kind === 'stumped';
@@ -527,12 +899,20 @@ function WicketSheet({
         title={`${name(outPlayer)} out`}
         tone="danger"
         onPress={async () => {
-          if (!outPlayer) return;
-          await onSend({ type: 'ball', runs: kind === 'runout' ? runs : 0, wicket: { kind, out: outPlayer, ...(fielder ? { fielder } : {}) } });
-          setKind('bowled');
-          setOut('striker');
-          setRuns(0);
-          setFielder('');
+          // A tap through the closing sheet must not send the wicket
+          // the scorer just cancelled with the backdrop/back.
+          if (!open || !outPlayer) return;
+          // 41C: reset only when the wicket landed — a refused send
+          // (bounce stamp from a remote ball, another send in flight,
+          // a problem answer) keeps the sheet open, and resetting
+          // here made the retry record bowled/striker instead.
+          const sent = await onSend({ type: 'ball', runs: kind === 'runout' ? runs : 0, wicket: { kind, out: outPlayer, ...(fielder ? { fielder } : {}) } });
+          if (sent) {
+            setKind('bowled');
+            setOut('striker');
+            setRuns(0);
+            setFielder('');
+          }
         }}
       />
     </BottomSheet>
@@ -597,7 +977,7 @@ function PickOne({
   title: string;
   players: PlayerId[];
   name: (p: PlayerId) => string;
-  onPick: (p: PlayerId, onStrike: boolean) => Promise<void>;
+  onPick: (p: PlayerId, onStrike: boolean) => Promise<boolean>;
   askStrike?: boolean;
   subs?: Map<PlayerId, string>;
 }) {
@@ -622,7 +1002,7 @@ function PickOne({
 }
 
 /** One question at a time: striker, then the other batter, then the opening bowler. */
-function PickOpeners({ state, onDone }: { state: MatchState; onDone: (e: MatchEvent) => Promise<void> }) {
+function PickOpeners({ state, onDone }: { state: MatchState; onDone: (e: MatchEvent) => Promise<boolean> }) {
   const c = useColors();
   const inn = state.current;
   const batting = state.setup.teams[inn.batting].players;
@@ -630,13 +1010,55 @@ function PickOpeners({ state, onDone }: { state: MatchState; onDone: (e: MatchEv
   const [striker, setStriker] = useState('');
   const [nonStriker, setNonStriker] = useState('');
   const [bowler, setBowler] = useState('');
+  // Step-swap fallthrough (35C): each question's grid sits where the last
+  // one was, so a double tap on the striker picked the same-spot player
+  // as non-striker (then bowler, then Start). Picks/changes/Start inside
+  // 400 ms of the previous one are the bounce, not the next answer.
+  const lastPickAt = useRef(Number.POSITIVE_INFINITY); // until the mount stamp below (37C)
+  // Mount absorb (36C): the openers grid swaps in after the last ball /
+  // End innings / Super Over tap, whose double tap picked the striker.
+  useEffect(() => { lastPickAt.current = Date.now(); }, []);
+  // 40C: the parent's gridKey stamp guards send(), which the openers
+  // grid never calls — a roster add/reorder arriving remotely (or the
+  // batting side swapping) shifted these rows under a tap with no
+  // stamp on this clock at all.
+  // 41C: names and team names too — a rename wrapping the subtitle or
+  // a picked chip to two lines shifts the grid with ids unchanged.
+  const rosterKey = `${state.setup.teams[inn.batting].name}|${state.setup.teams[inn.batting === 0 ? 1 : 0].name}|${batting.map((p) => `${p.id}:${p.name}`).join(',')}|${bowling.map((p) => `${p.id}:${p.name}`).join(',')}`;
+  useEffect(() => { lastPickAt.current = Date.now(); }, [rosterKey]);
+  // 42C: picks belong to one innings. A remote end-innings while
+  // this grid sat open swapped the batting side under it, leaving
+  // the first innings' striker/non-striker/bowler armed on the
+  // "Ready to start" step for the second innings.
+  const inningsKey = `${state.innings.length}|${inn.batting}`;
+  const [prevInnings, setPrevInnings] = useState(inningsKey);
+  if (prevInnings !== inningsKey) {
+    setPrevInnings(inningsKey);
+    setStriker('');
+    setNonStriker('');
+    setBowler('');
+  }
+  // 44C: a picked player removed from the roster on another phone
+  // stayed armed (name blank on Ready) and Start sent his id anyway.
+  // An invalid batter pick re-asks both batters; an invalid bowler
+  // re-asks only the bowler.
+  if ((striker && !batting.some((p) => p.id === striker)) || (nonStriker && !batting.some((p) => p.id === nonStriker))) {
+    setStriker('');
+    setNonStriker('');
+  }
+  if (bowler && !bowling.some((p) => p.id === bowler)) setBowler('');
+  const pick = (set: (id: string) => void, id: string) => {
+    if (Date.now() - lastPickAt.current < 400) return;
+    lastPickAt.current = Date.now();
+    set(id);
+  };
   const step = !striker ? 0 : !nonStriker ? 1 : !bowler ? 2 : 3;
   const nameOf = (id: string) => [...batting, ...bowling].find((p) => p.id === id)?.name ?? '';
   const questions = ['Who is on strike?', 'Who is the other batter?', 'Who bowls the first over?'];
 
   const picked = (label: string, id: string, clear: () => void) =>
     id ? (
-      <Pressable accessibilityRole="button" accessibilityLabel={`Remove ${label} ${nameOf(id)}`} onPress={clear} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 6, paddingHorizontal: 12, borderRadius: radius.pill, backgroundColor: c.primarySoft }}>
+      <Pressable accessibilityRole="button" accessibilityLabel={`Remove ${label} ${nameOf(id)}`} onPress={() => { if (Date.now() - lastPickAt.current < 400) return; lastPickAt.current = Date.now(); clear(); }} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 6, paddingHorizontal: 12, borderRadius: radius.pill, backgroundColor: c.primarySoft }}>
         <Text style={{ color: c.muted, fontSize: 12 }}>{label}</Text>
         <Text style={{ color: c.primary, fontWeight: '700', fontSize: 13 }}>{nameOf(id)}</Text>
         <Ionicons name="close" size={14} color={c.primary} />
@@ -666,9 +1088,9 @@ function PickOpeners({ state, onDone }: { state: MatchState; onDone: (e: MatchEv
             <Text style={{ color: c.text, fontSize: 20, fontWeight: '800' }}>{questions[step]}</Text>
             <Text style={{ color: c.muted, fontSize: 13 }}>{step < 2 ? `${state.setup.teams[inn.batting].name} batting` : `${state.setup.teams[inn.batting === 0 ? 1 : 0].name} bowling`}</Text>
           </View>
-          {step === 0 ? <PlayerGrid players={batting} onPick={setStriker} /> : null}
-          {step === 1 ? <PlayerGrid players={batting} onPick={setNonStriker} exclude={[striker]} /> : null}
-          {step === 2 ? <PlayerGrid players={bowling} onPick={setBowler} /> : null}
+          {step === 0 ? <PlayerGrid players={batting} onPick={(id) => pick(setStriker, id)} /> : null}
+          {step === 1 ? <PlayerGrid players={batting} onPick={(id) => pick(setNonStriker, id)} exclude={[striker]} /> : null}
+          {step === 2 ? <PlayerGrid players={bowling} onPick={(id) => pick(setBowler, id)} /> : null}
         </>
       ) : (
         <>
@@ -680,7 +1102,7 @@ function PickOpeners({ state, onDone }: { state: MatchState; onDone: (e: MatchEv
                 ['Non-striker', nonStriker, 'person', () => setNonStriker('')],
                 ['Bowler', bowler, 'ellipse', () => setBowler('')],
               ] as const
-            ).map(([role, id, icon, change], k) => (
+            ).map(([role, id, icon, clear], k) => (
               <View key={role} style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: space(4), paddingVertical: 12, borderTopWidth: k ? 1 : 0, borderTopColor: c.line }}>
                 <View style={{ width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center', backgroundColor: k < 2 ? c.primarySoft : c.surface2 }}>
                   <Ionicons name={icon} size={16} color={k < 2 ? c.primary : c.text} />
@@ -691,13 +1113,13 @@ function PickOpeners({ state, onDone }: { state: MatchState; onDone: (e: MatchEv
                     {nameOf(id)}
                   </Text>
                 </View>
-                <Pressable accessibilityRole="button" accessibilityLabel={`Change ${role}`} onPress={change} hitSlop={8}>
+                <Pressable accessibilityRole="button" accessibilityLabel={`Change ${role}`} onPress={() => { if (Date.now() - lastPickAt.current < 400) return; lastPickAt.current = Date.now(); clear(); }} hitSlop={8}>
                   <Text style={{ color: c.primary, fontWeight: '700' }}>Change</Text>
                 </Pressable>
               </View>
             ))}
           </View>
-          <Button title="Start the first ball" onPress={() => onDone({ type: 'openers', striker, nonStriker, bowler })} />
+          <Button title="Start the first ball" onPress={() => { if (Date.now() - lastPickAt.current < 400) return; lastPickAt.current = Date.now(); onDone({ type: 'openers', striker, nonStriker, bowler }); }} />
         </>
       )}
     </View>

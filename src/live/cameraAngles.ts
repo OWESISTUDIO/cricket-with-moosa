@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { randomBytes } from './random';
+import { canonicalId, canonicalUpper } from './inputLimits';
 
 /**
  * Two camera angles, one smooth stream.
@@ -45,11 +46,34 @@ export const FEED_LOST_MS = 1500;
 const CAMERA_ID_KEY = 'cwm:camera-id';
 const CAMERA_ID_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
+let cameraIdPromise: Promise<string> | null = null;
+let cameraIdCache: string | null = null;
+
 /** This phone's stable camera id ("CAM-AB12CD"), made once and kept. */
-export async function getCameraId(): Promise<string> {
+export function getCameraId(): Promise<string> {
+  // Single-flight: two concurrent first calls each minted an id, and the
+  // loser's announce named a camera the stored id (and every later order
+  // addressed to it) never matched.
+  cameraIdPromise ??= mintCameraId().finally(() => {
+    cameraIdPromise = null;
+  });
+  return cameraIdPromise;
+}
+
+async function mintCameraId(): Promise<string> {
+  // Cached for the session: when the save (or a later read) fails, each
+  // call used to mint a NEW id, so announces named one camera and the
+  // orders addressed to it another.
+  if (cameraIdCache) return cameraIdCache;
   const existing = await AsyncStorage.getItem(CAMERA_ID_KEY).catch(() => null);
-  if (existing && /^CAM-[A-Z0-9]{6}$/.test(existing)) return existing;
+  const healed = existing ? canonicalUpper(existing) : undefined;
+  if (healed && /^CAM-[A-Z0-9]{6}$/.test(healed)) {
+    cameraIdCache = healed;
+    if (healed !== existing) await AsyncStorage.setItem(CAMERA_ID_KEY, healed).catch(() => undefined);
+    return healed;
+  }
   const id = `CAM-${Array.from(randomBytes(6), (b) => CAMERA_ID_ALPHABET[b % CAMERA_ID_ALPHABET.length]).join('')}`;
+  cameraIdCache = id;
   await AsyncStorage.setItem(CAMERA_ID_KEY, id).catch(() => undefined);
   return id;
 }
@@ -58,12 +82,21 @@ export function isCameraId(value: unknown): value is string {
   return typeof value === 'string' && /^CAM-[A-Z0-9]{6}$/.test(value);
 }
 
+/** A camera id as orders address it (trimmed, upper-case), or '' when not one. */
+export const cleanCameraId = (value: unknown): string => {
+  const clean = typeof value === 'string' ? canonicalUpper(value) : '';
+  return isCameraId(clean) ? clean : '';
+};
+
 /** "192.168.1.20" only — a hostname, a public address or junk is not a LAN feed target. */
 const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 export function isLanIp(value: unknown): value is string {
   if (typeof value !== 'string') return false;
-  const m = IPV4.exec(value);
+  const m = IPV4.exec(canonicalId(value));
   if (!m) return false;
+  // Leading zeros: some native parsers read 010 as octal, so the address
+  // checked here would not be the address the feed actually dials.
+  if (m.slice(1).some((part) => part.length > 1 && part.startsWith('0'))) return false;
   const parts = m.slice(1).map(Number);
   if (parts.some((n) => n > 255)) return false;
   const [a, b] = parts as [number, number, number, number];
@@ -90,7 +123,9 @@ export function isFeedTarget(value: unknown): value is FeedTarget {
  * stuttering but still moving; lost is no picture at all (fall back to Camera 1).
  */
 export function feedQuality(fps: number, longestGapMs: number): FeedQuality {
-  if (fps <= 0 || longestGapMs >= FEED_LOST_MS) return 'lost';
+  // NaN comparisons are all false, so an unmeasured feed read as 'good'
+  // and the stream never fell back to Camera 1.
+  if (!Number.isFinite(fps) || !Number.isFinite(longestGapMs) || fps <= 0 || longestGapMs >= FEED_LOST_MS) return 'lost';
   if (fps < FEED_WEAK_FPS || longestGapMs > 500) return 'weak';
   return 'good';
 }
@@ -119,15 +154,15 @@ export function angleLabel(angle: CameraAngle): string {
 const liveAngles = new Map<string, CameraAngle>();
 
 export function setLiveAngle(matchId: string, angle: CameraAngle): void {
-  liveAngles.set(matchId, angle);
+  if (canonicalId(matchId)) liveAngles.set(canonicalId(matchId), angle);
 }
 
 export function getLiveAngle(matchId: string): CameraAngle | undefined {
-  return liveAngles.get(matchId);
+  return liveAngles.get(canonicalId(matchId));
 }
 
 export function clearLiveAngle(matchId: string): void {
-  liveAngles.delete(matchId);
+  liveAngles.delete(canonicalId(matchId));
 }
 
 /* ---------------------------------------------------------------------------------------------

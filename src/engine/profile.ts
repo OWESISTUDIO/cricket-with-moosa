@@ -1,3 +1,4 @@
+import { nameKeyOf } from '../live/inputLimits';
 import { mergeLinkedStats, type CareerLink } from './career';
 import { battingAverage, playerStats, strikeRate } from './stats';
 import type { MatchState } from './types';
@@ -27,7 +28,7 @@ export interface BatsmanProfile {
   highestNotOut: boolean;
 }
 
-const same = (a: string, b: string) => a.trim().replace(/\s+/g, ' ').toLowerCase() === b.trim().replace(/\s+/g, ' ').toLowerCase();
+const same = (a: string, b: string) => nameKeyOf(a) === nameKeyOf(b);
 
 /**
  * One batsman's career profile, or null when he has no recorded innings.

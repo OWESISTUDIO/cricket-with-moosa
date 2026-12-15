@@ -1,20 +1,24 @@
-import { Image } from 'expo-image';
 import { View } from 'react-native';
 import { Text } from '@/ui/Text';
 import { chipFor, stripFor } from '@/design/scoreModel';
-import { designById, readableOn } from '@/design/themes';
-import { CONDENSED, TABULAR } from '@/design/type';
+import { designById } from '@/design/themes';
+import { TABULAR } from '@/design/type';
 import { oversText } from '@/engine/replay';
 import type { MatchState, PlayerId } from '@/engine/types';
 import type { StoredMatch } from '@/store/matches';
-import { logoImageSource } from '@/team/defaultLogos';
 import { radius, space } from '@/ui/tokens';
 
+const NAVY = '#0A1F44';
+const MUTED = '#7A8699';
+const CHIP_BG = '#EEF1F6';
+
 /**
- * The scorer's view of the match, dressed like a TV panel in the match's own design: slanted team
- * label, a big condensed score, the information strip, both batters, the bowler and this over.
+ * Design 1 "Classic Navy" (FAISAL, 2026-12-12): the scorer's white score card —
+ * team name, big navy score, overs on the right, fact chips, both batters, the
+ * bowler, and THIS OVER always visible. Same card on the owner's scoring screen,
+ * the remote scorer and the web.
  */
-export function ScoreHeader({ match, state }: { match: StoredMatch; state: MatchState }) {
+export function ScoreHeader({ match, state, compact }: { match: StoredMatch; state: MatchState; compact?: boolean }) {
   const p = designById(match.designId).palette;
   const inn = state.current;
   const team = match.setup.teams[inn.batting];
@@ -25,96 +29,86 @@ export function ScoreHeader({ match, state }: { match: StoredMatch; state: Match
   const balls = inn.thisOver.length ? inn.thisOver : (inn.overs[inn.overs.length - 1] ?? []);
   const bowler = inn.bowlers.find((b) => b.player === inn.bowler);
   const strip = stripFor(state);
-  const cond = { fontFamily: CONDENSED };
+  const chips = strip.length ? strip : [{ text: 'CRR —', hot: false }, { text: "P'SHIP 0 (0)", hot: false }];
+  if (state.target === null && !state.result) chips.push({ text: 'Target —', hot: false });
 
   const batterRow = (id: PlayerId | null, onStrike: boolean) => {
     if (!id) return null;
     const card = inn.batters.find((b) => b.player === id);
     return (
-      <View key={id} style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 4, gap: 8 }}>
-        <View style={{ width: 3, height: 18, borderRadius: 2, backgroundColor: onStrike ? p.accent : 'transparent' }} />
-        <Text style={[cond, { color: p.text, fontWeight: onStrike ? '800' : '500', flex: 1, fontSize: 16, letterSpacing: 0.4 }]} numberOfLines={1}>
+      <View key={id} style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 2, gap: 8 }}>
+        <Text style={{ color: '#D10F25', fontSize: 11, width: 14 }}>{onStrike ? '▶' : ''}</Text>
+        <Text style={{ color: NAVY, fontWeight: onStrike ? '800' : '600', flex: 1, fontSize: 15, letterSpacing: 0.3 }} numberOfLines={1}>
           {name(id)}
         </Text>
-        <Text style={[cond, TABULAR, { color: p.text, fontWeight: '900', fontSize: 18 }]}>{card?.runs ?? 0}</Text>
-        <Text style={[cond, TABULAR, { color: p.muted, width: 34, textAlign: 'right', fontSize: 14 }]}>{card?.balls ?? 0}</Text>
+        <Text style={[TABULAR, { color: NAVY, fontWeight: '800', fontSize: 15 }]}>
+          {card?.runs ?? 0} <Text style={{ color: MUTED, fontWeight: '600' }}>({card?.balls ?? 0})</Text>
+        </Text>
       </View>
     );
   };
 
   return (
-    <View style={{ backgroundColor: p.bg, borderRadius: radius.lg, overflow: 'hidden' }}>
+    <View style={{ backgroundColor: '#FFFFFF', borderRadius: radius.lg, overflow: 'hidden', shadowColor: '#0A1F44', shadowOpacity: 0.08, shadowRadius: 10, shadowOffset: { width: 0, height: 3 }, elevation: 2 }}>
       <View style={{ height: 4, backgroundColor: colour }} />
-      <View style={{ flexDirection: 'row', alignItems: 'stretch' }}>
-        <View style={{ justifyContent: 'center', paddingLeft: space(4), paddingRight: space(7), paddingVertical: 8 }}>
-          <View style={{ position: 'absolute', top: 0, bottom: 0, left: -40, right: 0, backgroundColor: colour, transform: [{ skewX: '-14deg' }], transformOrigin: 'bottom' }} />
-          {logoImageSource(team.logoUrl) ? <Image source={logoImageSource(team.logoUrl)} style={{ width: 38, height: 38, borderRadius: 19, backgroundColor: '#FFF' }} contentFit="contain" /> : <Text style={[cond, { color: readableOn(colour), fontWeight: '900', fontStyle: 'italic', fontSize: 18, letterSpacing: 1 }]} numberOfLines={1}>{team.short.toUpperCase()}</Text>}
-        </View>
-        <Text style={[cond, { color: p.muted, fontWeight: '700', fontSize: 13, letterSpacing: 1, alignSelf: 'center', flex: 1, paddingLeft: 8 }]} numberOfLines={1}>
+      <View style={{ paddingHorizontal: space(5), paddingTop: space(3), paddingBottom: space(4) }}>
+        <Text style={{ color: NAVY, fontWeight: '800', fontSize: 15, letterSpacing: 0.6 }} numberOfLines={1}>
           {team.name.toUpperCase()}
           {state.innings.length === 2 ? '  ·  2ND INNINGS' : ''}
         </Text>
-      </View>
-
-      <View style={{ paddingHorizontal: space(4), paddingTop: space(3), paddingBottom: space(4) }}>
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end' }}>
-          <Text style={[cond, TABULAR, { color: p.text, fontSize: 56, fontWeight: '900', lineHeight: 60 }]}>
+          <Text style={[TABULAR, { color: NAVY, fontSize: compact ? 52 : 64, fontWeight: '900', lineHeight: compact ? 56 : 68 }]}>
             {inn.runs}
-            <Text style={{ color: p.muted, fontSize: 36 }}>-{inn.wickets}</Text>
+            <Text style={{ color: '#9AA7BB', fontSize: compact ? 36 : 44 }}>-{inn.wickets}</Text>
           </Text>
-          <View style={{ alignItems: 'flex-end', paddingBottom: 6 }}>
-            <Text style={[cond, TABULAR, { color: p.text, fontSize: 24, fontWeight: '800' }]}>
-              {oversText(inn.legalBalls, bpo)}
-              <Text style={{ color: p.muted, fontSize: 15, fontWeight: '600' }}> / {match.setup.overs} OV</Text>
-            </Text>
+          <View style={{ alignItems: 'flex-end', paddingBottom: 8 }}>
+            <Text style={[TABULAR, { color: NAVY, fontSize: 24, fontWeight: '800' }]}>{oversText(inn.legalBalls, bpo)}</Text>
+            <Text style={{ color: MUTED, fontSize: 13, fontWeight: '600' }}>of {match.setup.overs} overs</Text>
           </View>
         </View>
 
-        {strip.length ? (
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginTop: space(2), borderRadius: 4, overflow: 'hidden', alignSelf: 'flex-start', backgroundColor: p.panel }}>
-            {strip.map((s) => (
-              <View key={s.text} style={{ paddingHorizontal: 10, paddingVertical: 5, backgroundColor: s.hot ? p.accent : 'transparent' }}>
-                <Text style={[cond, { color: s.hot ? readableOn(p.accent) : p.text, fontWeight: '800', fontSize: 12, letterSpacing: 1 }]}>{s.text}</Text>
-              </View>
-            ))}
-          </View>
-        ) : null}
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: space(1) }}>
+          {chips.map((s) => (
+            <View key={s.text} style={{ paddingHorizontal: 12, paddingVertical: 6, borderRadius: radius.pill, backgroundColor: s.hot ? '#D10F25' : CHIP_BG }}>
+              <Text style={{ color: s.hot ? '#FFFFFF' : NAVY, fontWeight: '700', fontSize: 12.5 }}>{s.text}</Text>
+            </View>
+          ))}
+        </View>
 
         {inn.striker || inn.nonStriker || bowler ? (
-          <View style={{ marginTop: space(3), backgroundColor: p.panel, borderRadius: radius.md, paddingHorizontal: space(3), paddingVertical: space(2) }}>
+          <View style={{ marginTop: space(3), paddingTop: space(2), borderTopWidth: 1, borderTopColor: '#E6EAF1' }}>
             {batterRow(inn.striker, true)}
             {batterRow(inn.nonStriker, false)}
             {bowler ? (
-              <View style={{ flexDirection: 'row', alignItems: 'center', paddingTop: 6, marginTop: 4, borderTopWidth: 1, borderTopColor: p.bg }}>
-                <Text style={[cond, { color: p.muted, flex: 1, fontSize: 14, fontWeight: '700', letterSpacing: 0.4 }]} numberOfLines={1}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 2, gap: 8 }}>
+                <View style={{ width: 14 }} />
+                <Text style={{ color: NAVY, flex: 1, fontSize: 15, fontWeight: '600', letterSpacing: 0.3 }} numberOfLines={1}>
                   {name(bowler.player)}
                 </Text>
-                <Text style={[cond, TABULAR, { color: p.accent, fontWeight: '900', fontSize: 15 }]}>
-                  {bowler.wickets}-{bowler.runs}
+                <Text style={[TABULAR, { color: NAVY, fontWeight: '800', fontSize: 15 }]}>
+                  {bowler.wickets}-{bowler.runs} <Text style={{ color: MUTED, fontWeight: '600' }}>({oversText(bowler.balls, bpo)})</Text>
                 </Text>
-                <Text style={[cond, TABULAR, { color: p.muted, fontSize: 13, marginLeft: 6 }]}>({oversText(bowler.balls, bpo)})</Text>
               </View>
             ) : null}
           </View>
         ) : null}
 
-        {balls.length ? (
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: space(3) }}>
-            <Text style={[cond, { color: p.muted, fontSize: 12, fontWeight: '700', letterSpacing: 1, marginRight: 2 }]}>
-              {inn.thisOver.length ? 'THIS OVER' : 'LAST OVER'}
-            </Text>
-            {balls.map((b, i) => {
+        {/* THIS OVER is always on the card (FAISAL: it must be visible). */}
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: space(3) }}>
+          <Text style={{ color: MUTED, fontSize: 12, fontWeight: '800', letterSpacing: 1.2, marginRight: 4 }}>
+            {inn.thisOver.length || !balls.length ? 'THIS OVER' : 'LAST OVER'}
+          </Text>
+          {balls.length ? (
+            balls.map((b, i) => {
               const chip = chipFor(b, p);
-              const latest = i === balls.length - 1;
-              const size = latest ? 32 : 30;
               return (
                 <View
                   key={i}
                   style={{
-                    minWidth: size,
-                    height: size,
+                    minWidth: 32,
+                    height: 32,
                     paddingHorizontal: 6,
-                    borderRadius: size / 2,
+                    borderRadius: 16,
                     alignItems: 'center',
                     justifyContent: 'center',
                     backgroundColor: chip.bg,
@@ -122,12 +116,14 @@ export function ScoreHeader({ match, state }: { match: StoredMatch; state: Match
                     borderColor: chip.border ?? 'transparent',
                   }}
                 >
-                  <Text style={[cond, { color: chip.fg, fontWeight: '900', fontSize: 13 }]}>{chip.label}</Text>
+                  <Text style={{ color: chip.fg, fontWeight: '900', fontSize: 13 }}>{chip.label}</Text>
                 </View>
               );
-            })}
-          </View>
-        ) : null}
+            })
+          ) : (
+            <Text style={{ color: MUTED, fontSize: 13, fontWeight: '600' }}>—</Text>
+          )}
+        </View>
       </View>
     </View>
   );

@@ -1,3 +1,4 @@
+import { nameKeyOf } from '../live/inputLimits';
 import type { PlayerStats } from './stats';
 
 /**
@@ -22,7 +23,7 @@ export interface CareerLink {
   toTeam: string;
 }
 
-const norm = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase();
+const norm = (s: string) => nameKeyOf(s);
 const keyOf = (team: string, name: string) => `${norm(team)}\n${norm(name)}`;
 
 export function mergeLinkedStats(rows: readonly PlayerStats[], links: readonly CareerLink[]): CareerRow[] {

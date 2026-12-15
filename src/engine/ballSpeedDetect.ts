@@ -1,3 +1,4 @@
+import { parseJsonText } from '../live/inputLimits';
 /**
  * AUTOMATIC ball-speed detection, from the replay video itself.
  *
@@ -99,7 +100,7 @@ function median(values: number[]): number {
 export function parseMotionSamples(json: string): MotionSample[] | null {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(json) as unknown;
+    parsed = parseJsonText(json);
   } catch {
     return null;
   }

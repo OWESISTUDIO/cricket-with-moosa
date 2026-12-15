@@ -5,6 +5,7 @@ import * as Application from 'expo-application';
 import { Platform } from 'react-native';
 import { useSyncExternalStore } from 'react';
 import { PRO_PUBLIC_KEY } from './publicConfig';
+import { canonicalCode, canonicalId, canonicalUpper } from '@/live/inputLimits';
 
 /*
  * Pro, and why it cannot be had for free:
@@ -33,8 +34,19 @@ const fromB64url = (s: string): Uint8Array => {
   return Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
 };
 
+let deviceCodePromise: Promise<string> | null = null;
+
 /** A short, readable code for this phone, e.g. "AB12-CD34-EF". */
-export async function deviceCode(): Promise<string> {
+export function deviceCode(): Promise<string> {
+  // Single-flight: two first calls (refresh + activate) each minted an
+  // install id, and the code shown for one was not the code stored.
+  deviceCodePromise ??= mintDeviceCode().finally(() => {
+    deviceCodePromise = null;
+  });
+  return deviceCodePromise;
+}
+
+async function mintDeviceCode(): Promise<string> {
   let id = '';
   try {
     if (Platform.OS === 'android') id = Application.getAndroidId();
@@ -71,11 +83,15 @@ export function registerRevokeCheck(fn: (device: string) => boolean): void {
 
 /** Checks a code ("CWM1.<yyyymmdd>.<signature>") against this phone; returns the end date or null. */
 export function checkCode(code: string, device: string, publicKey = PRO_PUBLIC_KEY): number | null {
-  const parts = code.trim().split('.');
-  if (parts.length !== 3 || parts[0] !== 'CWM1' || !/^\d{8}$/.test(parts[1] ?? '')) return null;
-  const end = parts[1] as string;
+  // A code copied through WhatsApp can arrive fullwidth, homoglyph or with
+  // invisible format characters inside it; it is still the same code. The
+  // signature itself is checked exactly, over the healed device/date.
+  const parts = canonicalId(code).split('.');
+  if (parts.length !== 3 || canonicalUpper(parts[0]) !== 'CWM1' || !/^\d{8}$/.test(canonicalCode(parts[1]))) return null;
+  const end = canonicalCode(parts[1]);
+  const healedDevice = canonicalUpper(device);
   try {
-    const ok = ed.verify(fromB64url(parts[2] ?? ''), new TextEncoder().encode(`cwm-pro|${device}|${end}`), fromHex(publicKey));
+    const ok = ed.verify(fromB64url(canonicalId(parts[2] ?? '')), new TextEncoder().encode(`cwm-pro|${healedDevice}|${end}`), fromHex(publicKey));
     if (!ok) return null;
   } catch {
     return null;
@@ -119,7 +135,7 @@ export async function activate(code: string): Promise<string | null> {
   if (!until) return 'This code is not for this phone. Check it, or send your phone code to get one.';
   const now = await checkedTime();
   if (until <= now) return 'This code has ended. Get a new one to continue.';
-  await AsyncStorage.setItem(KEY, code.trim());
+  await AsyncStorage.setItem(KEY, canonicalId(code));
   await refreshPro();
   return null;
 }

@@ -1,6 +1,7 @@
 import type { MatchEvent } from '@/engine/types';
 import { dayText, formatLabel } from '@/engine/labels';
 import type { LiveSnapshot } from './sync';
+import { canonicalEnum, canonicalId, canonicalText, canonicalTime } from './inputLimits';
 
 /**
  * The live viewer's pre-start panel, as pure data: what a viewer who joins before the
@@ -30,7 +31,7 @@ export interface PreStartDetails {
  * first recorded ball too (see record() in src/store/matches.ts).
  */
 export function hasFirstBall(events: readonly MatchEvent[]): boolean {
-  return events.some((e) => e.type === 'ball');
+  return events.some((e) => typeof e.type === 'string' && canonicalEnum(e.type) === 'ball');
 }
 
 const startOfDay = (ms: number): number => {
@@ -52,10 +53,13 @@ export function scheduleDayLabel(dayMs: number, nowMs: number): string {
 
 /** 'HH:MM' (24h, as stored) → '5:30 PM' for display. */
 export function scheduledTimeText(t: string): string {
-  const [hRaw, mRaw] = t.split(':');
+  const clean = canonicalTime(t) || canonicalId(t);
+  if (!clean) return '';
+  const [hRaw, mRaw] = clean.split(':');
   const h = Number(hRaw);
+  const minute = Number(mRaw ?? '0');
   const mm = (mRaw ?? '00').padStart(2, '0');
-  if (!Number.isFinite(h)) return t;
+  if (!Number.isInteger(h) || h < 0 || h > 23 || !Number.isInteger(minute) || minute < 0 || minute > 59) return clean;
   const suffix = h >= 12 ? 'PM' : 'AM';
   const h12 = h % 12 === 0 ? 12 : h % 12;
   return `${String(h12)}:${mm} ${suffix}`;
@@ -70,7 +74,7 @@ export function preStartDetails(snapshot: LiveSnapshot, nowMs: number): PreStart
   if (hasFirstBall(snapshot.events)) return null;
   const dayLabel = snapshot.scheduledDay != null ? scheduleDayLabel(snapshot.scheduledDay, nowMs) : null;
   return {
-    title: snapshot.setup.title.trim(),
+    title: canonicalText(snapshot.setup.title),
     dayLabel,
     dayText:
       snapshot.scheduledDay != null
@@ -78,8 +82,8 @@ export function preStartDetails(snapshot: LiveSnapshot, nowMs: number): PreStart
           ? `${dayLabel} · ${dayText(snapshot.scheduledDay)}`
           : dayText(snapshot.scheduledDay)
         : null,
-    timeText: snapshot.scheduledTime ? scheduledTimeText(snapshot.scheduledTime) : null,
-    venue: snapshot.venue ? snapshot.venue : null,
+    timeText: snapshot.scheduledTime && canonicalId(snapshot.scheduledTime) ? scheduledTimeText(snapshot.scheduledTime) : null,
+    venue: snapshot.venue && canonicalText(snapshot.venue) ? canonicalText(snapshot.venue) : null,
     formatText: `${formatLabel(snapshot.setup.overs)} · ${String(snapshot.setup.overs)} overs`,
   };
 }

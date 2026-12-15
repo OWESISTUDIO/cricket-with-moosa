@@ -1,3 +1,5 @@
+import { canonicalEnum, canonicalId, canonicalTrim , parseJsonText} from './inputLimits';
+
 /**
  * The YouTube video id inside a watch link (item 48). The live snapshot's
  * watch pair carries the broadcast's own URL — the one the app itself created
@@ -9,17 +11,27 @@ export function youTubeVideoId(watchUrl: string | null | undefined): string | nu
   if (!watchUrl) return null;
   let url: URL;
   try {
-    url = new URL(watchUrl);
+    const trimmed = canonicalTrim(watchUrl);
+    url = new URL(/^[a-z][a-z0-9+.-]*:/i.test(trimmed) ? trimmed : `https://${trimmed.replace(/^\/\//, '')}`);
   } catch {
     return null;
   }
-  const host = url.hostname.replace(/^www\.|^m\./, '');
-  const idOk = (s: string | null | undefined): string | null => (s && /^[A-Za-z0-9_-]{6,20}$/.test(s) ? s : null);
-  if (host === 'youtu.be') return idOk(url.pathname.split('/').filter(Boolean)[0]);
-  if (host === 'youtube.com') {
-    if (url.pathname === '/watch') return idOk(url.searchParams.get('v'));
+  const host = canonicalId(url.hostname).replace(/\.+$/, '');
+  const idOk = (s: string | null | undefined): string | null => {
+    const id = canonicalId(s);
+    return /^[A-Za-z0-9_-]{6,20}$/.test(id) ? id : null;
+  };
+  if (host === 'youtu.be' || host.endsWith('.youtu.be')) return idOk(url.pathname.split('/').filter(Boolean)[0]);
+  if (host === 'youtube.com' || host.endsWith('.youtube.com') ||
+    host === 'youtube-nocookie.com' || host.endsWith('.youtube-nocookie.com')) {
+    if (canonicalEnum(url.pathname) === 'watch') return idOk(url.searchParams.get('v'));
+    // An attribution_link wraps the watch URL in its u parameter.
+    if (canonicalEnum(url.pathname) === 'attributionlink') {
+      const inner = url.searchParams.get('u') ?? '';
+      try { return idOk(new URL(inner, 'https://youtube.com').searchParams.get('v')); } catch { return null; }
+    }
     const parts = url.pathname.split('/').filter(Boolean);
-    if ((parts[0] === 'live' || parts[0] === 'embed' || parts[0] === 'shorts') && parts[1]) return idOk(parts[1]);
+    if (['live', 'embed', 'shorts', 'v', 'e'].includes(canonicalEnum(parts[0])) && parts[1]) return idOk(parts[1]);
   }
   return null;
 }
@@ -53,7 +65,7 @@ export const YOUTUBE_EMBED_ORIGIN = 'https://owesistudio.github.io';
 export function youTubeEmbedUrl(videoId: string, startSeconds?: number, origin?: string): string {
   const start = startSeconds && startSeconds > 0 ? `&start=${String(Math.floor(startSeconds))}` : '';
   const org = origin ? `&origin=${encodeURIComponent(origin)}` : '';
-  return `https://www.youtube.com/embed/${videoId}?rel=0${start}${org}`;
+  return `https://www.youtube.com/embed/${canonicalId(videoId)}?rel=0${start}${org}`;
 }
 
 /** The message type the native player page posts back on a player error. */
@@ -136,7 +148,7 @@ export function youTubePlayerHtml(videoId: string, startSeconds?: number): strin
  */
 export function youTubePlayerErrorCode(data: string): number | null {
   try {
-    const parsed: unknown = JSON.parse(data);
+    const parsed: unknown = parseJsonText(data);
     if (parsed && typeof parsed === 'object' && (parsed as { type?: unknown }).type === YOUTUBE_PLAYER_ERROR_MESSAGE) {
       const code = (parsed as { code?: unknown }).code;
       return typeof code === 'number' ? code : null;
@@ -174,13 +186,13 @@ export function isYouTubeEmbedNavigation(url: string): boolean {
   if (url === 'about:blank') return true;
   let parsed: URL;
   try {
-    parsed = new URL(url);
+    parsed = new URL(canonicalTrim(url));
   } catch {
     return false;
   }
   if (parsed.origin === YOUTUBE_EMBED_ORIGIN) return true;
-  const host = parsed.hostname.replace(/^www\.|^m\./, '');
-  if ((host === 'youtube.com' || host === 'youtube-nocookie.com') && parsed.pathname.startsWith('/embed/')) return true;
+  const host = canonicalId(parsed.hostname).replace(/^www\.|^m\./, '').replace(/\.+$/, '');
+  if ((host === 'youtube.com' || host === 'youtube-nocookie.com') && canonicalEnum(parsed.pathname.split('/').filter(Boolean)[0]) === 'embed') return true;
   return false;
 }
 
@@ -191,7 +203,7 @@ export function isYouTubeEmbedNavigation(url: string): boolean {
  */
 export function youTubeWatchUrl(videoId: string, t?: number): string {
   const seek = t && t > 0 ? `&t=${String(Math.floor(t))}s` : '';
-  return `https://www.youtube.com/watch?v=${videoId}${seek}`;
+  return `https://www.youtube.com/watch?v=${canonicalId(videoId)}${seek}`;
 }
 
 /**

@@ -2,14 +2,79 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import Svg, { Path, Polygon, Defs, LinearGradient as SvgLinearGradient, Stop } from 'react-native-svg';
-import { Animated, Easing, View, type StyleProp, type ViewStyle } from 'react-native';
-import { Text } from '@/ui/Text';
+import { Animated, Easing, StyleSheet, View, type StyleProp, type TextProps, type ViewStyle } from 'react-native';
+import { Text as BaseText } from '@/ui/Text';
 import type { MatchState } from '@/engine/types';
 import { logoImageSource } from '@/team/defaultLogos';
 import { broadcastColour, readableOn, shadeHex } from './themes';
 import { CONDENSED, TABULAR } from './type';
 import { deliveries, scoreModel, type Chip, type RotFact, type ScoreModel, type StripItem } from './scoreModel';
 import { DuckCrossing, TruckCrossing } from './LaneAnimations';
+
+
+/**
+ * The scoreboard's Text: a one-line text in a width-constrained slot
+ * (flex / flexShrink / maxWidth / width) SHRINKS its font to fit
+ * instead of truncating with an ellipsis (FAISAL, 2026-12-13: long
+ * names must fit). `adjustsFontSizeToFit` is a no-op on web, so the
+ * fit is computed here: the slot's laid-out width against an
+ * estimated text width for the condensed TV face. Line height is
+ * left untouched, so shrinking never moves the layout. Unconstrained
+ * texts (they size to content) render exactly as before.
+ */
+function textOf(children: ReactNode): string | null {
+  if (typeof children === 'string' || typeof children === 'number') return String(children);
+  if (Array.isArray(children)) {
+    const parts = children.map(textOf);
+    return parts.every((x) => x != null) ? parts.join('') : null;
+  }
+  if (children && typeof children === 'object' && 'props' in children) {
+    return textOf((children as { props: { children?: ReactNode } }).props.children);
+  }
+  return null;
+}
+
+function estimateWidth(text: string, fontSize: number, letterSpacing: number, condensed: boolean): number {
+  let em = 0;
+  for (const ch of text) {
+    if (ch === ' ') em += 0.3;
+    else if (ch >= '0' && ch <= '9') em += 0.52;
+    else if (ch >= 'A' && ch <= 'Z') em += condensed ? 0.52 : 0.62;
+    else if (ch >= 'a' && ch <= 'z') em += condensed ? 0.46 : 0.56;
+    else em += 0.34;
+  }
+  return em * fontSize + letterSpacing * text.length;
+}
+
+function Text(props: TextProps) {
+  // The bar is fixed broadcast geometry: a large system font scale
+  // (common on low-end phones) must not inflate its text out of the
+  // boxes — same on every device, like the stream picture.
+  const { style, numberOfLines, children, onLayout, allowFontScaling = false, ...rest } = props;
+  const flat = StyleSheet.flatten(style);
+  const fontSize = typeof flat?.fontSize === 'number' ? flat.fontSize : 0;
+  const constrained = flat != null && (flat.flex != null || flat.flexShrink != null || flat.maxWidth != null || flat.width != null);
+  const text = numberOfLines === 1 && fontSize > 0 && constrained ? textOf(children) : null;
+  const [boxW, setBoxW] = useState(0);
+  if (text == null) return <BaseText {...props} allowFontScaling={allowFontScaling} />;
+  const est = estimateWidth(text, fontSize, typeof flat?.letterSpacing === 'number' ? flat.letterSpacing : 0, flat?.fontFamily === CONDENSED);
+  const scale = boxW > 0 && est > boxW ? Math.max(0.45, boxW / est) : 1;
+  return (
+    <BaseText
+      {...rest}
+      allowFontScaling={allowFontScaling}
+      numberOfLines={numberOfLines}
+      style={scale < 1 ? [style, { fontSize: Math.round(fontSize * scale * 10) / 10 }] : style}
+      onLayout={(e) => {
+        const w = e.nativeEvent.layout.width;
+        if (Math.abs(w - boxW) > 1) setBoxW(w);
+        onLayout?.(e);
+      }}
+    >
+      {children}
+    </BaseText>
+  );
+}
 
 /**
  * The broadcast scoreboard, in the match's design and team colours: a slanted team block, the
@@ -21,6 +86,7 @@ export function ScoreBar({
   designId,
   teamColours,
   still,
+  stillFlip,
   venue,
 }: {
   state: MatchState;
@@ -28,6 +94,12 @@ export function ScoreBar({
   teamColours: [string, string];
   /** No big-moment sweep (the stream picture is still; the stream plays its own sweep). */
   still?: boolean;
+  /** Still picture, but the FOUR/SIX/WICKET word stands IN the score's own
+   * place (same layout slot the score text occupies — FAISAL, 2026-12-14:
+   * measuring a separate zone for the word lands it wrong; show it exactly
+   * where/how the score is shown, then the score returns). The capture
+   * holds this still for the flip window, then re-captures the score. */
+  stillFlip?: boolean;
   /** Where the match is played, for the designs that carry it (Grand Broadcast). */
   venue?: string | null;
 }) {
@@ -35,6 +107,7 @@ export function ScoreBar({
   const [width, setWidth] = useState(0);
   const narrow = width > 0 && width < 620;
   const events = useBarEvents(state, m, !still);
+  const flipShown = stillFlip && m.event ? { ...m.event, n: 0 } : events.flip;
 
   const body =
     m.layout === 'pills' ? (
@@ -163,7 +236,7 @@ export function ScoreBar({
     ) : m.layout === 'led' ? (
       <LedStadium m={m} narrow={narrow} />
     ) : m.layout === 'arrow' ? (
-      <Arrow m={m} narrow={narrow} />
+      <Arrow m={m} narrow={narrow} width={width} />
     ) : narrow ? (
       <Narrow m={m} />
     ) : (
@@ -174,25 +247,42 @@ export function ScoreBar({
       <MotionCtx.Provider value={!still}>
         {/* A thriller chase frames the whole bar in red, whichever design is
             showing — the distinct visual state of item 43. A free hit frames
-            it in gold instead (the organizer model's freeHit is the trigger). */}
-        <View
-          style={
-            m.thriller
-              ? { borderWidth: 2.5, borderColor: '#E11D2E', borderRadius: 14, padding: 2 }
-              : m.freeHit
-                ? { borderWidth: 2.5, borderColor: '#FFC93C', borderRadius: 14, padding: 2 }
-                : undefined
-          }
-        >
-          <FlipCtx.Provider value={events.flip}>
+            it in gold instead (the organizer model's freeHit is the trigger).
+            The frame is an ABSOLUTE overlay, never border+padding on the
+            container: the old in-flow frame grew the bar by 9px and shrank
+            its inner width the moment a no-ball landed, shifting the whole
+            layout — and its return after a flip read as the yellow box
+            sticking (FAISAL, 2026-12-13). Now it has zero layout effect and
+            exists exactly while the model flag does, in every renderer. */}
+        <View style={{ position: 'relative' }}>
+          {/* FAISAL, 2026-12-13: the FOUR/SIX/WICKET word animates INSIDE
+              the scoreboard's own score zone (the in-bar flip) and then
+              goes — never a pill overlapping the bar. The bar's size and
+              geometry stay exactly the resting bar's; only the score zone
+              flips to the word and back. */}
+          <FlipCtx.Provider value={flipShown}>
             <View style={{ position: 'relative' }}>
               {body}
-              {events.flip && !ZONE_FLIP.has(m.layout) ? <FlipOverlay flip={events.flip} /> : null}
               {events.truck ? <TruckCrossing width={width} runs={events.truck.runs} name={events.truck.name} run={events.truck.n} onDone={events.clearTruck} /> : null}
               {events.duck ? <DuckCrossing width={width} name={events.duck.name} run={events.duck.n} onDone={events.clearDuck} /> : null}
             </View>
           </FlipCtx.Provider>
           {NO_STRIP.has(m.layout) ? null : <Strip m={m} />}
+          {m.thriller || m.freeHit ? (
+            <View
+              pointerEvents="none"
+              style={{
+                position: 'absolute',
+                top: -4,
+                left: -4,
+                right: -4,
+                bottom: -4,
+                borderWidth: 2.5,
+                borderColor: m.thriller ? '#E11D2E' : '#FFC93C',
+                borderRadius: 14,
+              }}
+            />
+          ) : null}
         </View>
       </MotionCtx.Provider>
     </View>
@@ -203,9 +293,11 @@ export function ScoreBar({
 const FlipCtx = createContext<{ label: string; colour: string; kind: 'four' | 'six' | 'wicket'; n?: number } | null>(null);
 const useFlip = () => useContext(FlipCtx);
 
-/** Layouts whose score zone flips itself; every other layout gets the flip as an
- * overlay across the bar (their score zone is effectively the whole bar). */
-const ZONE_FLIP = new Set(['bar', 'tvbug', 'probug', 'glassleague', 'grand', 'psl', 'depth3d', 'glassstack', 'metalshield', 'clay', 'anglesteps', 'waves', 'versus', 'cardstack', 'equation', 'proud', 'neumorph', 'glassmorph', 'skeuo', 'brutal', 'slim', 'maximal', 'bento', 'y2k', 'retrofuture', 'swiss', 'memphis', 'cyberpunk', 'flat3d', 'isometric', 'liquid', 'organic', 'holographic', 'metallic3d', 'hud', 'material', 'artdeco', 'vaporwave', 'synthwave', 'neobrutal', 'glassneon', 'editorial', 'retrobroadcast', 'modernbroadcast', 'led', 'arrow']);
+/** Every layout flips its own score zone (all-designs audit,
+ * 2026-12-14) — no layout gets a panel over the whole bar, which
+ * hid the logo. Exported for the audit test. */
+export const ZONE_FLIP = new Set(['pills', 'ticker', 'angled', 'corner', 'glass', 'split', 'stack', 'minimal', 'tab', 'ribbon', 'neonline', 'blocks', 'badge', 'bug', 'lowerthird', 'gradient', 'bar', 'tvbug', 'probug', 'glassleague', 'grand', 'psl', 'depth3d', 'glassstack', 'metalshield', 'clay', 'anglesteps', 'waves', 'versus', 'cardstack', 'equation', 'proud', 'neumorph', 'glassmorph', 'skeuo', 'brutal', 'slim', 'maximal', 'bento', 'y2k', 'retrofuture', 'swiss', 'memphis', 'cyberpunk', 'flat3d', 'isometric', 'liquid', 'organic', 'holographic', 'metallic3d', 'hud', 'material', 'artdeco', 'vaporwave', 'synthwave', 'neobrutal', 'glassneon', 'editorial', 'retrobroadcast', 'modernbroadcast', 'led', 'arrow']);
+
 
 /**
  * The bar's live moments, all timed off the deliveries count (a new ball starts them,
@@ -229,9 +321,25 @@ function useBarEvents(state: MatchState, m: ScoreModel, live: boolean) {
     if (count === seen.current) return;
     const forward = count > seen.current;
     seen.current = count;
-    if (!forward || !live) return;
+    if (!forward || !live) {
+      // Undo (or going still) ends every moment at once: a flip left
+      // standing after its ball was taken back shifts the score zone
+      // for a ball that no longer exists.
+      setFlip(null);
+      setTruck(null);
+      setDuck(null);
+      return;
+    }
+    // A new delivery that makes no moment of its own ENDS the previous
+    // one: before, the old flip's timer was cancelled by this effect
+    // re-running but the flip itself stayed up indefinitely when the
+    // next ball came inside its window (the score zone stuck on
+    // FOUR/SIX/WICKET, layout shifted, until some later ball).
     if (m.milestone) setTruck({ ...m.milestone, n: Date.now() });
+    else setTruck(null);
     if (m.duck) setDuck({ name: m.duck.name, n: Date.now() });
+    else setDuck(null);
+    if (!m.event) setFlip(null);
     if (m.event) {
       const mine = Date.now();
       setFlip({ ...m.event, n: mine });
@@ -352,12 +460,23 @@ function useFlipAnim(anim: Animated.Value, key: unknown) {
  */
 function FlipMotion({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
   const flip = useContext(FlipCtx);
+  const motion = useContext(MotionCtx);
   const [w, setW] = useState(0);
   const [anim] = useState(() => new Animated.Value(0));
   useFlipAnim(anim, flip?.n);
   const band = Math.max(w, 1);
+  // A still picture (the stream capture) holds the word at rest in the
+  // score's own slot — no slam scale for a snapshot to catch mid-flight
+  // spilling over the names (FAISAL, 2026-12-14).
+  if (!motion) {
+    return (
+      <View style={[{ position: 'relative', overflow: 'hidden', justifyContent: 'center' }, style]}>
+        {children}
+      </View>
+    );
+  }
   return (
-    <View style={[{ position: 'relative' }, style]} onLayout={(e) => setW(e.nativeEvent.layout.width)}>
+    <View style={[{ position: 'relative', overflow: 'hidden', justifyContent: 'center' }, style]} onLayout={(e) => setW(e.nativeEvent.layout.width)}>
       <FlipEnergy anim={anim} width={band} />
       <Animated.View
         style={{
@@ -374,57 +493,6 @@ function FlipMotion({ children, style }: { children: ReactNode; style?: StylePro
   );
 }
 
-/**
- * The flip for the layouts that do not swap their own zone: a panel in the event's
- * colour over the whole bar — it slams down on a hinge with a rebound, the word
- * inside rides the full flip motion, and the pair sweep out together at the end.
- */
-function FlipOverlay({ flip }: { flip: { label: string; colour: string; kind: 'four' | 'six' | 'wicket'; n?: number } }) {
-  const [anim] = useState(() => new Animated.Value(0));
-  const [w, setW] = useState(0);
-  useFlipAnim(anim, flip.n);
-  const ink = readableOn(flip.colour);
-  const band = Math.max(w, 1);
-  return (
-    <Animated.View
-      pointerEvents="none"
-      onLayout={(e) => setW(e.nativeEvent.layout.width)}
-      style={{
-        position: 'absolute',
-        top: 0,
-        left: 0,
-        right: 0,
-        bottom: 0,
-        zIndex: 5,
-        backgroundColor: flip.colour,
-        borderRadius: 6,
-        alignItems: 'center',
-        justifyContent: 'center',
-        overflow: 'hidden',
-        opacity: anim.interpolate({ inputRange: [0, 0.86, 1], outputRange: [1, 1, 0] }),
-        transform: [
-          { perspective: 600 },
-          { rotateX: anim.interpolate({ inputRange: [0, 0.09, 0.15, 1], outputRange: ['86deg', '-7deg', '0deg', '0deg'] }) },
-          { translateX: anim.interpolate({ inputRange: FLIP_TS, outputRange: flipRange((p) => p.dx * band * 0.35) }) },
-        ],
-      }}
-    >
-      <FlipEnergy anim={anim} width={band} />
-      <Animated.View
-        style={{
-          opacity: anim.interpolate({ inputRange: FLIP_TS, outputRange: flipRange((p) => p.opacity) }),
-          transform: [
-            { scale: anim.interpolate({ inputRange: FLIP_TS, outputRange: flipRange((p) => p.scale) }) },
-            { translateX: anim.interpolate({ inputRange: FLIP_TS, outputRange: flipRange((p) => p.dx * band) }) },
-          ],
-        }}
-      >
-        <Text style={{ color: ink, fontWeight: '900', fontStyle: 'italic', fontSize: 44, letterSpacing: 4, fontFamily: CONDENSED }}>{flip.label}</Text>
-      </Animated.View>
-    </Animated.View>
-  );
-}
-
 /** The flipped score zone for the layouts that swap their own: the word, huge and
  * italic, in the event's colour, where the score stood a moment ago — arriving
  * with the full slam-and-shine, never a plain swap. */
@@ -432,12 +500,35 @@ function FlipWord({ size, align = 'center' }: { size: number; align?: 'center' |
   const flip = useContext(FlipCtx);
   if (!flip) return null;
   return (
-    <View style={{ alignItems: align, justifyContent: 'center', paddingHorizontal: 10 }}>
+    <View style={{ alignItems: align, justifyContent: 'center' }}>
       <FlipMotion>
-        <Text style={{ color: flip.colour, fontWeight: '900', fontStyle: 'italic', fontSize: size, letterSpacing: 3, fontFamily: CONDENSED }} numberOfLines={1}>
+        <Text style={{ color: flip.colour, fontWeight: '900', fontStyle: 'italic', fontSize: size, lineHeight: size, includeFontPadding: false, textAlignVertical: 'center', letterSpacing: 3, fontFamily: CONDENSED }} numberOfLines={1}>
           {flip.label}
         </Text>
       </FlipMotion>
+    </View>
+  );
+}
+
+/** The score itself, flip-aware, in a FIXED-width zone: at rest the
+ * score, during a FOUR/SIX/WICKET the word shrunk to the same zone.
+ * The zone never changes width or height, so the bar's size, layout
+ * and logos are identical rest vs animation in every design
+ * (FAISAL, 2026-12-14, all-designs audit — before, these layouts got a
+ * panel over the WHOLE bar and the logo vanished). */
+function FlipScore({ m, size, color, width, align = 'flex-start' }: { m: ScoreModel; size: number; color: string; width?: number; align?: 'center' | 'flex-start' }) {
+  const flip = useFlip();
+  const w = width ?? size * 3.3;
+  const wordSize = flip ? size * Math.min(1, w / (flip.label.length * size * 0.5 + 12)) : size;
+  return (
+    <View style={{ width: w, height: size * 1.18, justifyContent: 'center', alignItems: align, overflow: 'hidden' }}>
+      {flip ? (
+        <FlipWord size={wordSize} align={align} />
+      ) : (
+        <Text style={[{ color, fontWeight: '900', fontStyle: 'italic', fontSize: size, lineHeight: size * 1.18, fontFamily: CONDENSED }, TABULAR]} numberOfLines={1}>
+          {m.score}
+        </Text>
+      )}
     </View>
   );
 }
@@ -560,11 +651,17 @@ const upper = (s: string) => s.toUpperCase();
 const NO_STRIP = new Set(['ticker', 'corner', 'stack', 'minimal', 'bug', 'badge', 'blocks', 'tvbug', 'probug', 'glassleague', 'grand', 'psl', 'depth3d', 'glassstack', 'metalshield', 'clay', 'anglesteps', 'waves', 'versus', 'cardstack', 'equation', 'proud', 'neumorph', 'glassmorph', 'skeuo', 'brutal', 'slim', 'maximal', 'bento', 'y2k', 'retrofuture', 'swiss', 'memphis', 'cyberpunk', 'flat3d', 'isometric', 'liquid', 'organic', 'holographic', 'metallic3d', 'hud', 'material', 'artdeco', 'vaporwave', 'synthwave', 'neobrutal', 'glassneon', 'editorial', 'retrobroadcast', 'modernbroadcast', 'led', 'arrow']);
 
 function Chips({ chips, size = 26 }: { chips: Chip[]; size?: number }) {
+  // One row, always: balls shrink (and the gap tightens) as wides/no-balls
+  // stretch the over, instead of wrapping to a second row hanging below the
+  // bar (FAISAL, 2026-12-11). Six legal balls keep the design's size.
+  const n = chips.length;
+  const eff = n > 6 ? Math.max(13, (size * 6) / n) : size;
+  const gap = n > 8 ? 2 : 4;
   return (
-    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4, justifyContent: 'flex-end' }}>
+    <View style={{ flexDirection: 'row', flexWrap: 'nowrap', gap, justifyContent: 'flex-end' }}>
       {chips.map((c, i) => {
         const latest = i === chips.length - 1;
-        const s = latest ? size + 2 : size;
+        const s = latest ? eff + 2 : eff;
         return (
           <View
             key={i}
@@ -744,20 +841,21 @@ function Strip({ m }: { m: ScoreModel }) {
   if (!m.strip.length && !m.facts.length) return null;
   const segs: StripItem[] = m.facts.length ? items.map((f) => ({ text: f.text, hot: f.key === 'need' || !!f.urgent })) : m.strip;
   return (
-    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignSelf: 'flex-start', marginTop: 4, borderRadius: 4, overflow: 'hidden', backgroundColor: p.bg }}>
-      <FactFade cycle={m.facts.length ? cycle : 'strip'} style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
+    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignSelf: 'flex-start', maxWidth: '100%', marginTop: 4, borderRadius: 4, overflow: 'hidden', backgroundColor: p.bg }}>
+      <FactFade cycle={m.facts.length ? cycle : 'strip'} style={{ flexDirection: 'row', flexWrap: 'wrap', maxWidth: '100%' }}>
         {segs.map((s: StripItem, i) => (
           <View
             key={s.text}
             style={{
               paddingHorizontal: 10,
               paddingVertical: 4,
+              maxWidth: '100%',
               backgroundColor: s.hot ? p.accent : 'transparent',
               borderLeftWidth: i > 0 && !s.hot ? 1 : 0,
               borderLeftColor: p.panel,
             }}
           >
-            <Text style={{ color: s.hot ? readableOn(p.accent) : p.text, fontSize: 12, fontWeight: '800', letterSpacing: 1, fontFamily: CONDENSED }}>{s.text}</Text>
+            <Text style={{ color: s.hot ? readableOn(p.accent) : p.text, fontSize: 12, fontWeight: '800', letterSpacing: 1, fontFamily: CONDENSED, flexShrink: 1 }} numberOfLines={1} ellipsizeMode="tail">{s.text}</Text>
           </View>
         ))}
       </FactFade>
@@ -790,17 +888,20 @@ function Balls({ m, size = 20, glass = false }: { m: ScoreModel; size?: number; 
             : glass
               ? 'rgba(255,255,255,0.16)'
               : '#22335C';
+  // One row always: shrink as wides/no-balls stretch the over (see Chips).
+  const nBalls = m.chips.length;
+  const effSize = nBalls > 6 ? Math.max(12, (size * 6) / nBalls) : size;
   return (
-    <View style={{ flexDirection: 'row', gap: 5, alignItems: 'center' }}>
+    <View style={{ flexDirection: 'row', flexWrap: 'nowrap', gap: nBalls > 8 ? 2 : 5, alignItems: 'center' }}>
       {m.chips.map((c, i) => {
         const bg = bgFor(c);
         return (
           <View
             key={i}
             style={{
-              minWidth: size,
-              height: size,
-              borderRadius: size / 2,
+              minWidth: effSize,
+              height: effSize,
+              borderRadius: effSize / 2,
               paddingHorizontal: 3,
               backgroundColor: bg,
               alignItems: 'center',
@@ -809,7 +910,7 @@ function Balls({ m, size = 20, glass = false }: { m: ScoreModel; size?: number; 
               borderColor: 'rgba(255,255,255,0.55)',
             }}
           >
-            <Text style={{ color: c.kind === 'extra' ? readableOn(p.accent) : '#FFFFFF', fontSize: size * 0.48, fontWeight: '900', ...cond }}>{c.label}</Text>
+            <Text style={{ color: c.kind === 'extra' ? readableOn(p.accent) : '#FFFFFF', fontSize: effSize * 0.48, fontWeight: '900', ...cond }}>{c.label}</Text>
           </View>
         );
       })}
@@ -2654,30 +2755,6 @@ function ProudBadge({ logo, colour, short, width, side }: { logo: string | null;
 }
 
 /**
- * The Proud FOUR / SIX band: the event's word repeated big, on a band in the
- * event's colour that scrolls from one side to the other PASSING UNDERNEATH
- * the score card — the card stays on top, the band slides behind it, peeking
- * out at the card's edges and above and below it. Driven by the same flip
- * window as the in-bar flip (useFlipAnim), so the band and the word leave
- * together; a wicket never takes the band — it flips the plate instead.
- */
-function ProudBand({ flip, width }: { flip: { label: string; colour: string; n?: number }; width: number }) {
-  const [anim] = useState(() => new Animated.Value(0));
-  useFlipAnim(anim, flip.n);
-  const w = Math.max(width, 1);
-  const word = `${flip.label}  `.repeat(8).trimEnd();
-  return (
-    <View pointerEvents="none" style={{ position: 'absolute', top: -8, bottom: -8, left: -90, right: -90, zIndex: 0, overflow: 'hidden', backgroundColor: flip.colour, justifyContent: 'center' }}>
-      <Animated.View style={{ transform: [{ translateX: anim.interpolate({ inputRange: [0, 1], outputRange: [-(w + 420), w + 60] }) }] }}>
-        <Text style={{ color: readableOn(flip.colour), fontWeight: '900', fontStyle: 'italic', fontSize: 34, letterSpacing: 3, ...cond }} numberOfLines={1}>
-          {word}
-        </Text>
-      </Animated.View>
-    </View>
-  );
-}
-
-/**
  * Proud: big logos PROTRUDING out of the bar at both edges — the design's
  * signature — the score on a light plate on the left, a "v opponent + venue"
  * strip under it, the batters with a tick on the striker, TARGET in the
@@ -2692,11 +2769,9 @@ function Proud({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
   const ink = readableOn(bat);
   const sub = 'rgba(255,255,255,0.65)';
   const line = chaseLine(m);
-  const band = flip && flip.kind !== 'wicket' ? flip : null;
-  const [w, setW] = useState(0);
   const plate = (
-    <View style={{ width: narrow ? 180 : 216, backgroundColor: flip && flip.kind === 'wicket' ? flip.colour : '#FFFFFF' }}>
-      {flip && flip.kind === 'wicket' ? (
+    <View style={{ width: narrow ? 180 : 216, backgroundColor: flip ? flip.colour : '#FFFFFF' }}>
+      {flip ? (
         <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
           <FlipMotion>
             <Text style={{ color: readableOn(flip.colour), fontWeight: '900', fontStyle: 'italic', fontSize: 28, letterSpacing: 3, ...cond }} numberOfLines={1}>
@@ -2758,9 +2833,8 @@ function Proud({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
   );
   if (narrow) {
     return (
-      <View style={{ paddingTop: 12 }} onLayout={(e) => setW(e.nativeEvent.layout.width)}>
+      <View style={{ paddingTop: 12 }}>
         <View style={{ position: 'relative' }}>
-          {band ? <ProudBand flip={band} width={w} /> : null}
           <View style={{ position: 'relative', zIndex: 1, flexDirection: 'row', height: 84, borderRadius: 8, overflow: 'hidden', paddingLeft: 92, paddingRight: 92, ...shadow }}>
             {plate}
             {targetBlock}
@@ -2776,9 +2850,8 @@ function Proud({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
     );
   }
   return (
-    <View style={{ paddingTop: 12 }} onLayout={(e) => setW(e.nativeEvent.layout.width)}>
+    <View style={{ paddingTop: 12 }}>
       <View style={{ position: 'relative' }}>
-        {band ? <ProudBand flip={band} width={w} /> : null}
         <View style={{ position: 'relative', zIndex: 1, flexDirection: 'row', height: 88, borderRadius: 8, overflow: 'hidden', paddingLeft: 96, paddingRight: 96, ...shadow }}>
           {plate}
           {batters}
@@ -3093,7 +3166,7 @@ function Pills({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'stretch' }}>
       <View style={[cap, { flexDirection: 'row', alignItems: 'center', gap: 10, paddingLeft: 6 }]}>
         <TeamLogo logo={m.team.logo} colour={m.team.colour} short={m.team.short} size={42} />
-        <Text style={[{ color: p.text, fontWeight: '900', fontSize: 28, fontFamily: CONDENSED }, TABULAR]}>{m.score}</Text>
+        <FlipScore m={m} size={28} color={p.text} />
         <Text style={[{ color: p.muted, fontWeight: '700', fontSize: 13, fontFamily: CONDENSED }, TABULAR]}>{m.overs}</Text>
       </View>
       <View style={[cap, { backgroundColor: p.panel, flex: narrow ? 1 : undefined, minWidth: 200, justifyContent: 'center', gap: 2 }]}>
@@ -3125,8 +3198,8 @@ function Ticker({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
         <Text style={{ color: p.text, fontWeight: '900', fontSize: 18, letterSpacing: 1, paddingHorizontal: 12, fontFamily: CONDENSED }}>
           {upper(m.team.short)} <Text style={{ color: p.muted, fontWeight: '600', fontSize: 14 }}>v {upper(m.opponent)}</Text>
         </Text>
-        <View style={{ backgroundColor: p.accent, alignSelf: 'stretch', justifyContent: 'center', paddingHorizontal: 16 }}>
-          <Text style={[{ color: readableOn(p.accent), fontWeight: '900', fontSize: 26, fontFamily: CONDENSED }, TABULAR]}>{m.score}</Text>
+        <View style={{ backgroundColor: p.accent, alignSelf: 'stretch', justifyContent: 'center', paddingHorizontal: 12 }}>
+          <FlipScore m={m} size={26} color={readableOn(p.accent)} width={104} align="center" />
         </View>
         <Text style={[{ color: p.text, fontWeight: '700', fontSize: 15, paddingHorizontal: 12, fontFamily: CONDENSED }, TABULAR]}>{m.overs} OV</Text>
         {!narrow ? (
@@ -3194,7 +3267,7 @@ function Corner({ m }: { m: ScoreModel }) {
       </View>
       <View style={{ paddingHorizontal: 12, paddingTop: 6, paddingBottom: 8, gap: 4 }}>
         <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8 }}>
-          <Text style={[{ color: p.text, fontWeight: '900', fontSize: 30, fontFamily: CONDENSED }, TABULAR]}>{m.score}</Text>
+          <FlipScore m={m} size={30} color={p.text} />
           <Text style={[{ color: p.muted, fontWeight: '700', fontSize: 13, fontFamily: CONDENSED }, TABULAR]}>{m.overs} OV</Text>
         </View>
         <Batters m={m} size={14.5} />
@@ -3246,7 +3319,7 @@ function Angled({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
         {seg(
           p.bg,
           <View>
-            <Text style={[{ color: p.text, fontWeight: '900', fontStyle: 'italic', fontSize: 32, lineHeight: 34, fontFamily: CONDENSED }, TABULAR]}>{m.score}</Text>
+            <FlipScore m={m} size={32} color={p.text} />
             <Text style={[{ color: p.accent, fontWeight: '800', fontSize: 12, fontFamily: CONDENSED }, TABULAR]}>{m.overs} OV</Text>
           </View>,
         )}
@@ -3295,7 +3368,7 @@ function Glass({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
     <View style={{ flexDirection: 'row', flexWrap: narrow ? 'wrap' : 'nowrap', alignItems: 'center', backgroundColor: p.bg, borderRadius: Math.min(m.corner, 22), borderWidth: 1, borderColor: 'rgba(255,255,255,0.28)', paddingHorizontal: 8, paddingVertical: 6, gap: 10, ...shadow }}>
       <TeamLogo logo={m.team.logo} colour={m.team.colour} short={m.team.short} size={40} />
       <View>
-        <Text style={[{ ...cond, color: p.text, fontWeight: '900', fontSize: 28, lineHeight: 30 }, TABULAR]}>{m.score}</Text>
+        <FlipScore m={m} size={28} color={p.text} />
         <Text style={[{ ...cond, color: p.muted, fontWeight: '700', fontSize: 11 }, TABULAR]}>{m.overs} OV</Text>
       </View>
       {div}
@@ -3322,7 +3395,7 @@ function Split({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
       <View style={{ backgroundColor: m.team.colour, paddingLeft: 16, paddingRight: 34, justifyContent: 'center' }}>
         {m.team.logo ? <View style={{ marginBottom: 6 }}><TeamLogo logo={m.team.logo} colour={m.team.colour} short={m.team.short} size={44} /></View> : null}
         <Text style={{ ...cond, color: m.team.text, fontWeight: '800', fontSize: 13, letterSpacing: 2, opacity: 0.9 }}>{upper(m.team.short)}</Text>
-        <Text style={[{ ...cond, color: m.team.text, fontWeight: '900', fontSize: 34, lineHeight: 36 }, TABULAR]}>{m.score}</Text>
+        <FlipScore m={m} size={34} color={m.team.text} />
         <View style={{ position: 'absolute', right: -22, top: -10, bottom: -10, width: 40, backgroundColor: p.bg, transform: [{ rotate: '14deg' }] }} />
       </View>
       <View style={{ flex: 1, backgroundColor: p.bg, paddingHorizontal: 14, paddingVertical: 8, gap: 6, justifyContent: 'center' }}>
@@ -3368,7 +3441,7 @@ function Stack({ m }: { m: ScoreModel }) {
       <View style={{ paddingHorizontal: 14, paddingTop: 10, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
         {m.team.logo ? <TeamLogo logo={m.team.logo} colour={m.team.colour} short={m.team.short} size={34} /> : null}
         <Text style={{ ...cond, color: p.muted, fontWeight: '800', fontSize: 13, letterSpacing: 2 }}>{upper(m.team.short)}</Text>
-        <Text style={[{ ...cond, color: p.text, fontWeight: '900', fontSize: 38, lineHeight: 40 }, TABULAR]}>{m.score}</Text>
+        <FlipScore m={m} size={38} color={p.text} />
         <Text style={[{ ...cond, color: p.accent, fontWeight: '800', fontSize: 14 }, TABULAR]}>{m.overs}</Text>
       </View>
       <View style={{ paddingHorizontal: 14, paddingVertical: 8, gap: 3, backgroundColor: p.panel, marginTop: 6 }}>
@@ -3404,9 +3477,9 @@ function Minimal({ m }: { m: ScoreModel }) {
       <View pointerEvents="none" style={{ position: 'absolute', top: 0, left: 18, right: 18, height: 1.5, backgroundColor: 'rgba(255,255,255,0.35)' }} />
       <View pointerEvents="none" style={{ position: 'absolute', bottom: 0, left: 18, right: 18, height: 2, backgroundColor: 'rgba(0,0,0,0.18)' }} />
       {m.team.logo ? <TeamLogo logo={m.team.logo} colour={m.team.colour} short={m.team.short} size={32} /> : <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: m.team.colour }} />}
-      <Text style={[{ ...cond, color: p.text, fontWeight: '900', fontSize: 27 }, TABULAR]}>
-        {upper(m.team.short)} {m.score} <Text style={{ color: p.muted, fontWeight: '700', fontSize: 15 }}>({m.overs.split(' ')[0]})</Text>
-      </Text>
+      <Text style={[{ ...cond, color: p.text, fontWeight: '900', fontSize: 27 }, TABULAR]}>{upper(m.team.short)}</Text>
+      <FlipScore m={m} size={27} color={p.text} />
+      <Text style={{ ...cond, color: p.muted, fontWeight: '700', fontSize: 15 }}>({m.overs.split(' ')[0]})</Text>
       {striker ? (
         <Text style={{ ...cond, color: p.text, fontWeight: '700', fontSize: 17 }}>
           {upper(striker.name)} {striker.runs}*
@@ -3425,7 +3498,7 @@ function Tab({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
       <View style={{ alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: p.bg, borderTopLeftRadius: 12, borderTopRightRadius: 12, borderTopWidth: 4, borderTopColor: m.team.colour, paddingHorizontal: 16, paddingTop: 6, paddingBottom: 2, ...shadow }}>
         {m.team.logo ? <TeamLogo logo={m.team.logo} colour={m.team.colour} short={m.team.short} size={26} /> : null}
         <Text style={{ ...cond, color: p.text, fontWeight: '900', fontSize: 16, letterSpacing: 1 }}>{upper(m.team.short)}</Text>
-        <Text style={[{ ...cond, color: p.text, fontWeight: '900', fontSize: 30 }, TABULAR]}>{m.score}</Text>
+        <FlipScore m={m} size={30} color={p.text} />
         <Text style={[{ ...cond, color: p.accent, fontWeight: '800', fontSize: 13 }, TABULAR]}>{m.overs} OV</Text>
       </View>
       <View style={{ flexDirection: narrow ? 'column' : 'row', alignItems: narrow ? 'stretch' : 'center', gap: narrow ? 6 : 16, backgroundColor: p.bg, borderTopRightRadius: 12, borderBottomLeftRadius: 12, borderBottomRightRadius: 12, paddingHorizontal: 16, paddingVertical: 8, ...shadowDeep }}>
@@ -3454,7 +3527,7 @@ function Ribbon({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
         <LinearGradient colors={[p.accent, '#B8860B']} start={{ x: 0, y: 0 }} end={{ x: 0, y: 1 }} style={{ height: 44, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 18 }}>
           {m.team.logo ? <TeamLogo logo={m.team.logo} colour={m.team.colour} short={m.team.short} size={28} /> : <View style={{ width: 14, height: 14, borderRadius: 7, backgroundColor: m.team.colour, borderWidth: 2, borderColor: '#FFF' }} />}
           <Text style={{ ...cond, color: '#1A1205', fontWeight: '900', fontSize: 18, letterSpacing: 1 }}>{upper(m.team.short)}</Text>
-          <Text style={[{ ...cond, color: '#1A1205', fontWeight: '900', fontSize: 28 }, TABULAR]}>{m.score}</Text>
+          <FlipScore m={m} size={28} color="#1A1205" />
           <Text style={[{ ...cond, color: '#3A2A00', fontWeight: '800', fontSize: 13 }, TABULAR]}>{m.overs}</Text>
         </LinearGradient>
         {notch('right')}
@@ -3481,7 +3554,7 @@ function NeonLine({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
         {m.team.logo ? <TeamLogo logo={m.team.logo} colour={m.team.colour} short={m.team.short} size={32} /> : null}
         <Text style={{ ...cond, color: p.accent, fontWeight: '900', fontSize: 18, letterSpacing: 2 }}>{upper(m.team.short)}</Text>
         <View>
-          <Text style={[{ ...cond, color: p.text, fontWeight: '900', fontSize: 30, lineHeight: 32 }, TABULAR]}>{m.score}</Text>
+          <FlipScore m={m} size={30} color={p.text} />
           <View style={{ height: 3, borderRadius: 2, backgroundColor: m.team.colour }} />
         </View>
         <Text style={[{ ...cond, color: p.muted, fontWeight: '700', fontSize: 13 }, TABULAR]}>{m.overs}</Text>
@@ -3520,7 +3593,7 @@ function Blocks({ m }: { m: ScoreModel }) {
         m.team.colour,
         m.team.text,
       )}
-      {tile('SCORE', big(m.score, p.text), p.bg, p.text)}
+      {tile('SCORE', <FlipScore m={m} size={24} color={p.text} width={86} />, p.bg, p.text)}
       {tile('OVERS', big(m.overs.split(' ')[0] ?? '', p.accent), p.bg, p.text)}
       {striker ? tile('ON STRIKE', <Text style={{ ...cond, color: p.text, fontWeight: '800', fontSize: 17 }} numberOfLines={1}>{upper(striker.name)} {striker.runs} ({striker.balls})</Text>, p.panel, p.text, true) : null}
       {other ? tile('BATTER', <Text style={{ ...cond, color: p.text, fontWeight: '600', fontSize: 17 }} numberOfLines={1}>{upper(other.name)} {other.runs} ({other.balls})</Text>, p.panel, p.text, true) : null}
@@ -3536,7 +3609,7 @@ function Badge({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
     <View style={{ flexDirection: 'row', alignItems: 'center' }}>
       <View style={{ width: 96, height: 96, borderRadius: 48, backgroundColor: m.team.colour, borderWidth: 4, borderColor: p.accent, alignItems: 'center', justifyContent: 'center', zIndex: 2, ...shadow }}>
         {m.team.logo ? <TeamLogo logo={m.team.logo} colour={m.team.colour} short={m.team.short} size={46} /> : <Text style={{ ...cond, color: m.team.text, fontWeight: '800', fontSize: 13, letterSpacing: 1 }}>{upper(m.team.short)}</Text>}
-        <Text style={[{ ...cond, color: m.team.text, fontWeight: '900', fontSize: 26, lineHeight: 28 }, TABULAR]}>{m.score}</Text>
+        <FlipScore m={m} size={26} color={m.team.text} width={84} align="center" />
         <Text style={[{ ...cond, color: m.team.text, fontWeight: '700', fontSize: 11, opacity: 0.85 }, TABULAR]}>{m.overs.split(' ')[0]}</Text>
       </View>
       <View style={{ flex: 1, flexDirection: narrow ? 'column' : 'row', alignItems: narrow ? 'stretch' : 'center', gap: narrow ? 4 : 14, marginLeft: -30, paddingLeft: 42, paddingRight: 16, paddingVertical: 8, backgroundColor: p.bg, borderRadius: 999, ...shadow }}>
@@ -3563,7 +3636,7 @@ function Bug({ m }: { m: ScoreModel }) {
           <Text style={{ ...cond, color: m.team.text, fontWeight: '900', fontSize: 18, letterSpacing: 1 }}>{upper(m.team.short)}</Text>
         </View>
         <View style={{ backgroundColor: p.bg, paddingHorizontal: 16, paddingVertical: 4, alignItems: 'center' }}>
-          <Text style={[{ ...cond, color: p.text, fontWeight: '900', fontSize: 30, lineHeight: 32 }, TABULAR]}>{m.score}</Text>
+          <FlipScore m={m} size={30} color={p.text} align="center" />
           <Text style={[{ ...cond, color: p.accent, fontWeight: '800', fontSize: 11 }, TABULAR]}>{m.overs} OV</Text>
         </View>
         <View style={{ backgroundColor: p.panel, paddingHorizontal: 14, justifyContent: 'center', flexDirection: 'row', alignItems: 'center', gap: 8 }}>
@@ -3597,7 +3670,7 @@ function LowerThird({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
       </View>
       <View style={{ flexDirection: narrow ? 'column' : 'row', alignItems: narrow ? 'stretch' : 'center', gap: narrow ? 6 : 16, backgroundColor: p.bg, borderLeftWidth: 8, borderLeftColor: p.accent, paddingHorizontal: 14, paddingVertical: 8, ...shadow }}>
         <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8 }}>
-          <Text style={[{ ...cond, color: p.text, fontWeight: '900', fontSize: 32 }, TABULAR]}>{m.score}</Text>
+          <FlipScore m={m} size={32} color={p.text} />
           <Text style={[{ ...cond, color: p.muted, fontWeight: '700', fontSize: 14 }, TABULAR]}>{m.overs} OV</Text>
         </View>
         <View style={{ flex: narrow ? undefined : 1, gap: 2 }}>
@@ -4920,7 +4993,7 @@ function Flat3d({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
     <View style={{ gap: 5, paddingHorizontal: 15 }}>
       {m.batters.map((b) => (
         <View key={b.name} style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8 }}>
-          <Text style={{ color: '#FFFFFF', fontSize: 16.5, fontWeight: b.onStrike ? '900' : '600', flexShrink: 1, ...cond }} numberOfLines={1}>
+          <Text style={{ color: '#FFFFFF', fontSize: 16.5, fontWeight: b.onStrike ? '900' : '600', flex: 1, minWidth: 0, ...cond }} numberOfLines={1}>
             {upper(b.name)}
             {b.onStrike ? <Text style={{ color: p.accent }}> *</Text> : null}
           </Text>
@@ -5466,7 +5539,7 @@ function Cyberpunk({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
     <View style={{ gap: 4 }}>
       <Text style={{ color: '#FF2E88', fontSize: 8.5, fontWeight: '900', letterSpacing: 2.2, ...cond }}>BOWLING</Text>
       <BowlerAnim m={m} style={{ flexDirection: 'row', alignItems: 'baseline', gap: 9 }}>
-        <Text style={{ color: '#FFFFFF', fontSize: 15.5, fontWeight: '800', flexShrink: 1, ...cond }} numberOfLines={1}>
+        <Text style={{ color: '#FFFFFF', fontSize: 15.5, fontWeight: '800', flex: 1, minWidth: 0, ...cond }} numberOfLines={1}>
           {upper(m.bowler?.name ?? m.opponentName)}
         </Text>
         {m.bowler ? (
@@ -9078,7 +9151,7 @@ function ArrowDivider() {
  * the centre (the rotating fact when there is no chase). The native
  * painter and the web canvas match.
  */
-function Arrow({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
+function Arrow({ m, narrow, width = 0 }: { m: ScoreModel; narrow: boolean; width?: number }) {
   const p = m.palette;
   const tc = broadcastColour(m.team.colour);
   const win2 = useFactWindow(m.facts, 2);
@@ -9130,25 +9203,40 @@ function Arrow({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
         </Text>
       </View>
       {m.bowler ? (
-        <Text style={{ color: '#FFFFFF', fontSize: 15.5, fontWeight: '900', ...cond, ...TABULAR }}>{m.bowler.figures}</Text>
+        <Text style={{ color: '#FFFFFF', fontSize: 15.5, fontWeight: '900', ...cond, ...TABULAR }} numberOfLines={1}>{m.bowler.figures}</Text>
       ) : null}
     </BowlerAnim>
   );
   const thisOver = (
     <View style={{ alignItems: 'center', justifyContent: 'center' }}>
       <View>
-        <Chips chips={m.chips} size={30} />
+        {/* 26, not 30: six balls + gaps must fit the 196-wide zone in one row. */}
+        <Chips chips={m.chips} size={26} />
       </View>
     </View>
   );
+  // The hanging tab grows with its text but never past the bar's own span,
+  // and the text shrinks to fit inside it — a long toss line used to spill
+  // out of both sides of the tab and clip (FAISAL, 2026-12-11). Width is
+  // estimated from the condensed face (~0.52em per glyph + letter spacing);
+  // the wrapper spans the bar so the tab stays centred at any width.
+  const hangEst = hangText.length * (14.5 * 0.52 + 1.2) + 36;
+  const hangW = Math.min(Math.max(240, hangEst), narrow ? 360 : 640);
+  const hangFont = Math.min(14.5, (hangW - 36) / Math.max(1, hangText.length * (0.52 + 1.2 / 14.5)));
   const hangTab = (
-    <View pointerEvents="none" style={{ position: 'absolute', bottom: -19, left: '50%', marginLeft: -120, width: 240, height: 25, alignItems: 'center' }}>
-      <Svg width={240} height={25} viewBox="0 0 240 25" style={{ position: 'absolute', top: 0, left: 0 }}>
-        <Polygon points="6,1 234,1 218,24 22,24" fill="#0A0F16" stroke="#E3B341" strokeWidth={1.4} />
-      </Svg>
-      <Text style={{ color: '#E3B341', fontSize: 14.5, fontWeight: '900', letterSpacing: 1.2, marginTop: 3.5, ...cond, ...TABULAR }} numberOfLines={1}>
-        {hangText}
-      </Text>
+    <View pointerEvents="none" style={{ position: 'absolute', bottom: -19, left: 0, right: 0, height: 25, alignItems: 'center' }}>
+      <View style={{ width: hangW, maxWidth: '94%', height: 25, alignItems: 'center' }}>
+        <Svg width="100%" height={25} viewBox={`0 0 ${hangW} 25`} preserveAspectRatio="none" style={{ position: 'absolute', top: 0, left: 0 }}>
+          <Polygon points={`6,1 ${hangW - 6},1 ${hangW - 22},24 22,24`} fill="#0A0F16" stroke="#E3B341" strokeWidth={1.4} />
+        </Svg>
+        <Text
+          style={{ color: '#E3B341', fontSize: hangFont, fontWeight: '900', letterSpacing: 1.2, marginTop: 3.5, maxWidth: '92%', textAlign: 'center', ...cond, ...TABULAR }}
+          numberOfLines={1}
+          ellipsizeMode="tail"
+        >
+          {hangText}
+        </Text>
+      </View>
     </View>
   );
   const thisOverTab = (
@@ -9189,7 +9277,7 @@ function Arrow({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
       </View>
     );
   }
-  return (
+  const wide = (
     <View style={{ paddingTop: 20, paddingHorizontal: 2, paddingBottom: 22 }}>
       <View style={{ position: 'relative', ...shadowDeep }}>
         <LinearGradient colors={[p.panel, p.bg]} start={{ x: 0, y: 0 }} end={{ x: 0, y: 1 }} style={{ position: 'absolute', top: 0, left: 18, right: 18, bottom: 0 }} />
@@ -9199,14 +9287,14 @@ function Arrow({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
           <ArrowCap colour={m.team.colour} logo={m.team.logo} short={m.team.short} side="left" />
           <ArrowScore m={m} />
           <ArrowDivider />
-          <View style={{ flex: 1.25, justifyContent: 'center', paddingHorizontal: 10 }}>{batterRows}</View>
+          <View style={{ flex: 1.3, minWidth: 196, justifyContent: 'center', paddingHorizontal: 10 }}>{batterRows}</View>
           <ArrowDivider />
-          <View style={{ width: 212, position: 'relative', justifyContent: 'center' }}>
+          <View style={{ width: 196, position: 'relative', justifyContent: 'center' }}>
             {thisOverTab}
             {thisOver}
           </View>
           <ArrowDivider />
-          <View style={{ flex: 0.95, justifyContent: 'center', paddingHorizontal: 10 }}>{bowlerBlock}</View>
+          <View style={{ flex: 1, minWidth: 150, justifyContent: 'center', paddingHorizontal: 10 }}>{bowlerBlock}</View>
           <ArrowDivider />
           <View style={{ width: 56, alignItems: 'center', justifyContent: 'center', gap: 2 }}>
             <Text style={{ color: p.muted, fontSize: 10, fontWeight: '800', letterSpacing: 1.5, ...cond }} numberOfLines={1}>{crrCell.label}</Text>
@@ -9223,4 +9311,17 @@ function Arrow({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
       </View>
     </View>
   );
+  // Mid widths (the Medium stream frame, or Bara size laying the bar out
+  // narrower): lay the wide bar out at its natural 1000 and scale it into
+  // the space, so the batter/bowler names and figures keep their zones
+  // instead of being squeezed out (FAISAL, 2026-12-10).
+  if (width >= 620 && width < 1000) {
+    const scale = width / 1000;
+    return (
+      <View style={{ height: 136 * scale }}>
+        <View style={{ width: 1000, transform: [{ scale }], transformOrigin: 'top left' }}>{wide}</View>
+      </View>
+    );
+  }
+  return wide;
 }

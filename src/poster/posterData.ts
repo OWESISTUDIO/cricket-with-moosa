@@ -8,6 +8,7 @@ import { topBatters, topBowlers } from '@/engine/top';
 import { champion, isFinalFixture, isSemiFixture, pointsTable, seriesScore, type Fixture, type Tournament } from '@/engine/tournament';
 import type { MatchState } from '@/engine/types';
 import { liveUrl } from '@/live/links';
+import { canonicalTime } from '@/live/inputLimits';
 import type { StoredMatch } from '@/store/matches';
 import { sanitizeLogoUrl } from '@/team/teamLogo';
 
@@ -223,7 +224,7 @@ export { dayText as posterDayText } from '@/engine/labels';
 
 /** 'HH:MM' (24h, as stored) → '5:30 PM' for display. */
 export function posterTimeText(t: string): string {
-  const [hRaw, mRaw] = t.split(':');
+  const [hRaw, mRaw] = (canonicalTime(t) || t).split(':');
   const h = Number(hRaw);
   const mm = (mRaw ?? '00').padStart(2, '0');
   if (!Number.isFinite(h)) return t;

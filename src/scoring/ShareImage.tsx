@@ -9,9 +9,13 @@ import { playerOfTheMatch } from '@/engine/potm';
 import { InningsCard } from './Scorecard';
 import { MatchSummaryPanel } from './SummaryPanel';
 import type { MatchState } from '@/engine/types';
+import { markBack } from '@/ui/backClaim';
+import { OpenAbsorb } from '@/ui/Sheet';
 import { Text } from '@/ui/Text';
 import { snapshot } from '@/ui/snapshot';
 import { radius, space, useColors } from '@/ui/tokens';
+import { graphicTheme } from '@/camera/graphicTheme';
+import { GradientCard, GradientHeader, graphicFont } from '@/camera/GradientSurface';
 
 const W = 360;
 
@@ -24,31 +28,53 @@ const W = 360;
  * Batsman Profile's natural width with its type scaled to match, for the
  * 'summary' stream graphic. The WhatsApp pictures keep the 360 size.
  */
-export function ScoreImage({ state, colours, link, big = false }: { state: MatchState; colours: [string, string]; link?: string; big?: boolean }) {
+export function ScoreImage({ state, colours, link, big = false, designId }: { state: MatchState; colours: [string, string]; link?: string; big?: boolean; designId?: string }) {
   const c = useColors();
+  // Item 6: the stream summary graphic follows the selected design's family;
+  // the WhatsApp picture (no designId) keeps the brand band as it was.
+  const theme = designId ? graphicTheme(designId) : null;
   const r = state.result;
   const potm = playerOfTheMatch(state, 1)[0];
 
-  return (
-    <View style={{ width: big ? 1150 : W, backgroundColor: '#F7F5EF', borderRadius: 22, overflow: 'hidden' }}>
-      <LinearGradient colors={[c.primaryTop, c.primaryBottom]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={{ paddingHorizontal: big ? 30 : 18, paddingVertical: big ? 15 : 14, flexDirection: 'row', alignItems: 'center', gap: big ? 12 : 8 }}>
-        <MaterialCommunityIcons name="cricket" size={big ? 30 : 20} color="#FFFFFF" />
-        <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: big ? 24 : 15, flex: 1 }}>Cricket with Moosa</Text>
-        <View style={{ backgroundColor: 'rgba(255,255,255,0.22)', borderRadius: 999, paddingHorizontal: big ? 16 : 10, paddingVertical: big ? 6 : 3 }}>
-          <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: big ? 16 : 11, letterSpacing: 1 }}>{r ? 'RESULT' : 'LIVE'}</Text>
-        </View>
-      </LinearGradient>
+  const headInk = theme ? theme.headerInk(theme.accent) : '#FFFFFF';
+  const shell = (children: ReactNode) =>
+    theme ? (
+      <GradientCard theme={theme} width={big ? 1150 : W}>
+        {children}
+      </GradientCard>
+    ) : (
+      <View style={{ width: big ? 1150 : W, backgroundColor: '#F7F5EF', borderRadius: 22, overflow: 'hidden' }}>{children}</View>
+    );
+  return shell(
+    <>
+      {theme ? (
+        <GradientHeader theme={theme} colour={theme.accent} style={{ paddingHorizontal: big ? 30 : 18, paddingVertical: big ? 15 : 14, flexDirection: 'row', alignItems: 'center', gap: big ? 12 : 8 }}>
+          <MaterialCommunityIcons name="cricket" size={big ? 30 : 20} color={headInk} />
+          <Text style={{ ...graphicFont(theme), color: headInk, fontWeight: '800', fontSize: big ? 24 : 15, flex: 1 }}>Cricket with Moosa</Text>
+          <View style={{ backgroundColor: 'rgba(255,255,255,0.22)', borderRadius: 999, paddingHorizontal: big ? 16 : 10, paddingVertical: big ? 6 : 3 }}>
+            <Text style={{ color: headInk, fontWeight: '700', fontSize: big ? 16 : 11, letterSpacing: 1 }}>{r ? 'RESULT' : 'LIVE'}</Text>
+          </View>
+        </GradientHeader>
+      ) : (
+        <LinearGradient colors={[c.primaryTop, c.primaryBottom]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={{ paddingHorizontal: big ? 30 : 18, paddingVertical: big ? 15 : 14, flexDirection: 'row', alignItems: 'center', gap: big ? 12 : 8 }}>
+          <MaterialCommunityIcons name="cricket" size={big ? 30 : 20} color="#FFFFFF" />
+          <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: big ? 24 : 15, flex: 1 }}>Cricket with Moosa</Text>
+          <View style={{ backgroundColor: 'rgba(255,255,255,0.22)', borderRadius: 999, paddingHorizontal: big ? 16 : 10, paddingVertical: big ? 6 : 3 }}>
+            <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: big ? 16 : 11, letterSpacing: 1 }}>{r ? 'RESULT' : 'LIVE'}</Text>
+          </View>
+        </LinearGradient>
+      )}
 
       <View style={{ padding: big ? 24 : 18, gap: big ? 16 : 12 }}>
-        <MatchSummaryPanel state={state} colours={colours} style={{ marginTop: 0 }} big={big} />
+        <MatchSummaryPanel state={state} colours={colours} style={{ marginTop: 0 }} big={big} {...(designId ? { designId } : {})} />
 
         {potm ? (
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: big ? 14 : 10, backgroundColor: c.accentSoft, borderRadius: 16, padding: big ? 16 : 12 }}>
-            <View style={{ width: big ? 52 : 36, height: big ? 52 : 36, borderRadius: big ? 26 : 18, backgroundColor: c.accent, alignItems: 'center', justifyContent: 'center' }}>
-              <Ionicons name="medal" size={big ? 28 : 20} color={readableOn(c.accent)} />
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: big ? 14 : 10, backgroundColor: theme ? theme.leaderTint : c.accentSoft, borderRadius: 16, padding: big ? 16 : 12 }}>
+            <View style={{ width: big ? 52 : 36, height: big ? 52 : 36, borderRadius: big ? 26 : 18, backgroundColor: theme ? theme.accent : c.accent, alignItems: 'center', justifyContent: 'center' }}>
+              <Ionicons name="medal" size={big ? 28 : 20} color={readableOn(theme ? theme.accent : c.accent)} />
             </View>
             <View style={{ flex: 1 }}>
-              <Text style={{ color: c.accent, fontWeight: '700', fontSize: big ? 14 : 10, letterSpacing: 1 }}>PLAYER OF THE MATCH</Text>
+              <Text style={{ color: theme ? theme.accentOnWhite : c.accent, fontWeight: '700', fontSize: big ? 14 : 10, letterSpacing: 1 }}>PLAYER OF THE MATCH</Text>
               <Text style={{ fontWeight: '800', fontSize: big ? 24 : 15 }} numberOfLines={1}>
                 {potm.name}
               </Text>
@@ -65,7 +91,7 @@ export function ScoreImage({ state, colours, link, big = false }: { state: Match
           </Text>
         ) : null}
       </View>
-    </View>
+    </>,
   );
 }
 
@@ -112,7 +138,13 @@ export function ShareImages({ visible, onClose, state, colours, link }: { visibl
   // Three times the drawn size, so text stays sharp when zoomed on a phone.
   const capture = (key: string): Promise<string> => snapshot(shots.current[key], { width: W }, 3);
 
+  // Synchronous twin of busy: state lands after render, so a fast double
+  // tap (or Share then Save-all) ran two captures — two share sheets /
+  // duplicate gallery saves, the first finish clearing busy mid-second.
+  const busyRef = useRef(false);
   const run = async (job: () => Promise<string | null>) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setMsg(null);
     try {
@@ -120,6 +152,7 @@ export function ShareImages({ visible, onClose, state, colours, link }: { visibl
     } catch {
       setMsg('Could not make the image. Try again.');
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
@@ -171,9 +204,12 @@ export function ShareImages({ visible, onClose, state, colours, link }: { visibl
       return `${String(files.length)} images downloaded.`;
     });
 
+  // Close locks while a capture/share/save runs: closing mid-job
+  // unmounted the shot refs, and the share sheet or gallery
+  // permission then opened over whatever was underneath.
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-      <View style={{ flex: 1, backgroundColor: 'rgba(10,10,12,0.8)' }}>
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={() => { if (!busyRef.current) { markBack(); onClose(); } }}>
+      <View pointerEvents={visible ? 'auto' : 'none'} style={{ flex: 1, backgroundColor: 'rgba(10,10,12,0.8)' }}>
         <ScrollView contentContainerStyle={{ alignItems: 'center', padding: space(5), gap: space(4), paddingBottom: 120 }}>
           {cards.map((card) => (
             <View key={card.key} style={{ gap: 8 }}>
@@ -198,7 +234,7 @@ export function ShareImages({ visible, onClose, state, colours, link }: { visibl
         <View style={{ position: 'absolute', left: 0, right: 0, bottom: 0, padding: space(4), backgroundColor: 'rgba(10,10,12,0.92)', gap: 8, alignItems: 'center' }}>
           {msg ? <Text style={{ color: '#FFFFFF', textAlign: 'center' }}>{msg}</Text> : null}
           <View style={{ flexDirection: 'row', gap: 10, width: '100%', maxWidth: W + 40 }}>
-            <Pressable accessibilityRole="button" accessibilityLabel="Close" onPress={onClose} style={{ flex: 1, paddingVertical: 14, borderRadius: radius.pill, backgroundColor: 'rgba(255,255,255,0.15)', alignItems: 'center' }}>
+            <Pressable accessibilityRole="button" accessibilityLabel="Close" disabled={busy} onPress={() => { markBack(); onClose(); }} style={{ flex: 1, paddingVertical: 14, borderRadius: radius.pill, backgroundColor: 'rgba(255,255,255,0.15)', alignItems: 'center', opacity: busy ? 0.6 : 1 }}>
               <Text style={{ color: '#FFFFFF', fontWeight: '700' }}>Close</Text>
             </Pressable>
             <Pressable accessibilityRole="button" accessibilityLabel={Platform.OS === 'web' ? 'Download all' : 'Save all'} disabled={busy} onPress={() => void all()} style={{ flex: 1.4, flexDirection: 'row', gap: 8, paddingVertical: 14, borderRadius: radius.pill, backgroundColor: '#25D366', alignItems: 'center', justifyContent: 'center', opacity: busy ? 0.6 : 1 }}>
@@ -207,6 +243,7 @@ export function ShareImages({ visible, onClose, state, colours, link }: { visibl
             </Pressable>
           </View>
         </View>
+        <OpenAbsorb open={visible} />
       </View>
     </Modal>
   );
@@ -219,6 +256,7 @@ function download(files: File[]) {
       a.href = URL.createObjectURL(f);
       a.download = f.name;
       a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000); // 51C: blob URL leaked per download
     }, i * 400);
   });
 }

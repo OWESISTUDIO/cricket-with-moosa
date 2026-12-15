@@ -1,3 +1,4 @@
+import { canonicalText, nameKeyOf } from '../live/inputLimits';
 import type { MatchState } from './types';
 
 /**
@@ -38,7 +39,7 @@ export interface PlayerStats {
   bestRuns: number;
 }
 
-const key = (name: string) => name.trim().replace(/\s+/g, ' ').toLowerCase();
+const key = (name: string) => nameKeyOf(name);
 /** One player on one side: the team name is part of the identity, so same-name players on opposing teams never merge. */
 const playerKey = (teamName: string, name: string) => `${key(teamName)}\n${key(name)}`;
 
@@ -48,7 +49,7 @@ export function playerStats(states: readonly MatchState[]): PlayerStats[] {
     const k = playerKey(teamName, name);
     let s = all.get(k);
     if (!s) {
-      s = { name: name.trim(), team: teamName.trim(), matches: 0, innings: 0, runs: 0, balls: 0, fours: 0, sixes: 0, outs: 0, hundreds: 0, fifties: 0, highest: 0, highestNotOut: false, wickets: 0, ballsBowled: 0, runsConceded: 0, bestWickets: 0, bestRuns: -1 };
+      s = { name: canonicalText(name), team: canonicalText(teamName), matches: 0, innings: 0, runs: 0, balls: 0, fours: 0, sixes: 0, outs: 0, hundreds: 0, fifties: 0, highest: 0, highestNotOut: false, wickets: 0, ballsBowled: 0, runsConceded: 0, bestWickets: 0, bestRuns: -1 };
       all.set(k, s);
     }
     return s;

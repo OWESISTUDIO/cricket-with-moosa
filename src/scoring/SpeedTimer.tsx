@@ -28,7 +28,7 @@ import { radius, space, useColors } from '@/ui/tokens';
  * The number is always an estimate (see src/engine/ballSpeed.ts): the pitch
  * is a known 22 yards, but the timing comes from motion detection.
  */
-export function SpeedTimer({ onMeasured }: { onMeasured: (speedKmh: number) => void }) {
+export function SpeedTimer({ onMeasured, context }: { onMeasured: (speedKmh: number) => void; context: string }) {
   const c = useColors();
   const auto = useAutoSpeed();
   const autoOn = useAutoSpeedEnabled();
@@ -42,15 +42,20 @@ export function SpeedTimer({ onMeasured }: { onMeasured: (speedKmh: number) => v
   // Use; anything else is shown, not applied.
 
   const useAutoSuggestion = () => {
-    if (auto.status !== 'measured') return;
+    // 44C: a suggestion measured for another delivery/match is not
+    // this ball's — tapping Use after a remote ball used to arm it
+    // for the following delivery (see autoSpeed.ts context).
+    if (auto.status !== 'measured' || auto.context !== context) return;
     onMeasured(auto.speedKmh);
     clearAutoSpeed();
   };
 
-  const showAutoHigh = autoOn && auto.status === 'measured' && auto.confidence === 'high';
-  const showAutoMedium = autoOn && auto.status === 'measured' && auto.confidence === 'medium';
-  const showAutoFailed = autoOn && auto.status === 'failed';
-  const showAutoMeasuring = autoOn && auto.status === 'measuring';
+  const showAutoHigh = autoOn && auto.status === 'measured' && auto.context === context && auto.confidence === 'high';
+  const showAutoMedium = autoOn && auto.status === 'measured' && auto.context === context && auto.confidence === 'medium';
+  // 45C: failed/measuring belong to a delivery too — another match's
+  // (or an earlier ball's) line must not read as this ball's.
+  const showAutoFailed = autoOn && auto.status === 'failed' && auto.context === context;
+  const showAutoMeasuring = autoOn && auto.status === 'measuring' && auto.context === context;
 
   return (
     <View style={{ backgroundColor: c.surface2, borderRadius: radius.md, padding: space(3), gap: space(2) }}>

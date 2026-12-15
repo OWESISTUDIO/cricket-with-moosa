@@ -5,6 +5,8 @@ import { useEffect, useRef, useState } from 'react';
 import { Modal, Platform, Pressable, StyleSheet, Vibration, View } from 'react-native';
 import Animated, { Easing, useAnimatedStyle, useSharedValue, withSequence, withTiming, type SharedValue } from 'react-native-reanimated';
 import { readableOn } from '@/design/themes';
+import { markBack } from '@/ui/backClaim';
+import { OpenAbsorb } from '@/ui/Sheet';
 import { Text } from '@/ui/Text';
 
 type Side = 0 | 1;
@@ -44,6 +46,12 @@ export function TossCoin({
   const reveal = useSharedValue(0);
   const [winner, setWinner] = useState<Side | null>(null);
   const [flying, setFlying] = useState(false);
+  // Synchronous twin + Close lock: a double flip tap raced two
+  // timers, and closing mid-flight let the timer land afterwards —
+  // sound/vibrate over the next screen, and reopening showed the
+  // old winner without a flip.
+  const flyingRef = useRef(false);
+  const close = () => { if (!flyingRef.current) { markBack(); onClose(); } };
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const flipSound = useAudioPlayer(require('../../assets/sounds/coin-flip.wav'));
   const landSound = useAudioPlayer(require('../../assets/sounds/coin-land.wav'));
@@ -59,6 +67,7 @@ export function TossCoin({
   useEffect(() => {
     if (!open) {
       setWinner(null);
+      flyingRef.current = false;
       setFlying(false);
       spin.value = 0;
       lift.value = 0;
@@ -78,7 +87,8 @@ export function TossCoin({
   };
 
   const toss = () => {
-    if (flying) return;
+    if (flyingRef.current) return;
+    flyingRef.current = true;
     const w: Side = Math.random() < 0.5 ? 0 : 1;
     setWinner(null);
     setFlying(true);
@@ -103,6 +113,7 @@ export function TossCoin({
       burst.value = withTiming(1, { duration: 700, easing: Easing.out(Easing.cubic) });
       reveal.value = withTiming(1, { duration: 450, easing: Easing.out(Easing.back(1.4)) });
       setWinner(w);
+      flyingRef.current = false;
       setFlying(false);
     }, 1660);
   };
@@ -113,8 +124,8 @@ export function TossCoin({
   const card = useAnimatedStyle(() => ({ opacity: reveal.value, transform: [{ translateY: 30 * (1 - reveal.value) }, { scale: 0.92 + 0.08 * reveal.value }] }));
 
   return (
-    <Modal visible={open} transparent animationType="fade" onRequestClose={onClose} supportedOrientations={['portrait', 'landscape']}>
-      <LinearGradient colors={['#05070F', '#101833', '#05070F']} style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 20 }}>
+    <Modal visible={open} transparent animationType="fade" onRequestClose={close} supportedOrientations={['portrait', 'landscape']}>
+      <LinearGradient pointerEvents={open ? 'auto' : 'none'} colors={['#05070F', '#101833', '#05070F']} style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 20 }}>
         {/* The spotlight. */}
         {[420, 320, 220].map((d, i) => (
           <View key={d} style={[styles.spot, { width: d, height: d, borderRadius: d / 2, marginTop: -d / 2 + 60, opacity: 0.05 + i * 0.03 }]} />
@@ -164,9 +175,10 @@ export function TossCoin({
             </Pressable>
           </Animated.View>
         )}
-        <Pressable accessibilityRole="button" accessibilityLabel="Close" onPress={onClose} hitSlop={10} style={{ position: 'absolute', top: 44, right: 20, padding: 8 }}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Close" disabled={flying} onPress={close} hitSlop={10} style={{ position: 'absolute', top: 44, right: 20, padding: 8 }}>
           <Text style={{ color: 'rgba(255,255,255,0.7)', fontWeight: '800' }}>Close</Text>
         </Pressable>
+        <OpenAbsorb open={open} />
       </LinearGradient>
     </Modal>
   );

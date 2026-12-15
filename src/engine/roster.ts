@@ -1,3 +1,4 @@
+import { canonicalText, nameKeyOf } from '../live/inputLimits';
 import { replay } from './replay';
 import type { MatchEvent, MatchSetup } from './types';
 
@@ -7,7 +8,7 @@ import type { MatchEvent, MatchSetup } from './types';
  * typed for an eleven-a-side match would be all out after four wickets.
  */
 export function rosterNames(typed: readonly string[], perSide: number): string[] {
-  const names = typed.map((n) => n.trim()).filter(Boolean);
+  const names = typed.map((n) => canonicalText(n)).filter(Boolean);
   for (let i = names.length; i < perSide; i++) names.push(placeholderName(i));
   return names;
 }
@@ -24,7 +25,7 @@ export function placeholderName(index: number): string {
  * reordered) never qualifies, so nothing a user typed is ever mistaken for filler.
  */
 export function isPlaceholderRoster(players: readonly { name: string }[]): boolean {
-  return players.every((p, i) => p.name.trim() === placeholderName(i));
+  return players.every((p, i) => nameKeyOf(p.name) === nameKeyOf(placeholderName(i)));
 }
 
 /** A saved team's roster, as roster inheritance sees it (the My Teams shape, structurally). */
@@ -33,7 +34,7 @@ export interface SavedRoster {
   players: readonly string[];
 }
 
-const lowerName = (n: string) => n.trim().toLowerCase();
+const lowerName = (n: string) => nameKeyOf(n);
 
 /**
  * The players a match side should inherit from its saved team — the saved team's
@@ -49,11 +50,11 @@ const lowerName = (n: string) => n.trim().toLowerCase();
  */
 export function inheritedPlayers(current: readonly { name: string }[], saved: SavedRoster | undefined): string[] | null {
   if (!saved) return null;
-  const savedNames = saved.players.map((p) => p.trim()).filter(Boolean);
+  const savedNames = saved.players.map((p) => canonicalText(p)).filter(Boolean);
   if (savedNames.length === 0) return null;
   const savedKeys = new Set(savedNames.map(lowerName));
   const authored = current.some((p, i) => {
-    const n = p.name.trim();
+    const n = canonicalText(p.name);
     if (!n || n === placeholderName(i)) return false;
     return !savedKeys.has(lowerName(n));
   });

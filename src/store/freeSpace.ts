@@ -1,15 +1,18 @@
 import { Paths } from 'expo-file-system';
 import { useEffect, useState } from 'react';
+import { Platform } from 'react-native';
 
 /**
  * The phone's free disk space, from the SDK's own figure (Paths.availableDiskSpace).
  * Null when the platform cannot say — on web the getter answers 0, which must
- * never be read as "the disk is full", so anything not positive is unknown.
+ * never be read as "the disk is full". On a phone 0 is the real figure at
+ * exactly-full, and reading it as unknown switched the storage warning off
+ * at the moment it mattered most, so only web's 0 is unknown.
  */
 export function freeDiskBytes(): number | null {
   try {
     const v = Paths.availableDiskSpace;
-    return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null;
+    return typeof v === 'number' && Number.isFinite(v) && (v > 0 || (v === 0 && Platform.OS !== 'web')) ? v : null;
   } catch {
     return null;
   }

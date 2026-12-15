@@ -1,6 +1,7 @@
-import { allMatches, getMatch, importStoredMatches, isUsable, type StoredMatch } from '@/store/matches';
-import { allTournaments, importStoredTournaments, isUsableTournament } from '@/store/tournaments';
+import { allMatches, getMatch, importStoredMatches, isUsable, loadMatches, type StoredMatch } from '@/store/matches';
+import { allTournaments, importStoredTournaments, isUsableTournament, loadTournaments } from '@/store/tournaments';
 import type { Tournament as TournamentType } from '@/engine/tournament';
+import { fitsPayload, canonicalId, canonicalEnum, canonicalNumber, parseJsonText } from '@/live/inputLimits';
 
 /**
  * Backup: all matches and tournaments as one versioned JSON file, so a lost phone or a
@@ -8,7 +9,11 @@ import type { Tournament as TournamentType } from '@/engine/tournament';
  * saved on this phone — no live state, stream keys or account tokens. The remote-join
  * secret (`team.secret`) is stripped from every match on export: a backup shared with
  * anyone must never let them join or score that match, and a restore on another phone
- * must not carry join state that belonged to the old phone.
+ * must not carry join state that belonged to the old phone. The live-session state
+ * (`liveSession`, `watch`, `poll`) is stripped the same way: a saved session's ingest
+ * URL carries the stream key itself, so exporting it handed anyone with the file the
+ * means to stream to that broadcast, and restoring it pointed a new phone at a dead
+ * live's links.
  *
  * Import is deliberately cautious: every record is validated the same way loading validates
  * it, damaged records are skipped, and a record whose id is already on this phone is never
@@ -18,8 +23,8 @@ import type { Tournament as TournamentType } from '@/engine/tournament';
 export const BACKUP_KIND = 'cricket-with-moosa-backup';
 export const BACKUP_VERSION = 1;
 
-/** A match as it appears in a backup: the remote-join state (`team`) is never exported. */
-export type ExportedMatch = Omit<StoredMatch, 'team'>;
+/** A match as it appears in a backup: join and live-session state are never exported. */
+export type ExportedMatch = Omit<StoredMatch, 'team' | 'liveSession' | 'watch' | 'poll'>;
 
 export interface BackupData {
   kind: typeof BACKUP_KIND;
@@ -49,6 +54,9 @@ export function exportBackup(): string {
       // in-memory record untouched.
       const copy = { ...m };
       delete copy.team;
+      delete copy.liveSession;
+      delete copy.watch;
+      delete copy.poll;
       return copy;
     }),
     tournaments: allTournaments(),
@@ -62,17 +70,27 @@ export function exportBackup(): string {
  * problem, not a record problem, so no partial import is reported for it.
  */
 export async function importBackup(text: string): Promise<ImportResult> {
+  // Bytes, not characters: 34M emoji are 68 MB of file under a char cap.
+  if (typeof text !== 'string' || !fitsPayload(text, 64_000_000)) throw new Error('This backup file is damaged.');
   let data: unknown;
   try {
-    data = JSON.parse(text) as unknown;
+    data = parseJsonText(text);
   } catch {
     throw new Error('This is not a backup file.');
   }
   const b = data as Partial<BackupData> | null;
   if (!b || typeof b !== 'object') throw new Error('This is not a backup file.');
-  if (b.kind !== BACKUP_KIND) throw new Error('This is not a Cricket with Moosa backup.');
-  if (b.v !== BACKUP_VERSION) throw new Error(`Backup version ${String(b.v)} is not supported by this app version.`);
+  if (typeof b.kind !== 'string' || canonicalEnum(b.kind) !== BACKUP_KIND) throw new Error('This is not a Cricket with Moosa backup.');
+  if (canonicalNumber(b.v) !== BACKUP_VERSION) throw new Error(`Backup version ${String(b.v)} is not supported by this app version.`);
   if (!Array.isArray(b.matches) || !Array.isArray(b.tournaments)) throw new Error('This backup file is damaged.');
+  // A backup is a phone's whole history, not an unbounded payload: an
+  // absurd record count would write unbounded storage on restore.
+  if (b.matches.length > 2000 || b.tournaments.length > 500) throw new Error('This backup file is damaged.');
+  // Duplicate checks below read the in-memory stores: importing before
+  // they loaded counted every already-here record as "skipped damaged"
+  // (the import itself still deduped in its queue). A failed load keeps
+  // the old behaviour rather than blocking the restore.
+  await Promise.all([loadMatches().catch(() => undefined), loadTournaments().catch(() => undefined)]);
 
   const result: ImportResult = {
     importedMatches: 0,
@@ -89,16 +107,20 @@ export async function importBackup(text: string): Promise<ImportResult> {
       result.skippedMatches += 1;
       continue;
     }
-    const existing = getMatch(candidate.setup.id);
-    if (existing || seenMatches.has(candidate.setup.id)) {
+    const existing = getMatch(canonicalId(candidate.setup.id));
+    if (existing || seenMatches.has(canonicalId(candidate.setup.id))) {
       // Same id, same or different content: never overwrite what is already here.
       result.duplicateMatches += 1;
       continue;
     }
-    seenMatches.add(candidate.setup.id);
-    // Legacy or edited backups can still contain another phone's join state.
+    seenMatches.add(canonicalId(candidate.setup.id));
+    // Legacy or edited backups can still contain another phone's join
+    // state and live session (ingest URL and all): neither is restored.
     const restored = { ...candidate } as StoredMatch;
     delete restored.team;
+    delete restored.liveSession;
+    delete restored.watch;
+    delete restored.poll;
     freshMatches.push(restored);
   }
   const freshTournaments: TournamentType[] = [];
@@ -108,19 +130,19 @@ export async function importBackup(text: string): Promise<ImportResult> {
       result.skippedTournaments += 1;
       continue;
     }
-    if (current.some((t) => t.id === candidate.id) || freshTournaments.some((t) => t.id === candidate.id)) {
+    if (current.some((t) => canonicalId(t.id) === canonicalId(candidate.id)) || freshTournaments.some((t) => canonicalId(t.id) === canonicalId(candidate.id))) {
       result.duplicateTournaments += 1;
       continue;
     }
     freshTournaments.push(candidate);
   }
   if (freshMatches.length > 0) {
-    await importStoredMatches(freshMatches);
-    result.importedMatches = freshMatches.length;
+    result.importedMatches = await importStoredMatches(freshMatches);
+    result.skippedMatches += freshMatches.length - result.importedMatches;
   }
   if (freshTournaments.length > 0) {
-    await importStoredTournaments(freshTournaments);
-    result.importedTournaments = freshTournaments.length;
+    result.importedTournaments = await importStoredTournaments(freshTournaments);
+    result.skippedTournaments += freshTournaments.length - result.importedTournaments;
   }
   return result;
 }

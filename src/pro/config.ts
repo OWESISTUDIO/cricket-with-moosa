@@ -5,6 +5,7 @@ import { MqttClient } from '@/live/mqtt';
 import { BROKERS, randomId } from '@/live/sync';
 import { refreshPro, registerRevokeCheck } from './license';
 import { DEFAULT_CONFIG, PRO_CONFIG_TOPIC, PRO_PUBLIC_KEY, type ProConfig } from './publicConfig';
+import { canonicalUpper, canonicalId, canonicalNumber, parseJsonText } from '@/live/inputLimits';
 
 /**
  * Prices and how to pay, set by the owner from the Admin page whenever they like. The page
@@ -24,11 +25,36 @@ const fromB64url = (s: string): Uint8Array => {
 /** A signed config as published: the exact JSON text and the signature over it. */
 export function readSigned(payload: string, publicKey = PRO_PUBLIC_KEY): ProConfig | null {
   try {
-    const { c, s } = JSON.parse(payload) as { c?: string; s?: string };
+    const { c, s } = parseJsonText(payload) as { c?: string; s?: string };
     if (typeof c !== 'string' || typeof s !== 'string') return null;
-    if (!ed.verify(fromB64url(s), new TextEncoder().encode(c), fromHex(publicKey))) return null;
-    const cfg = JSON.parse(c) as ProConfig;
-    return cfg.v === 1 && Number.isSafeInteger(cfg.issued) && Array.isArray(cfg.plans) ? cfg : null;
+    if (!ed.verify(fromB64url(canonicalId(s)), new TextEncoder().encode(c), fromHex(canonicalId(publicKey)))) return null;
+    const cfg = parseJsonText(c) as ProConfig;
+    // Signed proves the owner sent it, not that it is well-formed (an
+    // admin-page bug): a null plan crashed the Pro screen on every
+    // open, and the bad config was saved, so it crashed every launch.
+    const str = (v: unknown, max: number): v is string => typeof v === 'string' && v.length <= max;
+    if (canonicalNumber(cfg.v) !== 1 || !Number.isSafeInteger(canonicalNumber(cfg.issued)) || canonicalNumber(cfg.issued) < 0) return null;
+    if (!Array.isArray(cfg.plans) || cfg.plans.length > 20 ||
+      !cfg.plans.every((p) => !!p && Number.isInteger(canonicalNumber(p.days)) && canonicalNumber(p.days) >= 1 && canonicalNumber(p.days) <= 3650 && str(p.price, 100) && str(p.label, 100))) return null;
+    const pay = (cfg.pay ?? {}) as Record<string, unknown>;
+    if (typeof pay !== 'object' || Array.isArray(pay) ||
+      !['jazzcash', 'easypaisa', 'name', 'whatsapp'].every((k) => pay[k] === undefined || str(pay[k], 200))) return null;
+    if (cfg.note !== undefined && !str(cfg.note, 500)) return null;
+    if (cfg.revoked !== undefined &&
+      (!Array.isArray(cfg.revoked) || cfg.revoked.length > 1000 || !cfg.revoked.every((r) => str(r, 64)))) return null;
+    return {
+      v: 1,
+      issued: canonicalNumber(cfg.issued),
+      plans: cfg.plans.map((p) => ({ days: canonicalNumber(p.days), price: p.price, label: p.label })),
+      pay: {
+        ...(pay.jazzcash !== undefined ? { jazzcash: pay.jazzcash as string } : {}),
+        ...(pay.easypaisa !== undefined ? { easypaisa: pay.easypaisa as string } : {}),
+        ...(pay.name !== undefined ? { name: pay.name as string } : {}),
+        ...(pay.whatsapp !== undefined ? { whatsapp: pay.whatsapp as string } : {}),
+      },
+      ...(cfg.note !== undefined ? { note: cfg.note } : {}),
+      ...(cfg.revoked !== undefined ? { revoked: [...cfg.revoked] } : {}),
+    };
   } catch {
     return null;
   }
@@ -53,9 +79,9 @@ let pendingBest: { cfg: ProConfig; payload: string } | null = null;
 
 /** True if the signed ProConfig lists this phone code as revoked. */
 export function isDeviceRevoked(device: string, cfg: ProConfig = config): boolean {
-  const clean = device.trim().toUpperCase();
+  const clean = canonicalUpper(device);
   if (!clean || !Array.isArray(cfg.revoked)) return false;
-  return cfg.revoked.some((r) => typeof r === 'string' && r.trim().toUpperCase() === clean);
+  return cfg.revoked.some((r) => typeof r === 'string' && canonicalUpper(r) === clean);
 }
 
 registerRevokeCheck((device) => isDeviceRevoked(device));

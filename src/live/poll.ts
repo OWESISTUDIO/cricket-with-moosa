@@ -4,6 +4,7 @@ import { BROKERS } from './brokers';
 import { MqttClient } from './mqtt';
 import { randomId } from './random';
 import { CLOCK_SKEW_MS, MAX_POLL_COUNT, type PollSnapshot } from './sync';
+import { fitsPayload, canonicalText, canonicalId, canonicalCode, canonicalEnum, canonicalNumber, nameKeyOf , parseJsonText} from './inputLimits';
 
 /**
  * Live viewer polls for one match: the host asks a question ("Kaun jeetega?"), viewers
@@ -44,25 +45,43 @@ export const DEFAULT_POLL_QUESTION = 'Kaun jeetega?';
  * case) — a poll with two identical options can never be tallied honestly.
  */
 export function cleanPollInput(question: string, options: string[]): { question: string; options: string[] } | string {
-  const q = typeof question === 'string' ? question.trim() : '';
+  // Repeated spaces are one space everywhere else in the app: "Ali  Khan"
+  // and "Ali Khan" are the same option, not two.
+  const clean = (s: string) => canonicalText(s);
+  const q = typeof question === 'string' ? clean(question) : '';
   if (q.length === 0) return 'Poll ka sawal likhein.';
   if (q.length > MAX_POLL_QUESTION) return `Sawal ${String(MAX_POLL_QUESTION)} characters se lamba hai.`;
   if (!Array.isArray(options)) return 'Poll options theek nahi hain.';
-  const opts = options.map((o) => (typeof o === 'string' ? o.trim() : ''));
+  const opts = options.map((o) => (typeof o === 'string' ? clean(o) : ''));
   if (opts.length < MIN_POLL_OPTIONS || opts.length > MAX_POLL_OPTIONS) return 'Poll ke 2 se 4 options dein.';
   if (opts.some((o) => o.length === 0)) return 'Har option likhein, koi khali na chhorein.';
   if (opts.some((o) => o.length > MAX_POLL_OPTION)) return `Har option ${String(MAX_POLL_OPTION)} characters se chhota rakhein.`;
-  const lower = opts.map((o) => o.toLowerCase());
+  const lower = opts.map((o) => nameKeyOf(o));
   if (new Set(lower).size !== lower.length) return 'Options alag alag rakhein.';
   return { question: q, options: opts };
 }
 
 /** A fresh, open poll with zero counts. `cleaned` must come from cleanPollInput. */
+/** How long a closed poll's final card stays on the stream after it ends. */
+export const POLL_OVERLAY_AFTER_MS = 30_000;
+
+/**
+ * Whether the poll belongs on the stream picture right now: always while it is
+ * open, and for a short while after it closes so viewers see the final result —
+ * then it is gone, like the other broadcast graphics.
+ */
+export function pollOverlayVisible(poll: PollSnapshot | null, now: number): boolean {
+  if (!poll) return false;
+  if (canonicalEnum(String(poll.status)) === 'open') return true;
+  return poll.endedAt !== undefined && now - poll.endedAt <= POLL_OVERLAY_AFTER_MS;
+}
+
 export function createPoll(cleaned: { question: string; options: string[] }, now: number, id: string): PollSnapshot {
+  const clean = (s: string) => canonicalText(s);
   return {
-    id,
-    question: cleaned.question,
-    options: cleaned.options,
+    id: canonicalId(id),
+    question: clean(cleaned.question),
+    options: cleaned.options.map(clean),
     counts: cleaned.options.map(() => 0),
     status: 'open',
     startedAt: now,
@@ -72,7 +91,7 @@ export function createPoll(cleaned: { question: string; options: string[] }, now
 
 /** Total votes across every option. Counts are validated non-negative integers. */
 export function totalVotes(counts: readonly number[]): number {
-  return counts.reduce((sum, n) => sum + (Number.isFinite(n) && n > 0 ? Math.floor(n) : 0), 0);
+  return counts.reduce((sum, n) => { const v = canonicalNumber(n); return sum + (Number.isFinite(v) && v > 0 ? Math.floor(v) : 0); }, 0);
 }
 
 /**
@@ -81,9 +100,10 @@ export function totalVotes(counts: readonly number[]): number {
  * zeros: a poll with no votes has no leader, and 0% everywhere is the honest picture.
  */
 export function pollPercentages(counts: readonly number[]): number[] {
-  const total = totalVotes(counts);
+  const clean = counts.map((n) => { const v = canonicalNumber(n); return Number.isFinite(v) && v > 0 ? Math.floor(v) : 0; });
+  const total = clean.reduce((a, b) => a + b, 0);
   if (total <= 0) return counts.map(() => 0);
-  const exact = counts.map((n) => ((Number.isFinite(n) && n > 0 ? n : 0) / total) * 100);
+  const exact = clean.map((n) => (n / total) * 100);
   const out = exact.map((x) => Math.floor(x));
   let left = 100 - out.reduce((a, b) => a + b, 0);
   const byRemainder = exact
@@ -111,7 +131,7 @@ export interface PollVote {
   at: number;
 }
 
-export const pollVoteTopic = (code: string) => `cricketwithmoosa/v1/${code.toUpperCase()}/poll-votes`;
+export const pollVoteTopic = (code: string) => `cricketwithmoosa/v1/${canonicalCode(code)}/poll-votes`;
 
 const isRecord = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
 
@@ -126,9 +146,9 @@ export function isPollVote(value: unknown, code: string): value is PollVote {
   const v = value as Partial<PollVote> | null;
   if (!isRecord(v)) return false;
   if (v.v !== 1) return false;
-  if (typeof v.code !== 'string' || v.code.toUpperCase() !== code.toUpperCase()) return false;
-  if (typeof v.pollId !== 'string' || v.pollId.length === 0 || v.pollId.length > 64) return false;
-  if (typeof v.voter !== 'string' || v.voter.length === 0 || v.voter.length > 64) return false;
+  if (typeof v.code !== 'string' || !canonicalId(v.code) || !canonicalId(code) || canonicalCode(v.code) !== canonicalCode(code)) return false;
+  if (typeof v.pollId !== 'string' || !canonicalId(v.pollId) || canonicalId(v.pollId).length > 64) return false;
+  if (typeof v.voter !== 'string' || !canonicalId(v.voter) || canonicalId(v.voter).length > 64) return false;
   if (typeof v.option !== 'number' || !Number.isInteger(v.option) || v.option < 0 || v.option >= MAX_POLL_OPTIONS) return false;
   if (typeof v.at !== 'number' || !Number.isFinite(v.at) || v.at <= 0) return false;
   if (v.at > Date.now() + CLOCK_SKEW_MS) return false;
@@ -145,14 +165,19 @@ export function isPollVote(value: unknown, code: string): value is PollVote {
  * per poll, but a new poll may be voted on again" work.
  */
 export function applyVoteToPoll(poll: PollSnapshot, voters: Set<string>, vote: PollVote, now: number): PollSnapshot | null {
-  if (poll.status !== 'open') return null;
-  if (vote.pollId !== poll.id) return null;
+  if (canonicalEnum(String(poll.status)) !== 'open') return null;
+  if (canonicalId(vote.pollId) !== canonicalId(poll.id)) return null;
   if (!Number.isInteger(vote.option) || vote.option < 0 || vote.option >= poll.options.length) return null;
-  if (voters.has(vote.voter)) return null;
-  const current = poll.counts[vote.option] ?? 0;
+  // " voter " is the same device as "voter": padding the id was a second vote.
+  const voterKey = canonicalId(vote.voter);
+  if (!voterKey || voters.has(voterKey)) return null;
+  // Bounded memory on the host: fake voter ids on the public topic must
+  // not grow this set without limit for the poll's whole life.
+  if (voters.size >= 100_000) return null;
+  const current = canonicalNumber(poll.counts[vote.option]) || 0;
   if (current >= MAX_POLL_COUNT) return null;
-  voters.add(vote.voter);
-  const counts = poll.counts.map((n, i) => (i === vote.option ? n + 1 : n));
+  voters.add(voterKey);
+  const counts = poll.counts.map((n, i) => (canonicalNumber(n) || 0) + (i === vote.option ? 1 : 0));
   return { ...poll, counts, updatedAt: Math.max(now, poll.updatedAt + 1) };
 }
 
@@ -187,7 +212,7 @@ export function subscribePollChanges(listener: (matchId: string) => void): () =>
 }
 
 export function getPollSnapshot(matchId: string): PollSnapshot | null {
-  return entries.get(matchId)?.poll ?? null;
+  return entries.get(canonicalId(matchId))?.poll ?? null;
 }
 
 /** The current poll of a match, for host screens. */
@@ -208,29 +233,42 @@ export function usePoll(matchId: string | undefined): PollSnapshot | null {
  * one). Returns a problem string, or null when the poll is live.
  */
 export function startPoll(matchId: string, question: string, options: string[], now = Date.now()): string | null {
+  if (!canonicalId(matchId)) return 'Poll options theek nahi hain.';
   const cleaned = cleanPollInput(question, options);
   if (typeof cleaned === 'string') return cleaned;
-  entries.set(matchId, { poll: createPoll(cleaned, now, randomId('poll')), voters: new Set() });
+  const poll = createPoll(cleaned, now, randomId('poll'));
+  // Strictly newer than the poll it replaces: a restart inside the same
+  // millisecond as the last vote/end published a snapshot viewers
+  // dropped as not-newer, so the new poll never appeared.
+  matchId = canonicalId(matchId);
+  const prev = entries.get(matchId)?.poll;
+  if (prev) poll.updatedAt = Math.max(now, prev.updatedAt + 1);
+  entries.set(matchId, { poll, voters: new Set() });
   emit(matchId);
   return null;
 }
 
 /** Ends the match's open poll: counts freeze, the end time is stamped. */
 export function endPoll(matchId: string, now = Date.now()): void {
+  matchId = canonicalId(matchId);
   const entry = entries.get(matchId);
   if (!entry || entry.poll.status !== 'open') return;
-  entry.poll = { ...entry.poll, status: 'closed', endedAt: now, updatedAt: Math.max(now, entry.poll.updatedAt + 1) };
+  entry.poll = { ...entry.poll, status: 'closed', endedAt: Math.max(now, entry.poll.startedAt), updatedAt: Math.max(now, entry.poll.updatedAt + 1) };
+  // Counts are frozen: the voter set (up to 100k ids) is dead weight now.
+  entry.voters.clear();
   emit(matchId);
 }
 
 /** Removes a match's poll entirely (match deleted): nothing polls in its snapshot. */
 export function clearPoll(matchId: string): void {
+  matchId = canonicalId(matchId);
   if (!entries.delete(matchId)) return;
   emit(matchId);
 }
 
 /** Counts one validated vote against the match's current poll. True when it counted. */
 export function applyVote(matchId: string, vote: PollVote, now = Date.now()): boolean {
+  matchId = canonicalId(matchId);
   const entry = entries.get(matchId);
   if (!entry) return false;
   const next = applyVoteToPoll(entry.poll, entry.voters, vote, now);
@@ -264,9 +302,9 @@ export class PollVoteListener {
           url,
           clientId: randomId('cwm-p'),
           onMessage: (receivedTopic, payload) => {
-            if (receivedTopic !== topic || payload.length > 2048) return;
+            if (receivedTopic !== topic || !fitsPayload(payload, 2048)) return;
             try {
-              const parsed: unknown = JSON.parse(payload);
+              const parsed: unknown = parseJsonText(payload);
               if (isPollVote(parsed, code)) onVote(parsed);
             } catch {
               // A malformed message on a public broker is simply ignored.
@@ -288,6 +326,7 @@ export class PollVoteListener {
 
 const VOTER_KEY = 'cwm:voter-id';
 let voterIdCache: string | null = null;
+let voterIdPromise: Promise<string> | null = null;
 
 /**
  * This device's stable voter id, made once and kept in AsyncStorage (on web that is
@@ -296,11 +335,23 @@ let voterIdCache: string | null = null;
  */
 export async function loadVoterId(): Promise<string> {
   if (voterIdCache) return voterIdCache;
+  // Single-flight: two concurrent first calls each minted an id, and the
+  // loser's vote was counted under an id the phone then forgot — a second
+  // vote from the same device counted again under the stored id.
+  voterIdPromise ??= mintVoterId().finally(() => {
+    voterIdPromise = null;
+  });
+  return voterIdPromise;
+}
+
+async function mintVoterId(): Promise<string> {
   try {
     const saved = await AsyncStorage.getItem(VOTER_KEY);
-    if (saved) {
-      voterIdCache = saved;
-      return saved;
+    // A damaged/oversize stored id is one isPollVote rejects on the host:
+    // reusing it meant every vote from this phone silently never counted.
+    if (saved && /^[A-Za-z0-9_-]{1,64}$/.test(canonicalId(saved))) {
+      voterIdCache = canonicalId(saved);
+      return voterIdCache;
     }
   } catch {
     // Storage unavailable: fall through and use a session-only id.
@@ -330,26 +381,57 @@ export function useVoterId(): string | null {
   return id;
 }
 
-const myVoteKey = (code: string, pollId: string) => `cwm:pollvote:${code.toUpperCase()}:${pollId}`;
+// Encoded, not a ':' join: a pollId containing ':' collided with another
+// code/poll pair's remembered vote.
+const myVoteKey = (code: string, pollId: string) =>
+  `cwm:pollvote:${encodeURIComponent(canonicalCode(code))}:${encodeURIComponent(canonicalId(pollId))}`;
 
 /** The option this device voted for on this poll, remembered across screens/restarts. */
 export async function loadMyVote(code: string, pollId: string): Promise<number | null> {
   try {
     const raw = await AsyncStorage.getItem(myVoteKey(code, pollId));
-    if (raw === null) return null;
-    const n = Number(raw);
+    // Number('') is 0: a damaged empty value read as a vote for option 0.
+    if (raw === null || !/^\d+(:\d+)?$/.test(canonicalId(raw))) return null;
+    const n = Number(canonicalId(raw).split(':')[0]);
     return Number.isInteger(n) && n >= 0 && n < MAX_POLL_OPTIONS ? n : null;
   } catch {
     return null;
   }
 }
 
-export async function saveMyVote(code: string, pollId: string, option: number): Promise<void> {
-  try {
-    await AsyncStorage.setItem(myVoteKey(code, pollId), String(option));
-  } catch {
-    // The vote itself already went out; only the on-device memory failed.
-  }
+/** Serialised: concurrent saves pruned each other's just-saved vote. */
+let myVoteQueue: Promise<void> = Promise.resolve();
+
+export function saveMyVote(code: string, pollId: string, option: number): Promise<void> {
+  if (!/^[A-Za-z0-9]{6}$/.test(canonicalId(code)) || !canonicalId(pollId) || canonicalId(pollId).length > 64 ||
+    !Number.isInteger(canonicalNumber(option)) || canonicalNumber(option) < 0 || canonicalNumber(option) >= MAX_POLL_OPTIONS) return Promise.resolve();
+  const run = myVoteQueue.then(async () => {
+    try {
+      const key = myVoteKey(code, pollId);
+      // The stamp rides in the value ("<option>:<at>", plain "<option>" on
+      // older saves reads as oldest) so pruning drops the OLDEST votes:
+      // getAllKeys order is arbitrary, and slicing it deleted the newest
+      // remembered votes while keeping ancient ones.
+      await AsyncStorage.setItem(key, `${String(canonicalNumber(option))}:${String(Date.now())}`);
+      const keys = (await AsyncStorage.getAllKeys()).filter((k) => k.startsWith('cwm:pollvote:'));
+      if (keys.length <= 50) return;
+      const stamped = await AsyncStorage.multiGet(keys);
+      const atOf = (raw: string | null) => {
+        const at = Number(raw?.split(':')[1]);
+        return Number.isFinite(at) && at > 0 ? at : 0;
+      };
+      const excess = stamped
+        .filter(([k]) => k !== key)
+        .sort((a, b) => atOf(a[1]) - atOf(b[1]))
+        .slice(0, keys.length - 50)
+        .map(([k]) => k);
+      await Promise.all(excess.map((k) => AsyncStorage.removeItem(k).catch(() => undefined)));
+    } catch {
+      // The vote itself already went out; only the on-device memory failed.
+    }
+  });
+  myVoteQueue = run.then(() => undefined, () => undefined);
+  return run;
 }
 
 /**
@@ -361,6 +443,7 @@ export class PollVoteSender {
   private readonly clients: MqttClient[];
   private pending: PollVote | null = null;
   private connectedCount = 0;
+  private closed = false;
 
   constructor(private readonly code: string) {
     this.clients = BROKERS.map(
@@ -385,11 +468,15 @@ export class PollVoteSender {
   }
 
   castVote(vote: PollVote): void {
-    this.pending = vote;
+    if (this.closed) return;
+    this.pending = { ...vote, code: canonicalCode(vote.code), pollId: canonicalId(vote.pollId), voter: canonicalId(vote.voter) };
     this.flush();
   }
 
   close(): void {
+    this.closed = true;
+    this.pending = null;
+    this.connectedCount = 0;
     for (const c of this.clients) c.close();
   }
 }
@@ -409,7 +496,7 @@ export function usePollVoteSender(code: string | undefined): { castVote: (pollId
   return {
     castVote: (pollId: string, option: number, voter: string) => {
       if (!code) return;
-      const vote: PollVote = { v: 1, code: code.toUpperCase(), pollId, voter, option, at: Date.now() };
+      const vote: PollVote = { v: 1, code: canonicalCode(code), pollId: canonicalId(pollId), voter: canonicalId(voter), option, at: Date.now() };
       senderRef.current?.castVote(vote);
     },
   };

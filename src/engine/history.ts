@@ -1,3 +1,4 @@
+import { nameKeyOf } from '../live/inputLimits';
 import { playerStats } from './stats';
 import type { MatchState } from './types';
 
@@ -9,7 +10,7 @@ import type { MatchState } from './types';
  * limits that come with that).
  */
 
-const same = (a: string, b: string) => a.trim().replace(/\s+/g, ' ').toLowerCase() === b.trim().replace(/\s+/g, ' ').toLowerCase();
+const same = (a: string, b: string) => nameKeyOf(a) === nameKeyOf(b);
 
 export interface HeadToHead {
   /** Matches between the two with a result (live/unstarted meetings do not count). */

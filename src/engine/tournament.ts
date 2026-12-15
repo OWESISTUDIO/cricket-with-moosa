@@ -1,3 +1,4 @@
+import { canonicalText, nameKeyOf } from '../live/inputLimits';
 import { playerOfTheMatch } from './potm';
 import { playerStats } from './stats';
 import type { MatchState } from './types';
@@ -147,7 +148,7 @@ export function groupTables(t: Tournament, matchOf: (matchId: string) => MatchSt
 }
 
 /** Team names compared ignoring case and extra spaces, so "Team  A" still matches "team a". */
-const norm = (name: string) => name.trim().replace(/\s+/g, ' ').toLowerCase();
+const norm = (name: string) => nameKeyOf(name);
 
 /**
  * The fixture's two tournament team ids lined up with the match's own two sides
@@ -404,8 +405,8 @@ export function tournamentLeaders(t: Tournament, matchOf: (matchId: string) => M
   const total = new Map<string, { name: string; score: number }>();
   for (const st of states) {
     for (const p of playerOfTheMatch(st, Number.MAX_SAFE_INTEGER)) {
-      const k = p.name.trim().toLowerCase();
-      const cur = total.get(k) ?? { name: p.name.trim(), score: 0 };
+      const k = nameKeyOf(p.name);
+      const cur = total.get(k) ?? { name: canonicalText(p.name), score: 0 };
       cur.score = Math.round((cur.score + p.score) * 10) / 10;
       total.set(k, cur);
     }

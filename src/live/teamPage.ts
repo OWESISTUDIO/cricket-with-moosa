@@ -6,7 +6,7 @@ import type { Tournament } from '@/engine/tournament';
 import { BROKERS } from './brokers';
 import { MqttClient } from './mqtt';
 import { randomId } from './random';
-import { fitsPayload, isCode, isCount, isRecord, isStamp, isText, isTextList } from './inputLimits';
+import { fitsPayload, isCode, isCount, isRecord, isStamp, isText, isTextList, uniqueNames, canonicalText, canonicalId, canonicalCode, canonicalEnum, canonicalNumber, canonicalStamp, healColour, foldedText, nameKeyOf , parseJsonText} from './inputLimits';
 
 /**
  * Published team pages (phase 8) — ONE publication model with the match
@@ -78,7 +78,16 @@ const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
  * shared on WhatsApp and typed by a follower months later.
  */
 export function teamCodeFor(team: Pick<StoredTeam, 'id' | 'name'>): string {
-  const seed = `${team.id}|${team.name}`;
+  // A '|' in the id or name made ("a|b","c") and ("a","b|c") one seed and
+  // one follow code for two teams. JSON only then: every pipe-free team's
+  // published code stays exactly what followers already have.
+  // The seed is the healed identity: a padded id/name minted one code
+  // before the reload heal and another after it.
+  const id = canonicalId(team.id);
+  const name = foldedText(team.name);
+  const seed = id.includes('|') || name.includes('|')
+    ? JSON.stringify([id, name])
+    : `${id}|${name}`;
   let h = 0x811c9dc5;
   for (let i = 0; i < seed.length; i++) {
     h ^= seed.charCodeAt(i);
@@ -93,8 +102,21 @@ export function teamCodeFor(team: Pick<StoredTeam, 'id' | 'name'>): string {
   return out;
 }
 
-export const teamTopic = (code: string) => `cricketwithmoosa/v1/team/${code.toUpperCase()}`;
-export const nameSlug = (name: string) => name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+export const teamTopic = (code: string) => `cricketwithmoosa/v1/team/${canonicalCode(code)}`;
+export const nameSlug = (name: string): string => {
+  const slug = nameKeyOf(name).replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  if (slug) return slug;
+  // A name with no Latin letters/digits (Urdu, emoji) slugged to '' and
+  // every such team shared the one alias topic — following one by name
+  // could land on another. A stable hash of the name keeps them apart.
+  let h = 0x811c9dc5;
+  const seed = nameKeyOf(name);
+  for (let i = 0; i < seed.length; i++) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return `team-${(h >>> 0).toString(36)}`;
+};
 export const teamNameTopic = (name: string) => `cricketwithmoosa/v1/teambyname/${nameSlug(name)}`;
 
 const scoreText = (st: MatchState): string =>
@@ -113,9 +135,10 @@ export function teamPageData(
   tournaments: readonly Tournament[] = [],
   nextFixture?: { text: string; when?: string },
 ): TeamPage {
-  const mine = states.filter((st) => st.setup.teams.some((t) => t.name.trim().toLowerCase() === team.name.trim().toLowerCase()));
+  const normName = (s: string) => nameKeyOf(s);
+  const mine = states.filter((st) => st.setup.teams.some((t) => normName(t.name) === normName(team.name)));
   const record = teamRecord(team.name, mine);
-  const rows = playerStats(mine).filter((r) => r.team.trim().toLowerCase() === team.name.trim().toLowerCase());
+  const rows = playerStats(mine).filter((r) => normName(r.team) === normName(team.name));
   const players: TeamPagePlayer[] = rows
     .map((r) => ({
       name: r.name,
@@ -129,9 +152,12 @@ export function teamPageData(
       form: formLine(batsmanForm(r.name, team.name, mine)),
     }))
     .sort((a, b) => b.runs - a.runs || b.wickets - a.wickets || a.name.localeCompare(b.name));
+  // Results are newest first: the caller hands states newest-first
+  // (allMatches order), so keep that order — sorting by title put the
+  // alphabetically-last matches on the page and dropped the latest ones
+  // past the cap.
   const finished = mine
     .filter((st) => st.result)
-    .sort((a, b) => b.setup.title.localeCompare(a.setup.title))
     .slice(0, 20)
     .map((st) => {
       const r = st.result;
@@ -144,30 +170,39 @@ export function teamPageData(
       return `${scoreText(st)} — ${verdict}`;
     });
   const fixtures: string[] = [];
+  const stateById = new Map(states.map((st) => [canonicalId(st.setup.id), st]));
   for (const t of tournaments) {
-    const mine2 = t.teams.find((x) => x.name.trim().toLowerCase() === team.name.trim().toLowerCase());
+    const mine2 = t.teams.find((x) => nameKeyOf(x.name) === nameKeyOf(team.name));
     if (!mine2) continue;
     for (const f of t.fixtures) {
-      if (f.matchId) continue;
-      if (f.home !== mine2.id && f.away !== mine2.id) continue;
-      const other = t.teams.find((x) => x.id === (f.home === mine2.id ? f.away : f.home));
-      if (other) fixtures.push(`v ${other.name} · ${t.name}${f.stage === 'semi' ? ' · Semi-final' : f.stage === 'final' ? ' · Final' : ''}`);
+      // A fixture whose match was created but not played is still an
+      // upcoming fixture; only a finished one leaves the list.
+      const linked = f.matchId && canonicalId(f.matchId) ? stateById.get(canonicalId(f.matchId)) : undefined;
+      if (f.matchId && canonicalId(f.matchId) && (!linked || linked.result)) continue;
+      if (canonicalId(f.home) !== canonicalId(mine2.id) && canonicalId(f.away) !== canonicalId(mine2.id)) continue;
+      const other = t.teams.find((x) => canonicalId(x.id) === (canonicalId(f.home) === canonicalId(mine2.id) ? canonicalId(f.away) : canonicalId(f.home)));
+      const stage = typeof f.stage === 'string' ? canonicalEnum(f.stage) : '';
+      if (other) fixtures.push(`v ${canonicalText(other.name)} · ${canonicalText(t.name)}${stage === 'semi' ? ' · Semi-final' : stage === 'final' ? ' · Final' : ''}`);
     }
   }
   return {
     v: 1,
     kind: 'team',
     code: teamCodeFor(team),
-    name: team.name,
-    colour: team.colour,
+    name: canonicalText(team.name).slice(0, 200).trimEnd() || 'Team',
+    colour: canonicalId(team.colour).slice(0, 64) || '#D62828',
     record: { played: record.played, won: record.won, lost: record.lost, tied: record.tied, noResult: record.noResult },
-    ...(record.topScorer ? { topScorer: record.topScorer } : {}),
-    ...(record.topBowler ? { topBowler: record.topBowler } : {}),
-    squad: [...team.players],
-    players,
-    results: finished,
-    fixtures: fixtures.slice(0, 20),
-    ...(nextFixture ? { nextFixture } : {}),
+     ...(record.topScorer && canonicalText(record.topScorer.name) ? { topScorer: { ...record.topScorer, name: canonicalText(record.topScorer.name).slice(0, 200).trimEnd() } } : {}),
+     ...(record.topBowler && canonicalText(record.topBowler.name) ? { topBowler: { ...record.topBowler, name: canonicalText(record.topBowler.name).slice(0, 200).trimEnd() } } : {}),
+    // Capped to isTeamPage's bounds: a 200-player squad / 101st player row
+    // published a page every viewer rejected wholesale.
+    // Deduped by the same key isTeamPage checks, before the cap: a
+    // space-variant duplicate published a page every viewer rejected.
+    squad: [...new Map(team.players.filter((p) => normName(p)).map((p) => [normName(p), p] as const)).values()].slice(0, 100).map((p) => canonicalText(p).slice(0, 200).trimEnd()),
+    players: [...new Map(players.filter((p) => normName(p.name)).map((p) => [normName(p.name), p] as const)).values()].slice(0, 100).map((p) => ({ ...p, name: canonicalText(p.name).slice(0, 200).trimEnd() })),
+    results: finished.map((r) => canonicalText(r)).filter(Boolean).map((r) => r.slice(0, 500)),
+    fixtures: fixtures.map((f) => canonicalText(f)).filter(Boolean).slice(0, 20).map((f) => f.slice(0, 500)),
+     ...(nextFixture && canonicalText(nextFixture.text) ? { nextFixture: { text: canonicalText(nextFixture.text).slice(0, 160), ...(nextFixture.when && canonicalText(nextFixture.when) ? { when: canonicalText(nextFixture.when).slice(0, 80) } : {}) } } : {}),
     updatedAt: Date.now(),
   };
 }
@@ -177,24 +212,45 @@ export function isTeamPage(x: unknown): x is TeamPage {
   const p = x as Partial<TeamPage>;
   return (
     p.v === 1 &&
-    p.kind === 'team' &&
-    isCode(p.code) && isText(p.name) && isText(p.colour, 64) &&
+    typeof p.kind === 'string' && canonicalEnum(p.kind) === 'team' &&
+    typeof p.code === 'string' && isCode(canonicalCode(p.code)) && isText(p.name) && canonicalText(p.name).length > 0 && isText(p.colour, 64) && canonicalId(p.colour).length > 0 &&
     isRecord(p.record) && ['played', 'won', 'lost', 'tied', 'noResult'].every((key) => isCount((p.record as unknown as Record<string, unknown>)[key])) &&
-    (p.topScorer === undefined || (isRecord(p.topScorer) && isText(p.topScorer.name) && isCount(p.topScorer.runs))) &&
-    (p.topBowler === undefined || (isRecord(p.topBowler) && isText(p.topBowler.name) && isCount(p.topBowler.wickets))) &&
-    isTextList(p.squad, 100, 200) &&
+    (p.topScorer === undefined || (isRecord(p.topScorer) && isText(p.topScorer.name) && canonicalText(p.topScorer.name).length > 0 && isCount(p.topScorer.runs))) &&
+    (p.topBowler === undefined || (isRecord(p.topBowler) && isText(p.topBowler.name) && canonicalText(p.topBowler.name).length > 0 && isCount(p.topBowler.wickets))) &&
+    isTextList(p.squad, 100, 200) && uniqueNames(p.squad) &&
+    Array.isArray(p.players) && uniqueNames(p.players.map((pl) => (isRecord(pl) && typeof pl.name === 'string' ? pl.name : ''))) &&
     Array.isArray(p.players) && p.players.length <= 100 && p.players.every((player) =>
-      isRecord(player) && isText(player.name) && isCount(player.matches) && isCount(player.runs) && isCount(player.wickets) &&
+      isRecord(player) && isText(player.name) && canonicalText(player.name).length > 0 && isCount(player.matches) && isCount(player.runs) && isCount(player.wickets) &&
       isText(player.highest, 64) && (player.bestBowling === null || isText(player.bestBowling, 64)) && isText(player.form, 500) &&
       (player.fours === undefined || isCount(player.fours)) && (player.sixes === undefined || isCount(player.sixes))) &&
     isTextList(p.results, 200) && isTextList(p.fixtures, 200) &&
     (p.nextFixture === undefined ||
       (!!p.nextFixture &&
-        typeof p.nextFixture.text === 'string' &&
+        typeof p.nextFixture.text === 'string' && canonicalText(p.nextFixture.text).length > 0 &&
         p.nextFixture.text.length <= 160 &&
-        (p.nextFixture.when === undefined || (typeof p.nextFixture.when === 'string' && p.nextFixture.when.length <= 80)))) &&
+        (p.nextFixture.when === undefined || (typeof p.nextFixture.when === 'string' && canonicalText(p.nextFixture.when).length > 0 && p.nextFixture.when.length <= 80)))) &&
     isStamp(p.updatedAt)
   );
+}
+
+export function cleanTeamPage(page: TeamPage): TeamPage {
+  page.v = 1;
+  page.code = canonicalCode(page.code);
+  page.name = canonicalText(page.name);
+  page.colour = healColour(page.colour);
+  page.updatedAt = canonicalStamp(page.updatedAt);
+  for (const key of ['played', 'won', 'lost', 'tied', 'noResult'] as const) {
+    page.record[key] = canonicalNumber(page.record[key]);
+  }
+  if (page.topScorer) page.topScorer.runs = canonicalNumber(page.topScorer.runs);
+  if (page.topBowler) page.topBowler.wickets = canonicalNumber(page.topBowler.wickets);
+  page.players = page.players.map((pl) => ({
+    ...pl,
+    matches: canonicalNumber(pl.matches), runs: canonicalNumber(pl.runs), wickets: canonicalNumber(pl.wickets),
+    ...(pl.fours !== undefined ? { fours: canonicalNumber(pl.fours) } : {}),
+    ...(pl.sixes !== undefined ? { sixes: canonicalNumber(pl.sixes) } : {}),
+  }));
+  return page;
 }
 
 const MAX_PAGE_BYTES = 60_000;
@@ -212,9 +268,21 @@ export function publishTeamPage(page: TeamPage): boolean {
   return true;
 }
 
+/** Takes a team's page down (deleted/renamed): empty retained publishes clear both topics. */
+export function unpublishTeamPage(team: Pick<StoredTeam, 'id' | 'name'>): void {
+  const clients = BROKERS.map((url) => new MqttClient({ url, clientId: randomId('cwm-tp') }));
+  for (const c of clients) {
+    c.publish(teamTopic(teamCodeFor(team)), '');
+    c.publish(teamNameTopic(team.name), '');
+    c.closeAfterFlush(2500);
+  }
+}
+
 /** Follows a team page by topic; calls back with each newer page. Returns an unsubscribe. */
 export function watchTeamPageTopic(topic: string, onPage: (p: TeamPage) => void, onConnected?: (connected: boolean) => void): () => void {
+  topic = canonicalId(topic);
   let newest = 0;
+  let active = true;
   const up = new Set<number>();
   const clients = BROKERS.map(
     (url, i) =>
@@ -222,17 +290,18 @@ export function watchTeamPageTopic(topic: string, onPage: (p: TeamPage) => void,
         url,
         clientId: randomId('cwm-tw'),
         onStatus: (connected) => {
+          if (!active) return;
           if (connected) up.add(i);
           else up.delete(i);
           onConnected?.(up.size > 0);
         },
         onMessage: (receivedTopic, payload) => {
-          if (receivedTopic !== topic || !fitsPayload(payload, MAX_PAGE_BYTES)) return;
+          if (!active || receivedTopic !== topic || !fitsPayload(payload, MAX_PAGE_BYTES)) return;
           try {
-            const parsed: unknown = JSON.parse(payload);
+            const parsed: unknown = parseJsonText(payload);
             if (isTeamPage(parsed) && (topic === teamTopic(parsed.code) || topic === teamNameTopic(parsed.name)) && parsed.updatedAt > newest) {
               newest = parsed.updatedAt;
-              onPage(parsed);
+              onPage(cleanTeamPage(parsed));
             }
           } catch {
             // A malformed message on a public broker is simply ignored.
@@ -242,6 +311,7 @@ export function watchTeamPageTopic(topic: string, onPage: (p: TeamPage) => void,
   );
   for (const c of clients) c.subscribe(topic);
   return () => {
+    active = false;
     for (const c of clients) c.close();
   };
 }

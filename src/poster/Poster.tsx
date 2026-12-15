@@ -178,6 +178,53 @@ export function UpcomingPoster({ data }: { data: UpcomingPosterData }) {
   );
 }
 
+/** The YouTube thumbnail's drawn size: captured at 2× it is exactly 1280×720 (16:9). */
+export const THUMB_W = 640;
+export const THUMB_H = 360;
+
+/**
+ * The match poster in YouTube thumbnail shape: the same stadium, brand and
+ * face-off as the portrait poster, laid out landscape with type big enough
+ * to read at thumbnail size. No QR/code — on YouTube the tap IS the link.
+ * Drawn off-screen on the camera screen and captured once at go-live; it is
+ * never shown in the app, so every size here is fixed by construction.
+ */
+export function MatchThumbnail({ data }: { data: UpcomingPosterData }) {
+  const teamBlock = (s: PosterSide) => (
+    <View style={{ flex: 1, alignItems: 'center', gap: 8 }}>
+      <PosterLogo side={s} size={84} ring={s.colour} />
+      <Text style={{ color: '#FFFFFF', fontWeight: '900', fontSize: 19, lineHeight: 23, textAlign: 'center' }} numberOfLines={2}>
+        {s.name}
+      </Text>
+    </View>
+  );
+  const detail = [data.formatText, data.venue, data.timeText ? `${data.dateText} · ${data.timeText}` : data.dateText].filter(Boolean).join('  ·  ');
+  return (
+    <View style={{ width: THUMB_W, height: THUMB_H, backgroundColor: '#080C1E', overflow: 'hidden' }}>
+      <Image source={STADIUM} style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }} contentFit="cover" />
+      <LinearGradient colors={['rgba(8,12,30,0.82)', 'rgba(8,12,30,0.95)']} start={{ x: 0, y: 0 }} end={{ x: 0, y: 1 }} style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }} />
+      <View style={{ flex: 1, paddingHorizontal: 30, paddingTop: 20, paddingBottom: 18 }}>
+        <BrandHeader pill="LIVE" tournamentLogo={data.tournamentLogo} tournamentName={data.tournamentName} />
+        <ColourStrip teams={data.teams} />
+        <Text style={{ color: '#FFFFFF', fontWeight: '900', fontSize: 23, lineHeight: 28, textAlign: 'center', marginTop: 12 }} numberOfLines={1}>
+          {data.title}
+        </Text>
+        <View style={{ flexDirection: 'row', alignItems: 'flex-start', marginTop: 14 }}>
+          {teamBlock(data.teams[0])}
+          <LinearGradient colors={['#F01E36', '#C60C24']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={{ width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center', marginTop: 16 }}>
+            <Text style={{ color: '#FFFFFF', fontWeight: '900', fontSize: 18 }}>VS</Text>
+          </LinearGradient>
+          {teamBlock(data.teams[1])}
+        </View>
+        <View style={{ flex: 1 }} />
+        <Text style={{ color: GOLD, fontWeight: '800', fontSize: 14, textAlign: 'center', letterSpacing: 0.4 }} numberOfLines={1}>
+          {detail}
+        </Text>
+      </View>
+    </View>
+  );
+}
+
 /**
  * The team sheet as a shareable card: both sides' playing squads for the day,
  * each under its own colour. However many names the captains picked is how

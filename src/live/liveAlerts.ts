@@ -1,5 +1,6 @@
 import type { PublicCard } from './sync';
 import { cardInvolvesTeam } from '@/viewer/homeCard';
+import { canonicalCode, canonicalText } from './inputLimits';
 
 /**
  * Live alerts (item 89) — the pure half: given the live cards this session
@@ -18,6 +19,7 @@ import { cardInvolvesTeam } from '@/viewer/homeCard';
  * not hidden.
  */
 export function appearedForTeam(seen: ReadonlySet<string>, cards: readonly PublicCard[], teamName: string): PublicCard[] {
-  if (!teamName.trim()) return [];
-  return cards.filter((card) => !seen.has(card.code) && cardInvolvesTeam(card, teamName));
+  if (!canonicalText(teamName)) return [];
+  const seenCodes = new Set([...seen].map((code) => canonicalCode(code)));
+  return cards.filter((card) => !seenCodes.has(canonicalCode(card.code)) && cardInvolvesTeam(card, teamName));
 }

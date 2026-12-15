@@ -9,6 +9,7 @@ import { speakLatest, type Utterance, type VoiceLang } from '@/engine/voice';
 import { clipsNow, nameKey } from '@/store/voiceClips';
 import { playClip } from './RecordButton';
 import { Text } from '@/ui/Text';
+import { useOpenClaim } from '@/ui/MatchCards';
 import { radius, useColors } from '@/ui/tokens';
 
 /** Voice commentary settings, kept on this phone. */
@@ -29,25 +30,69 @@ const KEY = 'voice-prefs-v1';
 let prefs: VoicePrefs = { on: false, lang: 'ur', everyBall: false, crowd: true };
 const listeners = new Set<() => void>();
 let loaded = false;
+/** Bumped when commentary is turned off or a ball is undone: queued utterances from before must not speak. */
+let voiceGeneration = 0;
+let loadPromise: Promise<void> | null = null;
+/** Fields a setter changed before the saved prefs arrived; they win. */
+const changedBeforeLoad = new Set<keyof VoicePrefs>();
+
+function sanitizePrefs(raw: unknown): VoicePrefs {
+  const p = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Partial<VoicePrefs>;
+  return {
+    on: p.on === true,
+    lang: p.lang === 'en' ? 'en' : 'ur',
+    everyBall: p.everyBall === true,
+    crowd: p.crowd !== false,
+    ...(p.style === 'full' || p.style === 'short' ? { style: p.style } : {}),
+  };
+}
 
 function load(): void {
   if (loaded) return;
-  loaded = true;
-  AsyncStorage.getItem(KEY)
-    .then((raw) => {
-      if (!raw) return;
-      const p = JSON.parse(raw) as Partial<VoicePrefs>;
-      prefs = { ...prefs, ...p };
-      listeners.forEach((l) => l());
-    })
-    .catch(() => undefined);
+  loadPromise ??= (async () => {
+    const raw = await AsyncStorage.getItem(KEY);
+    const saved = sanitizePrefs(raw ? (JSON.parse(raw) as unknown) : null);
+    // A toggle before the read landed used to be overwritten by the saved
+    // prefs — and its own write had already stored the pre-load defaults
+    // over the rest of them.
+    const during = prefs;
+    prefs = { ...saved };
+    for (const k of changedBeforeLoad) {
+      if (during[k] === undefined) delete prefs[k];
+      else (prefs as unknown as Record<string, unknown>)[k] = during[k];
+    }
+    loaded = true;
+    listeners.forEach((l) => l());
+    if (changedBeforeLoad.size) {
+      changedBeforeLoad.clear();
+      void AsyncStorage.setItem(KEY, JSON.stringify(prefs)).catch(() => undefined);
+    }
+  })()
+    .catch(() => undefined)
+    .finally(() => {
+      loadPromise = null;
+    });
+  void loadPromise;
 }
 
 export function setVoicePrefs(next: Partial<VoicePrefs>): void {
-  prefs = { ...prefs, ...next };
+  const clean = sanitizePrefs({ ...prefs, ...next });
+  prefs = clean;
+  if (!loaded) {
+    for (const k of Object.keys(next) as (keyof VoicePrefs)[]) changedBeforeLoad.add(k);
+    load();
+  } else {
+    void AsyncStorage.setItem(KEY, JSON.stringify(prefs)).catch(() => undefined);
+  }
   listeners.forEach((l) => l());
-  void AsyncStorage.setItem(KEY, JSON.stringify(prefs)).catch(() => undefined);
-  if (next.on === false) void Speech.stop();
+  if (next.on === false) {
+    // Speech.stop only silences the phone voice: utterances already
+    // queued behind it (recorded name/line clips, later TTS) kept
+    // playing after commentary was turned off. Bump the generation so
+    // every queued task drops itself when its turn comes.
+    voiceGeneration++;
+    void Speech.stop();
+  }
 }
 
 export function useVoicePrefs(): VoicePrefs {
@@ -99,7 +144,9 @@ export function useVoiceCommentary(setup: MatchSetup, events: readonly MatchEven
     seen.current = n;
     if (!p.on || n === prev) return;
     if (!forward) {
-      // An undo: stop talking about the ball that is gone.
+      // An undo: stop talking about the ball that is gone — the queued
+      // recorded clips too, not only the phone voice (see above).
+      voiceGeneration++;
       void Speech.stop();
       chain.current = Promise.resolve();
       spokenUpTo.set(setup.id, n);
@@ -110,14 +157,17 @@ export function useVoiceCommentary(setup: MatchSetup, events: readonly MatchEven
     const said = speakLatest(setup, events, p.lang, p.everyBall, p.style !== 'short');
     // The crowd rises once per big moment, alongside (not in the queue of) the commentary.
     if (p.crowd && said.some((u) => u.clip && CHEER_FOR.has(u.clip))) void playClip(CROWD).catch(() => undefined);
+    const generation = voiceGeneration;
     for (const u of said) {
       chain.current = chain.current
         .then(async () => {
+          if (generation !== voiceGeneration) return;
           const clips = clipsNow();
           const lines = u.clip ? (clips.lines[u.clip] ?? []) : [];
           if (u.clip && lines.length) {
             const nameUri = u.who ? clips.names[nameKey(u.who)] : undefined;
             if (nameUri) await playClip(nameUri);
+            if (generation !== voiceGeneration) return;
             const i = (turn.current[u.clip] ?? 0) % lines.length;
             turn.current[u.clip] = i + 1;
             const uri = lines[i];
@@ -134,6 +184,7 @@ export function useVoiceCommentary(setup: MatchSetup, events: readonly MatchEven
 /** On/off, Urdu/English and "every ball" — one compact row. */
 export function VoiceControls() {
   const c = useColors();
+  const claimOpen = useOpenClaim(); // 34C: record-chip double-push
   const p = useVoicePrefs();
   const chip = (on: boolean, label: string, onPress: () => void, icon?: keyof typeof Ionicons.glyphMap) => (
     <Pressable accessibilityRole="button" accessibilityLabel={label}
@@ -155,7 +206,7 @@ export function VoiceControls() {
           {chip(p.crowd, 'Crowd', () => setVoicePrefs({ crowd: !p.crowd }), 'people')}
         </>
       ) : null}
-      {chip(false, 'Record my voice', () => router.push('/voice' as never), 'mic')}
+      {chip(false, 'Record my voice', () => { if (claimOpen()) router.push('/voice' as never); }, 'mic')}
     </View>
   );
 }

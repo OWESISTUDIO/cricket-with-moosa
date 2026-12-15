@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { insertYouTubeChat, listYouTubeChat, youTubeLiveChatId, YouTubeApiError } from '@/accounts/youtubeApi';
+import { canonicalId, canonicalText , parseJsonText} from './inputLimits';
 
 /**
  * The broadcast's own YouTube live chat, on the camera phone only: the operator reads
@@ -11,8 +12,13 @@ import { insertYouTubeChat, listYouTubeChat, youTubeLiveChatId, YouTubeApiError 
  * Screen-only by construction: the panel is ordinary app UI over the camera picture,
  * exactly like the private team chat — nothing here touches the overlay capture or the
  * native stream, so chat can never appear on the broadcast or slow it down. Polling
- * honours the interval YouTube itself returns with each page (chat quota is small:
- * every list call costs units, so the API's own pace is the fastest allowed).
+ * never runs faster than the interval YouTube itself returns with each page, and
+ * usually slower: a chat list call costs 5 quota units against a 10,000/day pool
+ * shared with making and (critically) ending lives, so polling at the API's own
+ * few-second pace for a whole match could eat the day and leave nothing to end
+ * the live with. The pace below stays responsive while comments are actually
+ * arriving, stretches out while the chat is quiet, backs off hard on refusals,
+ * and caps its own rate as the session's poll count grows.
  */
 
 export interface YtChatMessage {
@@ -30,16 +36,47 @@ export const MAX_YT_CHAT_MESSAGES = 100;
 /** YouTube's own limit for one live chat message. */
 export const MAX_YT_CHAT_TEXT = 200;
 
-/** The pace when YouTube gives no interval, and the floor/cap whatever it gives. */
-export const DEFAULT_POLL_MS = 5000;
-export const MIN_POLL_MS = 2000;
-export const MAX_POLL_MS = 60_000;
+/**
+ * The pace when YouTube gives no interval, and the floor/cap whatever it gives.
+ * The floor is deliberately well above the few seconds YouTube usually asks
+ * for: at 5 units a list call, a 5s pace over a 3-hour match is ~10,800 units
+ * — the whole day's pool. 10s while comments are arriving is still responsive
+ * on a camera phone, and the quiet/budget stretching below does the rest.
+ */
+export const DEFAULT_POLL_MS = 15_000;
+export const MIN_POLL_MS = 10_000;
+export const MAX_POLL_MS = 120_000;
+/** Quiet-chat stretching: consecutive pages with nothing new step up this ladder. */
+export const QUIET_POLL_STEPS_MS = [15_000, 20_000, 30_000, 45_000, 60_000] as const;
+/**
+ * Session quota cap, in list calls (×5 units each): past each mark the floor
+ * rises, so a very long live (or a chat left on all day) can never keep
+ * spending at the active rate. 600 calls ≈ 3,000 units; even the last tier
+ * keeps checking every couple of minutes instead of stopping outright, and
+ * plenty of the day's pool stays reserved for ending lives.
+ */
+export const CHAT_POLL_BUDGET_TIERS = [
+  { afterPolls: 1400, minDelayMs: 120_000 },
+  { afterPolls: 1000, minDelayMs: 60_000 },
+  { afterPolls: 600, minDelayMs: 30_000 },
+] as const;
 /** While the chat is not ready yet (broadcast made, live not started), ask rarely. */
-export const WAITING_POLL_MS = 15_000;
-/** After a quota/rate refusal, back right off for a minute. */
+export const WAITING_POLL_MS = 30_000;
+/** Faster retry while the broadcast is still transitioning to live (first ~minute). */
+export const WAITING_FAST_POLL_MS = 10_000;
+export const WAITING_FAST_ATTEMPTS = 6;
+/** After waiting this many tries with no live chat, ask at the slowest beat. */
+export const WAITING_SLOW_ATTEMPTS = 20;
+export const WAITING_SLOW_POLL_MS = 60_000;
+/** First backoff after a quota refusal; each repeat doubles it (see quotaBackoffMillis). */
 export const QUOTA_POLL_MS = 60_000;
-/** After a plain failure (network, sign-in), retry on this slower beat. */
+export const QUOTA_MAX_POLL_MS = 300_000;
+/** First backoff after a rate refusal — shorter than quota, it clears sooner. */
+export const RATE_POLL_MS = 30_000;
+export const RATE_MAX_POLL_MS = 180_000;
+/** After a plain failure (network, sign-in), retry on this slower beat, doubling on repeats. */
 export const RETRY_POLL_MS = 30_000;
+export const RETRY_MAX_POLL_MS = 180_000;
 
 const isRecord = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
 
@@ -52,14 +89,21 @@ export function parseChatMessage(item: unknown): YtChatMessage | null {
   if (!isRecord(item)) return null;
   const snippet = isRecord(item.snippet) ? item.snippet : null;
   const authorDetails = isRecord(item.authorDetails) ? item.authorDetails : null;
-  const text = snippet?.displayMessage;
-  if (typeof item.id !== 'string' || !item.id) return null;
-  if (typeof text !== 'string' || !text.trim()) return null;
+  // The insert response carries textMessageDetails.messageText and may have no
+  // displayMessage/authorDetails (part=snippet only) — without this fallback a
+  // message sent from this phone never appeared until the poll echo, unmarked.
+  const textDetails = snippet && isRecord(snippet.textMessageDetails) ? snippet.textMessageDetails : null;
+  const text = typeof snippet?.displayMessage === 'string' ? snippet.displayMessage : textDetails?.messageText;
+  // Bounded like every other network string: an unbounded id/author/text
+  // rode into the panel (and the relay) whole. A truncated id could
+  // collide with another message's, so an over-long one is refused.
+  if (typeof item.id !== 'string' || !canonicalId(item.id) || item.id.length > 200) return null;
+  if (typeof text !== 'string' || !canonicalText(text)) return null;
   const published = typeof snippet?.publishedAt === 'string' ? Date.parse(snippet.publishedAt) : NaN;
   return {
-    id: item.id,
-    author: typeof authorDetails?.displayName === 'string' && authorDetails.displayName ? authorDetails.displayName : 'YouTube viewer',
-    text,
+    id: canonicalId(item.id),
+    author: typeof authorDetails?.displayName === 'string' && canonicalText(authorDetails.displayName) ? canonicalText(authorDetails.displayName).slice(0, 80) : 'YouTube viewer',
+    text: canonicalText(text).slice(0, 500),
     at: Number.isFinite(published) ? published : 0,
   };
 }
@@ -71,7 +115,7 @@ export function parseChatListPage(json: unknown): { messages: YtChatMessage[]; n
   const messages = items.map(parseChatMessage).filter((m): m is YtChatMessage => m !== null);
   return {
     messages,
-    nextPageToken: typeof json.nextPageToken === 'string' && json.nextPageToken ? json.nextPageToken : undefined,
+    nextPageToken: typeof json.nextPageToken === 'string' && canonicalId(json.nextPageToken) && json.nextPageToken.length <= 4096 ? canonicalId(json.nextPageToken) : undefined,
     pollingIntervalMillis: typeof json.pollingIntervalMillis === 'number' && Number.isFinite(json.pollingIntervalMillis) ? json.pollingIntervalMillis : undefined,
   };
 }
@@ -82,17 +126,62 @@ export function parseChatListPage(json: unknown): { messages: YtChatMessage[]; n
  * like "mine" survives, and only the newest MAX_YT_CHAT_MESSAGES are kept.
  */
 export function mergeChatMessages(existing: readonly YtChatMessage[], incoming: readonly YtChatMessage[]): YtChatMessage[] {
-  if (!incoming.length) return existing.length > MAX_YT_CHAT_MESSAGES ? existing.slice(-MAX_YT_CHAT_MESSAGES) : [...existing];
-  const seen = new Set(existing.map((m) => m.id));
-  const fresh = incoming.filter((m) => !seen.has(m.id));
-  if (!fresh.length) return [...existing];
-  return [...existing, ...fresh].slice(-MAX_YT_CHAT_MESSAGES);
+  // Dedupe within each side too, not just across: a page carrying the
+  // same id twice rendered the line twice (duplicate keys), and an
+  // all-duplicates page returned an over-cap list uncapped.
+  const seen = new Set<string>();
+  const merged: YtChatMessage[] = [];
+  for (const m of [...existing, ...incoming]) {
+    if (seen.has(m.id)) continue;
+    seen.add(m.id);
+    merged.push(m);
+  }
+  return merged.slice(-MAX_YT_CHAT_MESSAGES);
 }
 
-/** The delay before the next poll: YouTube's own interval, kept inside sane bounds. */
+/**
+ * The base delay before the next poll: YouTube's own interval is a floor we
+ * never poll inside, raised to our slower minimum and capped so a huge API
+ * interval cannot freeze the panel for minutes.
+ */
 export function pollDelayMillis(apiMillis: unknown): number {
   if (typeof apiMillis !== 'number' || !Number.isFinite(apiMillis) || apiMillis <= 0) return DEFAULT_POLL_MS;
   return Math.min(MAX_POLL_MS, Math.max(MIN_POLL_MS, Math.round(apiMillis)));
+}
+
+/**
+ * The adaptive delay: the base pace, stretched while the chat is quiet
+ * (quietStreak = consecutive pages with no new message) and floored higher
+ * as this session's poll count passes each budget tier. A page with new
+ * comments resets the streak, so an active chat is back at the responsive
+ * base pace on the very next poll. Never faster than YouTube's interval.
+ */
+export function adaptivePollDelayMillis(apiMillis: unknown, quietStreak: number, pollsUsed: number): number {
+  let delay = pollDelayMillis(apiMillis);
+  if (quietStreak > 0) {
+    const step = QUIET_POLL_STEPS_MS[Math.min(quietStreak, QUIET_POLL_STEPS_MS.length) - 1];
+    delay = Math.max(delay, step);
+  }
+  for (const tier of CHAT_POLL_BUDGET_TIERS) {
+    if (pollsUsed >= tier.afterPolls) {
+      delay = Math.max(delay, tier.minDelayMs);
+      break;
+    }
+  }
+  return Math.min(MAX_POLL_MS, delay);
+}
+
+/**
+ * Backoff after a refusal/failure: streak is how many in a row (1 = first).
+ * Quota refusals start at a minute and double to five — hammering a spent
+ * quota only spends the reserve the end-live calls need. Rate refusals and
+ * plain failures start lower and cap lower; all reset on the next success.
+ */
+export function quotaBackoffMillis(kind: 'quota' | 'rate' | 'retry', streak: number): number {
+  const [first, cap] =
+    kind === 'quota' ? [QUOTA_POLL_MS, QUOTA_MAX_POLL_MS] : kind === 'rate' ? [RATE_POLL_MS, RATE_MAX_POLL_MS] : [RETRY_POLL_MS, RETRY_MAX_POLL_MS];
+  const doublings = Math.max(0, Math.min(10, Math.floor(streak) - 1));
+  return Math.min(cap, first * 2 ** doublings);
 }
 
 export type ChatErrorKind = 'chat-disabled' | 'chat-ended' | 'not-live' | 'quota' | 'rate' | 'auth' | 'invalid' | 'other';
@@ -103,6 +192,11 @@ export type ChatErrorKind = 'chat-disabled' | 'chat-ended' | 'not-live' | 'quota
  */
 export function classifyChatError(status: number, reason: string): ChatErrorKind {
   if (status === 401 || reason === 'authError') return 'auth';
+  // Only a 404 that actually SAYS liveChatNotFound means "chat not live yet".
+  // A bare 404 with no reason is not that: it is what Google returns for a
+  // wrong endpoint path (our /liveChatMessages bug, FAISAL 2026-12-10/11), and
+  // treating it as "not ready" hid the real failure behind "Starting…" for
+  // minutes. Bare 404s fall through to 'other' so the panel shows the truth.
   switch (reason) {
     case 'liveChatDisabled':
       return 'chat-disabled';
@@ -181,7 +275,7 @@ const PREFS_KEY = 'cwm:ytChatPrefs';
 export async function loadYtChatPrefs(): Promise<YtChatPrefs> {
   try {
     const raw = await AsyncStorage.getItem(PREFS_KEY);
-    return raw ? sanitizeYtChatPrefs(JSON.parse(raw)) : DEFAULT_YT_CHAT_PREFS;
+    return raw ? sanitizeYtChatPrefs(parseJsonText(raw)) : DEFAULT_YT_CHAT_PREFS;
   } catch {
     return DEFAULT_YT_CHAT_PREFS;
   }
@@ -202,8 +296,8 @@ export interface YouTubeChatDeps {
   broadcastId: string;
   /** The chat id when the session already carries one; otherwise it is read from YouTube. */
   liveChatId?: string | null;
-  /** A fresh YouTube account token (the app's own connection). */
-  getToken: () => Promise<string>;
+  /** A fresh YouTube account token (the app's own connection); forceRefresh after a 401. */
+  getToken: (forceRefresh?: boolean) => Promise<string>;
   fetch?: typeof fetch;
 }
 
@@ -214,6 +308,20 @@ export class YouTubeChat {
   private chatId: string | null;
   private pageToken: string | undefined;
   private token: string | null = null;
+  /** After a 401 the next token must be forced fresh — the cached copy can be handed back dead. */
+  private forceFreshToken = false;
+  private notLiveStreak = 0;
+  private otherStreak = 0;
+  /** Consecutive pages with no new message — drives the quiet stretching. */
+  private quietStreak = 0;
+  /** List calls made this session — drives the budget-tier floors. */
+  private pollsUsed = 0;
+  /** Consecutive refusals/failures of each kind — drives the doubling backoffs. */
+  private quotaStreak = 0;
+  private rateStreak = 0;
+  private retryStreak = 0;
+  /** The last concrete reason chat could not connect, shown in the panel once waiting drags on. */
+  private lastDetail: string | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private running = false;
   /** Bumped on stop and on (re)start: a poll that lands after either is dropped. */
@@ -274,7 +382,8 @@ export class YouTubeChat {
   private async tokenNow(gen: number): Promise<string | null> {
     if (this.token) return this.token;
     try {
-      const token = await this.deps.getToken();
+      const token = await this.deps.getToken(this.forceFreshToken);
+      this.forceFreshToken = false;
       if (gen !== this.generation) return null;
       this.token = token;
       return token;
@@ -291,48 +400,84 @@ export class YouTubeChat {
    * Every await is followed by a generation check: stop() (and a restart) bumps the
    * generation, so a cycle that lands late is dropped instead of applied.
    */
+  /**
+   * Calm connecting state while the chat is not provisioned/live yet — but never
+   * a bare "Starting…" with no information: once waiting drags past a few tries,
+   * the panel shows the concrete reason (no chat id from the broadcast yet, or
+   * YouTube's own error) in a small second line.
+   */
+  private waitingStep(detail?: string): number {
+    if (detail) this.lastDetail = detail;
+    this.notLiveStreak += 1;
+    const base =
+      this.notLiveStreak > WAITING_SLOW_ATTEMPTS
+        ? "Chat still isn't ready — check the live is running on YouTube. It will keep trying."
+        : chatErrorText('not-live');
+    const notice = this.notLiveStreak >= 4 && this.lastDetail ? `${base}\n(${this.lastDetail})` : base;
+    this.setStatus('waiting', notice);
+    // Each waiting try can cost a list call (5 units): quick only while the
+    // broadcast is plausibly still transitioning, then slower and slower.
+    if (this.notLiveStreak <= WAITING_FAST_ATTEMPTS) return WAITING_FAST_POLL_MS;
+    return this.notLiveStreak <= WAITING_SLOW_ATTEMPTS ? WAITING_POLL_MS : WAITING_SLOW_POLL_MS;
+  }
+
   async step(): Promise<number> {
     const gen = this.generation;
     const f = this.deps.fetch ?? fetch;
     const token = await this.tokenNow(gen);
     if (gen !== this.generation) return 0;
-    if (!token) return RETRY_POLL_MS;
+    if (!token) {
+      this.retryStreak += 1;
+      return quotaBackoffMillis('retry', this.retryStreak);
+    }
 
     if (!this.chatId) {
       const found = await youTubeLiveChatId(this.deps.broadcastId, token, f).catch(() => null);
       if (gen !== this.generation) return 0;
-      if (!found) {
-        this.setStatus('waiting', chatErrorText('not-live'));
-        return WAITING_POLL_MS;
-      }
+      if (!found) return this.waitingStep('YouTube has not given a chat id for this broadcast yet — the broadcast may not be live on YouTube.');
       this.chatId = found;
     }
 
     try {
+      // Counted before the call: a refused list call still costs quota.
+      this.pollsUsed += 1;
       const page = parseChatListPage(await listYouTubeChat(token, this.chatId, this.pageToken, f));
       if (gen !== this.generation) return 0;
       this.pageToken = page.nextPageToken;
+      let fresh = 0;
       if (page.messages.length) {
         const marked = page.messages.map((m) => (this.ownIds.has(m.id) ? { ...m, mine: true } : m));
-        const before = this.messages.length;
-        this.messages = mergeChatMessages(this.messages, marked);
-        if (this.messages.length !== before) this.emit();
+        const known = new Set(this.messages.map((m) => m.id));
+        fresh = marked.filter((m) => !known.has(m.id)).length;
+        if (fresh) {
+          this.messages = mergeChatMessages(this.messages, marked);
+          this.emit();
+        }
       }
       // A successful read means the chat is open, even when it is quiet right now.
+      // New comments reset the pace to responsive; an empty (or all-duplicate)
+      // page stretches it, and the budget tiers floor it as polls add up.
+      this.quietStreak = fresh ? 0 : this.quietStreak + 1;
+      this.notLiveStreak = 0;
+      this.otherStreak = 0;
+      this.quotaStreak = 0;
+      this.rateStreak = 0;
+      this.retryStreak = 0;
+      this.lastDetail = null;
       this.setStatus('live', null);
-      return pollDelayMillis(page.pollingIntervalMillis);
+      return adaptivePollDelayMillis(page.pollingIntervalMillis, this.quietStreak, this.pollsUsed);
     } catch (e) {
       if (gen !== this.generation) return 0;
       if (e instanceof YouTubeApiError) {
         const kind = classifyChatError(e.status, e.reason);
         switch (kind) {
           case 'not-live':
-            // The chat id we hold is not live (yet, or any more): forget it and
-            // re-resolve slowly until the live actually starts.
-            this.chatId = null;
+            // The broadcast's chat is not live yet. Keep the chat id: it came
+            // from this broadcast's own snippet and does not change when the
+            // live starts, so re-resolving it every try would just spend an
+            // extra API call per waiting cycle. Only the page token resets.
             this.pageToken = undefined;
-            this.setStatus('waiting', chatErrorText('not-live'));
-            return WAITING_POLL_MS;
+            return this.waitingStep(`YouTube: ${String(e.status)} ${e.reason} — broadcast chat is not live yet.`);
           case 'chat-ended':
             this.setStatus('ended', chatErrorText('chat-ended'));
             return 0;
@@ -341,19 +486,42 @@ export class YouTubeChat {
             return 0;
           case 'auth':
             this.token = null;
+            this.forceFreshToken = true;
             this.setStatus('error', chatErrorText('auth'));
-            return RETRY_POLL_MS;
+            this.retryStreak += 1;
+            return quotaBackoffMillis('retry', this.retryStreak);
           case 'quota':
+            this.setStatus(this.status === 'live' ? 'live' : 'error', chatErrorText('quota'));
+            this.quotaStreak += 1;
+            return quotaBackoffMillis('quota', this.quotaStreak);
           case 'rate':
             this.setStatus(this.status === 'live' ? 'live' : 'error', chatErrorText('quota'));
-            return QUOTA_POLL_MS;
-          default:
-            this.setStatus('error', chatErrorText('other', e.message));
-            return RETRY_POLL_MS;
+            this.rateStreak += 1;
+            return quotaBackoffMillis('rate', this.rateStreak);
+          default: {
+            // Unclassified failure (including a bare 404 with no reason): show
+            // YouTube's actual status/reason at once — never dress it up as
+            // "not ready yet". After a few in a row the id we hold may be
+            // stale, so forget it and re-resolve, still showing the reason.
+            const detail = `YouTube error ${String(e.status)}${e.reason ? ` ${e.reason}` : ''}${e.message && e.message !== e.reason && !e.message.startsWith('YouTube error') ? `: ${e.message}` : ''}`;
+            this.lastDetail = detail;
+            this.otherStreak += 1;
+            if (this.otherStreak >= 3) {
+              this.otherStreak = 0;
+              this.chatId = null;
+              this.pageToken = undefined;
+              this.setStatus('error', `${chatErrorText('other', detail)} Checking the chat id again…`);
+              return WAITING_FAST_POLL_MS;
+            }
+            this.setStatus('error', chatErrorText('other', detail));
+            this.retryStreak += 1;
+            return quotaBackoffMillis('retry', this.retryStreak);
+          }
         }
       }
       this.setStatus('error', 'Could not reach YouTube. Chat will keep trying.');
-      return RETRY_POLL_MS;
+      this.retryStreak += 1;
+      return quotaBackoffMillis('retry', this.retryStreak);
     }
   }
 
@@ -362,7 +530,7 @@ export class YouTubeChat {
    * line to show — a failed post is always explained, never swallowed.
    */
   async send(rawText: string): Promise<string | null> {
-    const text = rawText.trim();
+    const text = canonicalText(rawText);
     if (!text) return 'Type a message first.';
     if (text.length > MAX_YT_CHAT_TEXT) return `Keep it under ${String(MAX_YT_CHAT_TEXT)} letters — that is YouTube's own limit.`;
     if (!this.chatId) return 'Chat is not ready yet — it starts when the live does.';
@@ -386,7 +554,7 @@ export class YouTubeChat {
         const kind = classifyChatError(e.status, e.reason);
         if (kind === 'chat-ended') this.setStatus('ended', chatErrorText('chat-ended'));
         if (kind === 'chat-disabled') this.setStatus('disabled', chatErrorText('chat-disabled'));
-        if (kind === 'auth') this.token = null;
+        if (kind === 'auth') { this.token = null; this.forceFreshToken = true; }
         return chatErrorText(kind, e.message);
       }
       return 'Could not reach YouTube. Check the connection and send again.';
@@ -412,7 +580,7 @@ export interface YouTubeChatHandle {
  * broadcast and runs only while `enabled` (the operator's toggle) and a broadcast
  * exists; state is only ever set from its subscription, never in the effect body.
  */
-export function useYouTubeChat(opts: { enabled: boolean; broadcastId: string | null; liveChatId?: string | null; getToken: () => Promise<string> }): YouTubeChatHandle {
+export function useYouTubeChat(opts: { enabled: boolean; broadcastId: string | null; liveChatId?: string | null; getToken: (forceRefresh?: boolean) => Promise<string> }): YouTubeChatHandle {
   const { enabled, broadcastId, liveChatId } = opts;
   const getTokenRef = useRef(opts.getToken);
   useEffect(() => {
@@ -438,7 +606,7 @@ export function useYouTubeChat(opts: { enabled: boolean; broadcastId: string | n
 
   useEffect(() => {
     if (!enabled || !broadcastId) return;
-    const c = new YouTubeChat({ broadcastId, liveChatId: liveChatId ?? null, getToken: () => getTokenRef.current() });
+    const c = new YouTubeChat({ broadcastId, liveChatId: liveChatId ?? null, getToken: (force) => getTokenRef.current(force) });
     chatRef.current = c;
     const sync = () => {
       setMessages(c.getMessages());

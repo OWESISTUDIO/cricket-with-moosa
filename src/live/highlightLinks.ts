@@ -3,6 +3,7 @@ import { highlights } from '@/engine/highlights';
 import type { MatchEvent, MatchSetup } from '@/engine/types';
 import type { SnapshotHighlight } from './sync';
 import { youTubeVideoId } from './youtubeEmbed';
+import { canonicalId, canonicalText } from './inputLimits';
 
 /**
  * Highlights for viewers (item 93) — no server anywhere in this: the scorer's
@@ -11,7 +12,7 @@ import { youTubeVideoId } from './youtubeEmbed';
  *
  * The moment→second mapping, honestly: the phone knows when each ball was
  * scored (the match's `times`) and when its stream recording started (the
- * earliest main recording piece — the recording and the YouTube broadcast
+ * earliest recording piece — the recording and the YouTube broadcast
  * start together, from the same Go Live). A moment's second is the gap
  * between the two, less a few seconds of lead-in so the viewer lands just
  * BEFORE the shot, not after it. What this cannot know: YouTube's own
@@ -32,7 +33,7 @@ export interface HighlightSource {
   events: readonly MatchEvent[];
   /** When each event was scored on this phone (ms), lined up with `events`; 0/absent where unknown. */
   times?: readonly number[];
-  /** This phone's recordings of the match (the stream's own pieces). */
+  /** This phone's clean recordings of the match (their start anchors the stream timeline). */
   recordings?: readonly Recording[];
   /** Where the match is live on video (YouTube, Facebook), when it is. */
   watch?: [string, string];
@@ -48,11 +49,11 @@ export function snapshotHighlights(src: HighlightSource): SnapshotHighlight[] {
   if (!youTubeVideoId(src.watch?.[0])) return [];
   const ms = moments(src.setup, src.events, src.times ? [...src.times] : undefined);
   if (!ms.length) return [];
-  const names = new Map(src.setup.teams.flatMap((t) => t.players.map((p) => [p.id, p.name] as const)));
-  const name = (id: string | null | undefined) => names.get(id ?? '') ?? 'Player';
-  // The video's second 0: when the main recording started. Clean pieces are
-  // the parallel camera-only recording of the same stream, so either kind
-  // anchors the same timeline; the earliest piece is the start.
+  const names = new Map(src.setup.teams.flatMap((t) => t.players.map((p) => [canonicalId(p.id), p.name] as const)));
+  const name = (id: string | null | undefined) => canonicalText(names.get(canonicalId(id))) || 'Player';
+  // The video's second 0: when recording started alongside the broadcast.
+  // The clean local recording and the YouTube stream start together, so the
+  // earliest piece anchors the same timeline (legacy pieces included).
   const starts = (src.recordings ?? []).map((r) => r.start).filter((s) => s > 0);
   const anchor = starts.length ? Math.min(...starts) : null;
   return ms.slice(-MAX_HIGHLIGHTS).map((m) => {
@@ -63,8 +64,14 @@ export function snapshotHighlights(src: HighlightSource): SnapshotHighlight[] {
           ? `${name(m.batter)} hits ${name(m.bowler)} for four.`
           : `${name(m.out ?? m.batter)} out — wicket for ${name(m.bowler)}.`;
     // Before the anchor = before the stream: not in the video, no second.
-    const t = anchor !== null && m.at >= anchor ? Math.max(0, Math.round((m.at - anchor) / 1000) - HIGHLIGHT_LEAD_SECONDS) : undefined;
-    return { kind: m.kind, over: m.over, text, ...(t !== undefined ? { t } : {}) };
+    // A second past a day (an old recording piece anchoring a match resumed
+    // much later) is not a place in this video either: isSnapshot rejects
+    // t > 86400, and one such highlight poisoned the WHOLE snapshot.
+    const rawT = anchor !== null && m.at >= anchor ? Math.max(0, Math.round((m.at - anchor) / 1000) - HIGHLIGHT_LEAD_SECONDS) : undefined;
+    const t = rawT !== undefined && rawT <= 86_400 ? rawT : undefined;
+    // Two long (120-char) player names made a >200-char line, which
+    // isSnapshot also rejects wholesale: cap the line, keep the score.
+    return { kind: m.kind, over: m.over.slice(0, 8), text: text.slice(0, 200), ...(t !== undefined ? { t } : {}) };
   });
 }
 
@@ -79,5 +86,5 @@ export function derivedHighlights(setup: MatchSetup, events: readonly MatchEvent
   return highlights(setup, events)
     .filter((m) => m.kind === 'four' || m.kind === 'six' || m.kind === 'wicket')
     .slice(-MAX_HIGHLIGHTS)
-    .map((m) => ({ kind: m.kind as SnapshotHighlight['kind'], over: m.over, text: m.text }));
+    .map((m) => ({ kind: m.kind as SnapshotHighlight['kind'], over: m.over.slice(0, 8), text: m.text.slice(0, 200) }));
 }

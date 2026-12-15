@@ -1,5 +1,6 @@
 import { summaryText } from '@/engine/summary';
 import type { MatchEvent, MatchState } from '@/engine/types';
+import { canonicalTrim } from './inputLimits';
 
 /**
  * The viewer's WhatsApp share (item 90): the same score text the organizer
@@ -15,8 +16,8 @@ export function viewerShareText(state: MatchState, liveLink: string, youTubeUrl?
   // summaryText always ends with the "_Cricket with Moosa_" footer; the
   // links belong above it, where a forwarded message keeps them tappable.
   const footer = lines.pop() ?? '';
-  if (youTubeUrl) lines.push('', `▶️ Watch on YouTube: ${youTubeUrl}`);
-  lines.push('', `📺 Live score: ${liveLink}`);
+  if (youTubeUrl && canonicalTrim(youTubeUrl)) lines.push('', `▶️ Watch on YouTube: ${canonicalTrim(youTubeUrl)}`);
+  if (canonicalTrim(liveLink)) lines.push('', `📺 Live score: ${canonicalTrim(liveLink)}`);
   lines.push('', footer);
   return lines.join('\n');
 }

@@ -12,6 +12,8 @@
  * to the renderers, and the UI says so where it happens.
  */
 
+import { canonicalColour } from '@/live/inputLimits';
+
 export interface Rgb {
   r: number;
   g: number;
@@ -19,8 +21,11 @@ export interface Rgb {
 }
 
 export function hexToRgb(hex: string): Rgb | null {
-  const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
-  if (!m) return null;
+  // #111, rgb(17,17,17), hsl(…) and named colours are the same kit colour.
+  const m = /^#([0-9a-f]{6})([0-9a-f]{2})?$/i.exec(canonicalColour(hex));
+  // A fully transparent colour has no kit colour to clash; a partial
+  // alpha still reads as its RGB on the bar.
+  if (!m || m[2] === '00') return null;
   const n = parseInt(m[1] as string, 16);
   return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
 }

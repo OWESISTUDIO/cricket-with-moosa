@@ -1,8 +1,8 @@
 import { BROKERS } from './brokers';
 import { MqttClient } from './mqtt';
 import { randomId } from './random';
-import { isTeamPage, type TeamPage } from './teamPage';
-import { fitsPayload, isCode, keepNewest } from './inputLimits';
+import { cleanTeamPage, isTeamPage, type TeamPage } from './teamPage';
+import { fitsPayload, isCode, keepNewest, canonicalCode, nameKeyOf , parseJsonText} from './inputLimits';
 
 /**
  * Team search by NAME (item 87) — the viewer types part of a name and gets
@@ -20,7 +20,7 @@ const TEAMS_ALL = 'cricketwithmoosa/v1/team/+';
 /** A busy broker must not grow the list without bound (the tournament directory's cap, doubled for smaller pages). */
 const MAX_TEAMS = 120;
 
-const norm = (s: string): string => s.trim().toLowerCase().replace(/\s+/g, ' ');
+const norm = (s: string): string => nameKeyOf(s);
 
 /**
  * How well a team name fits a typed query: 0 = the whole name, 1 = the name
@@ -58,6 +58,7 @@ export function matchTeams(pages: readonly TeamPage[], query: string, limit = 20
  */
 export function watchTeamDirectory(onPages: (pages: TeamPage[]) => void, onConnected?: (connected: boolean) => void): () => void {
   const pages = new Map<string, TeamPage>();
+  let active = true;
   const up = new Set<number>();
   const emit = () => onPages([...pages.values()].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, MAX_TEAMS));
   const clients = BROKERS.map(
@@ -66,11 +67,13 @@ export function watchTeamDirectory(onPages: (pages: TeamPage[]) => void, onConne
         url,
         clientId: randomId('cwm-ts'),
         onStatus: (connected) => {
+          if (!active) return;
           if (connected) up.add(i);
           else up.delete(i);
           onConnected?.(up.size > 0);
         },
         onMessage: (topic, payload) => {
+          if (!active) return;
           const code = topic.split('/').pop() ?? '';
           if (!isCode(code) || topic !== `cricketwithmoosa/v1/team/${code}` || !fitsPayload(payload, 60_000)) return;
           if (!payload) {
@@ -78,8 +81,10 @@ export function watchTeamDirectory(onPages: (pages: TeamPage[]) => void, onConne
             return;
           }
           try {
-            const parsed: unknown = JSON.parse(payload);
-            if (!isTeamPage(parsed) || parsed.code !== code) return;
+            const parsed: unknown = parseJsonText(payload);
+            if (!isTeamPage(parsed) || canonicalCode(parsed.code) !== code) return;
+            cleanTeamPage(parsed);
+            parsed.code = code;
             if (keepNewest(pages, code, parsed, MAX_TEAMS)) emit();
           } catch {
             // Anything malformed on a public broker is ignored.
@@ -89,6 +94,7 @@ export function watchTeamDirectory(onPages: (pages: TeamPage[]) => void, onConne
   );
   for (const c of clients) c.subscribe(TEAMS_ALL);
   return () => {
+    active = false;
     for (const c of clients) c.close();
   };
 }

@@ -6,6 +6,7 @@ import { oversText } from '@/engine/replay';
 import type { MatchState } from '@/engine/types';
 import type { StoredMatch } from '@/store/matches';
 import { Card, Segmented } from '@/ui/kit';
+import { useOpenClaim } from '@/ui/MatchCards';
 import { Text } from '@/ui/Text';
 import { radius, space, useColors } from '@/ui/tokens';
 
@@ -15,6 +16,7 @@ import { radius, space, useColors } from '@/ui/tokens';
  */
 export function MatchPlayers({ match, state }: { match: StoredMatch; state: MatchState }) {
   const c = useColors();
+  const claimOpen = useOpenClaim(); // 34C: player-row double-push
   const [team, setTeam] = useState<0 | 1>(state.current.batting);
   const bpo = state.setup.rules.ballsPerOver;
   const batInn = state.innings.find((i) => i.batting === team && i.order.length > 0);
@@ -41,7 +43,7 @@ export function MatchPlayers({ match, state }: { match: StoredMatch; state: Matc
           return (
             <Pressable accessibilityRole="button" accessibilityLabel={p.name}
               key={p.id}
-              onPress={() => router.push(`/player/${encodeURIComponent(p.name)}?match=${match.setup.id}` as never)}
+              onPress={() => { if (claimOpen()) router.push(`/player/${encodeURIComponent(p.name)}?match=${match.setup.id}` as never); }}
               style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: space(4), paddingVertical: 12, borderTopWidth: i ? 1 : 0, borderTopColor: c.line, backgroundColor: pressed ? c.surface2 : 'transparent' })}
             >
               <View style={{ width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', backgroundColor: colour }}>
