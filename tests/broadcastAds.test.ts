@@ -26,22 +26,29 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
     },
   },
 }));
+const deletedFiles: string[] = [];
 vi.mock('expo-file-system', () => ({
   Directory: class {
     uri = 'file:///doc/broadcast-ads';
     constructor(..._args: unknown[]) {}
+    create(): void {}
   },
   File: class {
     uri = '';
-    constructor(..._args: unknown[]) {}
+    constructor(...args: unknown[]) {
+      this.uri = typeof args[0] === 'string' ? args[0] : `file:///doc/broadcast-ads/${String(args[1])}`;
+    }
     copy(): void {}
-    delete(): void {}
+    delete(): void {
+      deletedFiles.push(this.uri);
+    }
   },
   Paths: { document: {} },
 }));
 
 beforeEach(() => {
   disk.clear();
+  deletedFiles.length = 0;
   getCalls = 0;
   failNextGet = false;
   vi.resetModules();
@@ -84,14 +91,16 @@ describe('loadBroadcastAds — a failed read must stay retryable', () => {
     expect(getCalls).toBe(2);
   });
 
-  it('malformed saved JSON is retryable once the data is fixed', async () => {
+  it('malformed saved JSON recovers empty and is set aside, not retryable forever', async () => {
+    // Pass 19D: damaged JSON never fixes itself; staying unloaded meant
+    // no ad/ticker change ever persisted again. Recover like
+    // teams/tournaments do, keeping the damaged text aside.
     disk.set(KEY, '{not json');
     const store = await import('../src/store/broadcastAds');
     await store.loadBroadcastAds();
-    disk.set(KEY, JSON.stringify({ tickerOn: true, tickerText: 'Fixed', tickerPos: 'bottom', ads: [] }));
-    await store.loadBroadcastAds();
-    expect(store.getBroadcastAds().tickerText).toBe('Fixed');
-    expect(getCalls).toBe(2);
+    store.setTicker({ tickerText: 'Recovered' });
+    await vi.waitFor(() => expect(JSON.parse(disk.get(KEY) ?? '{}').tickerText).toBe('Recovered'));
+    expect([...disk.keys()].some((k) => k.startsWith(`${KEY}:damaged`))).toBe(true);
   });
 
   it('migrates a stored old-default ticker (with a phone number) to the new generic default', async () => {
@@ -141,9 +150,107 @@ describe('graphic sounds — the stream whooshes toggle', () => {
     await store.loadBroadcastAds();
     store.setGraphicSoundsOn(false);
     expect(store.getBroadcastAds().graphicSoundsOn).toBe(false);
+    await Promise.resolve(); // writes are serialised through a chain
     const saved = JSON.parse(disk.get(KEY) ?? '{}') as { graphicSoundsOn?: unknown };
     expect(saved.graphicSoundsOn).toBe(false);
     store.setGraphicSoundsOn(true);
     expect(store.getBroadcastAds().graphicSoundsOn).toBe(true);
+  });
+});
+
+
+describe('a setter before the load lands (pass 13D)', () => {
+  it('never wipes the saved ads, and the early change wins over the saved value', async () => {
+    disk.set(
+      KEY,
+      JSON.stringify({
+        tickerOn: false,
+        tickerText: 'Saved ticker',
+        tickerPos: 'bottom',
+        ads: [{ id: 'a1', name: 'A', kind: 'image', uri: 'file:///a.png' }],
+      }),
+    );
+    const store = await import('../src/store/broadcastAds');
+    // A remote cam order's ticker arrives before the load has run.
+    store.setTicker({ tickerOn: true, tickerText: 'Remote ticker', tickerPos: 'top', tickerSpot: null });
+    await store.loadBroadcastAds();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(store.getBroadcastAds().ads).toHaveLength(1);
+    expect(store.getBroadcastAds().tickerText).toBe('Remote ticker');
+    const saved = JSON.parse(disk.get(KEY) ?? '{}') as { ads?: unknown[]; tickerText?: unknown };
+    expect(saved.ads).toHaveLength(1);
+    expect(saved.tickerText).toBe('Remote ticker');
+  });
+
+  it('drops stored ads without a name/kind and non-finite spots', async () => {
+    disk.set(
+      KEY,
+      JSON.stringify({
+        tickerOn: true,
+        tickerText: 'T',
+        tickerPos: 'bottom',
+        tickerSpot: { x: null, y: 0.5 },
+        ads: [
+          { id: 'a1', uri: 'file:///a.png' },
+          { id: 'a2', name: 'B', kind: 'video', uri: 'file:///b.mp4' },
+        ],
+      }),
+    );
+    const store = await import('../src/store/broadcastAds');
+    await store.loadBroadcastAds();
+    expect(store.getBroadcastAds().ads.map((a) => a.id)).toEqual(['a2']);
+    expect(store.getBroadcastAds().tickerSpot).toBeNull();
+  });
+});
+
+describe('ads list before the load lands (pass 14D)', () => {
+  it('an add after a failed read unions with the saved ads instead of wiping them', async () => {
+    disk.set(KEY, JSON.stringify({
+      tickerOn: false, tickerText: 'T', tickerPos: 'bottom',
+      ads: [{ id: 'a1', name: 'A', kind: 'image', uri: 'file:///doc/broadcast-ads/a1.png' }],
+    }));
+    failNextGet = true;
+    const store = await import('../src/store/broadcastAds');
+    await store.addBroadcastAd({ name: 'New sponsor', kind: 'video', uri: 'file:///picked/clip.mp4' });
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    const ids = store.getBroadcastAds().ads.map((a) => a.id);
+    expect(ids).toContain('a1');
+    expect(ids).toHaveLength(2);
+    const saved = JSON.parse(disk.get(KEY) ?? '{}') as { ads?: { id: string }[] };
+    expect(saved.ads?.map((a) => a.id)).toContain('a1');
+    expect(saved.ads).toHaveLength(2);
+  });
+
+  it('a remove before the load does not wipe the saved ads it never saw', async () => {
+    disk.set(KEY, JSON.stringify({
+      tickerOn: false, tickerText: 'T', tickerPos: 'bottom',
+      ads: [{ id: 'a1', name: 'A', kind: 'image', uri: 'file:///doc/broadcast-ads/a1.png' }],
+    }));
+    const store = await import('../src/store/broadcastAds');
+    store.removeBroadcastAd('a1');
+    await store.loadBroadcastAds();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(store.getBroadcastAds().ads.map((a) => a.id)).toEqual(['a1']);
+  });
+
+  it('removing an ad never deletes a file outside the ads folder', async () => {
+    disk.set(KEY, JSON.stringify({
+      tickerOn: false, tickerText: 'T', tickerPos: 'bottom',
+      ads: [
+        { id: 'evil', name: 'E', kind: 'image', uri: 'file:///doc/broadcast-ads/../secret.png' },
+        { id: 'sibling', name: 'S', kind: 'image', uri: 'file:///doc/broadcast-ads2/x.png' },
+        { id: 'real', name: 'R', kind: 'image', uri: 'file:///doc/broadcast-ads/real.png' },
+      ],
+    }));
+    const store = await import('../src/store/broadcastAds');
+    await store.loadBroadcastAds();
+    store.removeBroadcastAd('evil');
+    store.removeBroadcastAd('sibling');
+    store.removeBroadcastAd('real');
+    expect(deletedFiles).toEqual(['file:///doc/broadcast-ads/real.png']);
   });
 });

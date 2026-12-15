@@ -343,3 +343,15 @@ describe('watchLive — newest-wins still works, far-future snapshots blocked', 
     expect(seen).toHaveLength(0);
   });
 });
+
+describe('isSnapshot string bounds (pass 16D)', () => {
+  it('rejects unbounded title, team name, setup id and team colours', () => {
+    const base = snapshot();
+    expect(isSnapshot(base)).toBe(true);
+    expect(isSnapshot({ ...base, setup: { ...base.setup, title: 'x'.repeat(201) } })).toBe(false);
+    expect(isSnapshot({ ...base, setup: { ...base.setup, id: 'x'.repeat(129) } })).toBe(false);
+    const teams = [{ ...base.setup.teams[0], name: 'x'.repeat(121) }, base.setup.teams[1]] as typeof base.setup.teams;
+    expect(isSnapshot({ ...base, setup: { ...base.setup, teams } })).toBe(false);
+    expect(isSnapshot({ ...base, teamColours: ['x'.repeat(33), '#222222'] })).toBe(false);
+  });
+});

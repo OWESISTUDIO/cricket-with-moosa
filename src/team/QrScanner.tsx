@@ -2,6 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { useRef } from 'react';
 import { Pressable, View, useWindowDimensions, type ViewStyle } from 'react-native';
+import { markBack } from '@/ui/backClaim';
 import { Text } from '@/ui/Text';
 
 /**
@@ -44,7 +45,7 @@ export function QrScanner({ onCode, onClose, fill }: { onCode: (text: string) =>
     return (
       <View style={{ height: 320, borderRadius: 18, overflow: 'hidden', backgroundColor: '#000' }}>
         {camera}
-        <Pressable onPress={onClose} style={{ position: 'absolute', top: 10, right: 10, backgroundColor: 'rgba(0,0,0,0.6)', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 999 }}>
+        <Pressable onPress={() => { markBack(); onClose(); }} style={{ position: 'absolute', top: 10, right: 10, backgroundColor: 'rgba(0,0,0,0.6)', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 999 }}>
           <Text style={{ color: '#FFF', fontWeight: '700' }}>Close</Text>
         </Pressable>
       </View>

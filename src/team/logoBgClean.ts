@@ -80,7 +80,7 @@ async function cleanOnNative(uri: string): Promise<string> {
 export async function cleanStoredLogos(): Promise<{ teams: number; ads: number }> {
   const done = { teams: 0, ads: 0 };
   try {
-    const { allTeams, updateTeam } = await import('./teams');
+    const { allTeams, setTeamLogo } = await import('./teams');
     for (const team of allTeams()) {
       if (!needsLogoCleaning(team.logoUrl)) continue;
       const cleaned = await cleanLogoBackground(team.logoUrl);
@@ -89,7 +89,7 @@ export async function cleanStoredLogos(): Promise<{ teams: number; ads: number }
       // team's own folder so it survives a cache clear. A data: result (web)
       // is stored as-is.
       const durable = await durableCleanedUri(cleaned, 'team-logos');
-      await updateTeam(team.id, { name: team.name, logoUrl: durable });
+      await setTeamLogo(team.id, durable);
       done.teams += 1;
     }
   } catch {

@@ -2,8 +2,9 @@ import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
-import { useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Pressable, View } from 'react-native';
+import { markBack } from './backClaim';
 import { BottomSheet } from './Sheet';
 import { Text } from './Text';
 import { radius, space, useColors } from './tokens';
@@ -99,12 +100,25 @@ export function CreateSheet() {
   const c = useColors();
   const visible = useCreateSheetOpen();
   const [choice, setChoice] = useState<Choice>('match');
+  // Continue claims once: the sheet closes on the first tap but stays
+  // tappable through its closing animation, so a double tap pushed
+  // the create screen twice. Reset when the sheet opens again.
+  const wentRef = useRef(false);
   // Closing always resets the choice, so the sheet opens on New Match every time.
   const close = () => {
+    // Close claims too: Close-then-Continue through the closing
+    // sheet pushed a create screen the user had just cancelled.
+    wentRef.current = true;
+    markBack(); // 34C: X-close double tap fell through to Back underneath
     setChoice('match');
     closeCreateSheet();
   };
+  useEffect(() => {
+    if (visible) wentRef.current = false;
+  }, [visible]);
   const go = () => {
+    if (wentRef.current) return;
+    wentRef.current = true;
     close();
     router.push(choice === 'match' ? '/new' : '/tournaments/new');
   };

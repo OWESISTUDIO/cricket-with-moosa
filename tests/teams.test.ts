@@ -86,13 +86,12 @@ describe('mergeTeams', () => {
     expect(merged.captain).toBe('Ali');
   });
 
-  it('drops a captain who left the team', async () => {
+  it('keeps the captain when the merge carries none, drops an explicitly given non-player', async () => {
     const { mergeTeams } = await loadStore();
-    const merged = mergeTeams(
-      { id: '1', name: 'Royal XI', colour: '#111', players: ['Moosa'], captain: 'Moosa', updatedAt: 1 },
-      { name: 'Royal XI', players: ['Ali'] },
-    );
-    expect(merged.captain).toBeUndefined();
+    const existing = { id: '1', name: 'Royal XI', colour: '#111', players: ['Moosa'], captain: 'Moosa', updatedAt: 1 };
+    // The match-setup upsert never carries a captain: omission is not a clear.
+    expect(mergeTeams(existing, { name: 'Royal XI', players: ['Ali'] }).captain).toBe('Moosa');
+    expect(mergeTeams(existing, { name: 'Royal XI', players: ['Ali'], captain: 'Zain' }).captain).toBeUndefined();
   });
 });
 

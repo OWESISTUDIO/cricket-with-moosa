@@ -66,6 +66,45 @@ describe('extras', () => {
     expect(inn.batters.find((b) => b.player === 'A1')?.balls).toBe(0);
   });
 
+  it('wide to the boundary: 5 wides, no legal ball, strike stays, batter untouched', () => {
+    const st = play(setup(), [open, ball(4, { extra: 'wide' })]);
+    const inn = st.current;
+    expect(inn.runs).toBe(5);
+    expect(inn.extras.wide).toBe(5);
+    expect(inn.legalBalls).toBe(0);
+    expect(inn.striker).toBe('A1'); // boundary: batters never crossed
+    expect(inn.batters.find((b) => b.player === 'A1')).toMatchObject({ runs: 0, balls: 0, fours: 0 });
+    expect(inn.bowlers[0]).toMatchObject({ runs: 5, balls: 0, wides: 1 });
+    expect(inn.thisOver[0]).toMatchObject({ label: 'Wd+4', legal: false });
+  });
+
+  it('wide with runs run: strike follows the runs actually run', () => {
+    // 1, 2, 3 run after the wide: totals 2, 3, 4 wides; cross on odd runs run only.
+    const one = play(setup(), [open, ball(1, { extra: 'wide' })]).current;
+    expect(one).toMatchObject({ runs: 2, striker: 'A2' });
+    const two = play(setup(), [open, ball(2, { extra: 'wide' })]).current;
+    expect(two).toMatchObject({ runs: 3, striker: 'A1' });
+    const three = play(setup(), [open, ball(3, { extra: 'wide' })]).current;
+    expect(three).toMatchObject({ runs: 4, striker: 'A2' });
+    expect(three.extras.wide).toBe(4);
+    expect(three.legalBalls).toBe(0);
+  });
+
+  it('a wide is never recorded as a boundary', () => {
+    const base = replay(setup(), [open]);
+    expect(problemWith(base, ball(4, { extra: 'wide', boundary: true }))).toMatch(/wide/);
+    expect(problemWith(base, ball(4, { extra: 'wide' }))).toBeNull();
+  });
+
+  it('no-ball to the boundary off the bat: 5 total, batter gets the four', () => {
+    const st = play(setup(), [open, ball(4, { extra: 'noball', boundary: true })]);
+    const inn = st.current;
+    expect(inn.runs).toBe(5);
+    expect(inn.legalBalls).toBe(0);
+    expect(inn.striker).toBe('A1');
+    expect(inn.thisOver[0]).toMatchObject({ label: 'Nb+4', legal: false });
+  });
+
   it('no-ball off the bat: batter scores and faces, bowler charged, next ball free hit', () => {
     const st = play(setup(), [open, ball(4, { extra: 'noball', boundary: true })]);
     const inn = st.current;

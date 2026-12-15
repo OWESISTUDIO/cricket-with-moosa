@@ -3,6 +3,8 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { useRef, useState } from 'react';
 import { Modal, PanResponder, Pressable, View, type LayoutChangeEvent } from 'react-native';
 import { readableOn } from '@/design/themes';
+import { markBack } from './backClaim';
+import { OpenAbsorb } from './Sheet';
 import { Text, TextInput } from './Text';
 import { radius, space, useColors } from './tokens';
 
@@ -121,8 +123,8 @@ export function ColorPicker({ value, presets, onChange }: { value: string; prese
         </Pressable>
       </View>
 
-      <Modal visible={open} transparent animationType="fade" onRequestClose={() => setOpen(false)}>
-        <View style={{ flex: 1, backgroundColor: 'rgba(10,10,12,0.6)', justifyContent: 'center', alignItems: 'center', padding: space(5) }}>
+      <Modal visible={open} transparent animationType="fade" onRequestClose={() => { markBack(); setOpen(false); }}>
+        <View pointerEvents={open ? 'auto' : 'none'} style={{ flex: 1, backgroundColor: 'rgba(10,10,12,0.6)', justifyContent: 'center', alignItems: 'center', padding: space(5) }}>
           <View style={{ width: '100%', maxWidth: 420, backgroundColor: c.surface, borderRadius: radius.xl, padding: space(5), gap: space(4) }}>
             <Text style={{ fontWeight: '800', fontSize: 20 }}>Pick a colour</Text>
             <View style={{ height: 70, borderRadius: radius.lg, backgroundColor: current, alignItems: 'center', justifyContent: 'center' }}>
@@ -155,12 +157,13 @@ export function ColorPicker({ value, presets, onChange }: { value: string; prese
               />
             </View>
             <View style={{ flexDirection: 'row', gap: 10 }}>
-              <Pressable accessibilityRole="button" accessibilityLabel="Cancel" onPress={() => setOpen(false)} style={{ flex: 1, paddingVertical: 14, borderRadius: radius.pill, backgroundColor: c.surface2, alignItems: 'center' }}>
+              <Pressable accessibilityRole="button" accessibilityLabel="Cancel" onPress={() => { markBack(); setOpen(false); }} style={{ flex: 1, paddingVertical: 14, borderRadius: radius.pill, backgroundColor: c.surface2, alignItems: 'center' }}>
                 <Text style={{ fontWeight: '700' }}>Cancel</Text>
               </Pressable>
               <Pressable accessibilityRole="button" accessibilityLabel="Use this colour"
                 onPress={() => {
                   onChange(current);
+                  markBack();
                   setOpen(false);
                 }}
                 style={{ flex: 1, paddingVertical: 14, borderRadius: radius.pill, backgroundColor: c.primary, alignItems: 'center' }}
@@ -169,6 +172,7 @@ export function ColorPicker({ value, presets, onChange }: { value: string; prese
               </Pressable>
             </View>
           </View>
+          <OpenAbsorb open={open} />
         </View>
       </Modal>
     </>

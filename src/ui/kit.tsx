@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { Image } from 'expo-image';
 import { artFor, Spot } from './Art';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -118,6 +118,10 @@ export function Button({
 }) {
   const c = useColors();
   const [busy, setBusy] = useState(false);
+  // Synchronous twin of busy: state lands after render, so a fast double
+  // tap used to run onPress twice before disabled ever applied — the
+  // exact double action this button promises to prevent.
+  const busyRef = useRef(false);
   const bg = { primary: c.primary, secondary: c.surface, danger: c.danger, ghost: 'transparent' }[tone];
   const fg = { primary: c.onPrimary, secondary: c.text, danger: readableOn(c.danger), ghost: c.primary }[tone];
   const off = disabled === true || busy;
@@ -127,10 +131,26 @@ export function Button({
       accessibilityState={{ disabled: off, busy }}
       disabled={off}
       onPress={() => {
-        const r = onPress();
-        if (r instanceof Promise) {
+        if (busyRef.current) return;
+        busyRef.current = true;
+        let r: unknown;
+        try {
+          r = onPress();
+        } catch (e) {
+          busyRef.current = false;
+          throw e;
+        }
+        if (r && typeof (r as { then?: unknown }).then === 'function') {
           setBusy(true);
-          void r.finally(() => setBusy(false));
+          // then(cleanup, cleanup), not finally(): a finally() chain
+          // re-rejects with the handler's error and nobody holds it, so
+          // every failed async tap also fired an unhandled rejection.
+          void Promise.resolve(r as Promise<unknown>).then(
+            () => { busyRef.current = false; setBusy(false); },
+            () => { busyRef.current = false; setBusy(false); },
+          );
+        } else {
+          busyRef.current = false;
         }
       }}
       style={({ pressed }) => [
@@ -181,10 +201,12 @@ export function Choice<T extends string | number>({
   options,
   value,
   onChange,
+  disabled,
 }: {
   options: { value: T; label: string }[];
   value: T;
   onChange: (v: T) => void;
+  disabled?: boolean;
 }) {
   const c = useColors();
   return (
@@ -195,9 +217,11 @@ export function Choice<T extends string | number>({
           <Pressable accessibilityLabel={o.label}
             key={String(o.value)}
             accessibilityRole="radio"
-            accessibilityState={{ selected: on }}
+            accessibilityState={{ selected: on, disabled: !!disabled }}
+            disabled={disabled}
             onPress={() => onChange(o.value)}
             style={{
+              opacity: disabled ? 0.55 : 1,
               paddingHorizontal: 14,
               paddingVertical: 9,
               borderRadius: radius.pill,
@@ -291,7 +315,7 @@ export function TeamDot({ name, colour, size = 40, logoUrl }: { name: string; co
 }
 
 /** Pill tabs: Overview / Scorecard / Commentary. */
-export function Segmented<T extends string>({ options, value, onChange }: { options: { value: T; label: string }[]; value: T; onChange: (v: T) => void }) {
+export function Segmented<T extends string>({ options, value, onChange, disabled }: { options: { value: T; label: string }[]; value: T; onChange: (v: T) => void; disabled?: boolean }) {
   const c = useColors();
   return (
     // One track with the choice lit inside it; labels always stay on one line.
@@ -302,9 +326,10 @@ export function Segmented<T extends string>({ options, value, onChange }: { opti
           <Pressable accessibilityLabel={o.label}
             key={o.value}
             accessibilityRole="tab"
-            accessibilityState={{ selected: on }}
+            accessibilityState={{ selected: on, disabled: !!disabled }}
+            disabled={disabled}
             onPress={() => onChange(o.value)}
-            style={{ flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 9, paddingHorizontal: 4, borderRadius: radius.pill, backgroundColor: on ? c.primary : 'transparent' }}
+            style={{ flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 9, paddingHorizontal: 4, borderRadius: radius.pill, backgroundColor: on ? c.primary : 'transparent', opacity: disabled ? 0.55 : 1 }}
           >
             <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7} style={{ color: on ? c.onPrimary : c.text, fontWeight: on ? '800' : '600', fontSize: 13 }}>
               {o.label}

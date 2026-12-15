@@ -168,6 +168,7 @@ describe('owner applies two-camera commands', () => {
         undo: async () => {
           log.push('undo');
           n -= 1;
+          return null;
         },
         camera: (ask: string) => log.push(`cam ${ask}`),
         suggestSpeed: (speedKmh: number, confidence: string, at: number) => log.push(`speed ${String(speedKmh)} ${confidence} ${String(at)}`),

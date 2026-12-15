@@ -1,4 +1,4 @@
-import Svg, { Circle, Defs, Ellipse, G, LinearGradient, Path, Rect, Stop } from 'react-native-svg';
+import Svg, { Circle, Ellipse, G, Path, Rect } from 'react-native-svg';
 
 /**
  * The Gemini home header mark: a red cricket ball with broad red motion swooshes
@@ -49,19 +49,13 @@ export function RedBallMark({ width = 82, height = 48 }: { width?: number; heigh
 export function BatBallMark({ width = 112, height = 112 }: { width?: number; height?: number }) {
   return (
     <Svg width={width} height={height} viewBox="0 0 120 120" accessibilityLabel="Bat and ball">
-      <Defs>
-        <LinearGradient id="batShade" x1="0" y1="0" x2="1" y2="0">
-          <Stop offset="0%" stopColor="#101B3A" stopOpacity="0.9" />
-          <Stop offset="40%" stopColor="#101B3A" stopOpacity="0" />
-        </LinearGradient>
-      </Defs>
       {/* Bat: handle + blade, leaning steeply diagonal, navy-edged. */}
       <G transform="rotate(55 55 58)">
         <Rect x={49} y={2} width={12} height={26} rx={4} fill="#FFFFFF" stroke="#101B3A" strokeWidth={2.5} />
         <Rect x={40} y={26} width={30} height={72} rx={9} fill="#FFFFFF" stroke="#101B3A" strokeWidth={3} />
-        {/* Navy shading down the bat's left edge. */}
-        <Rect x={40} y={26} width={10} height={72} rx={5} fill="url(#batShade)" />
-        <Rect x={40} y={26} width={30} height={7} fill="#E8E8E8" />
+        {/* Clean spine line only — the old navy shade + grey band made the blade
+            read as cut/chipped (FAISAL). */}
+        <Rect x={52} y={32} width={3} height={58} rx={1.5} fill="#D9DEE8" />
       </G>
       {/* Ball at the bat's lower end: white with red swirl seams. */}
       <Circle cx={80} cy={88} r={24} fill="#FFFFFF" stroke="#C8102E" strokeWidth={1.5} />

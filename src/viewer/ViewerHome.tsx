@@ -3,10 +3,12 @@ import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert, Linking, Pressable, View } from 'react-native';
 import { Screen } from '@/ui/kit';
 import { AppHeader } from '@/ui/AppHeader';
+import { useOpenClaim } from '@/ui/MatchCards';
+import { markBack } from '@/ui/backClaim';
 import { Rise, Squish } from '@/ui/Motion';
 import { installUpdate, useUpdate } from '@/update/useUpdate';
 import { Text } from '@/ui/Text';
@@ -41,6 +43,10 @@ export function ViewerHome() {
   // genuinely lists a newer build (the quiet manual check lives in Settings).
   const { update } = useUpdate();
   const [installing, setInstalling] = useState(false);
+  // Synchronous twin: `installing` state lands after render, so a fast
+  // double tap opened the no-checksum URL twice (and stacked two
+  // blocked alerts on the checksum path).
+  const installingRef = useRef(false);
   const prefs = useViewerPrefs();
   // The public live list (the same one the Watch tab shows) and the followed
   // team's published page — the two things the team card is made of.
@@ -60,7 +66,9 @@ export function ViewerHome() {
   const others = otherLiveCards(cards, teamLive?.code);
 
   const onUpdateTap = async () => {
-    if (!update || installing) return;
+    if (!update || installingRef.current) return;
+    installingRef.current = true;
+    try {
     if (!update.sha256) {
       void Linking.openURL(update.url);
       return;
@@ -74,7 +82,14 @@ export function ViewerHome() {
         result.reason === 'mismatch'
           ? 'The downloaded file did not match the published checksum, so it was not installed. Please try again later.'
           : 'The update could not be checked before installing, so it was not opened. Check your connection and try again.',
+        [{ text: 'OK', onPress: () => markBack() }], // 35C: alert-dismiss fallthrough
       );
+    }
+    } finally {
+      // Hold the claim a second (36C): the no-checksum path returned
+      // synchronously after void openURL, releasing the ref before the
+      // double tap's second tap — the browser opened twice.
+      setTimeout(() => { installingRef.current = false; }, 1000);
     }
   };
 
@@ -84,6 +99,7 @@ export function ViewerHome() {
   // tile has no flow to stand on yet — a finished match leaves the public list
   // the moment it ends (its card is unpublished), so there is no code-free
   // results list to open. Tournaments takes the full-width second row instead.
+  const claimTile = useOpenClaim();
   const tiles: { icon: keyof typeof Ionicons.glyphMap; label: string; go: () => void }[] = [
     { icon: 'play-circle', label: 'Watch Live', go: () => router.replace('/viewer' as never) },
     { icon: 'people', label: 'My Team', go: () => router.replace('/viewer/team' as never) },
@@ -123,7 +139,7 @@ export function ViewerHome() {
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={`Watch ${teamPage?.name ?? 'your team'} live`}
-              onPress={() => router.push(`/live/${teamLive.code}` as never)}
+              onPress={() => { if (claimTile()) router.push(`/live/${teamLive.code}` as never); }}
               style={{ backgroundColor: c.surface, borderRadius: 18, borderWidth: 1, borderColor: c.line, padding: 14, gap: 5, shadowColor: '#000', shadowOpacity: 0.18, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 4 }}
             >
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
@@ -146,7 +162,7 @@ export function ViewerHome() {
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={`My team ${teamPage.name}`}
-              onPress={() => router.replace('/viewer/team' as never)}
+              onPress={() => { if (claimTile()) router.replace('/viewer/team' as never); }}
               style={{ backgroundColor: c.surface, borderRadius: 18, borderWidth: 1, borderColor: c.line, padding: 14, gap: 5, shadowColor: '#000', shadowOpacity: 0.18, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 4 }}
             >
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
@@ -168,7 +184,7 @@ export function ViewerHome() {
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Follow your team"
-              onPress={() => router.replace('/viewer/team' as never)}
+              onPress={() => { if (claimTile()) router.replace('/viewer/team' as never); }}
               style={{ backgroundColor: c.surface, borderRadius: 18, borderWidth: 1, borderColor: c.line, padding: 14, gap: 4, shadowColor: '#000', shadowOpacity: 0.18, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 4 }}
             >
               <Text style={{ color: c.text, fontWeight: '800', fontSize: 15 }}>Follow your team</Text>
@@ -182,7 +198,7 @@ export function ViewerHome() {
           {rows.map((row, ri) => (
             <Rise key={ri} i={ri} style={{ flexDirection: 'row', gap: space(2) }}>
               {row.map((t) => (
-                <Pressable key={t.label} accessibilityRole="button" accessibilityLabel={t.label} onPress={t.go} style={{ flex: 1, backgroundColor: c.surface, borderRadius: 18, borderWidth: 1, borderColor: c.line, paddingVertical: 18, paddingHorizontal: 2, alignItems: 'center', gap: 8, shadowColor: '#000', shadowOpacity: 0.18, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 4 }}>
+                <Pressable key={t.label} accessibilityRole="button" accessibilityLabel={t.label} onPress={() => { if (claimTile()) t.go(); }} style={{ flex: 1, backgroundColor: c.surface, borderRadius: 18, borderWidth: 1, borderColor: c.line, paddingVertical: 18, paddingHorizontal: 2, alignItems: 'center', gap: 8, shadowColor: '#000', shadowOpacity: 0.18, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 4 }}>
                   <Ionicons name={t.icon} size={30} color={TILE_NAVY} />
                   <Text style={{ fontSize: 12, fontWeight: '700', color: c.text }} numberOfLines={1}>
                     {t.label}
@@ -204,7 +220,7 @@ export function ViewerHome() {
               key={card.code}
               accessibilityRole="button"
               accessibilityLabel={card.title}
-              onPress={() => router.push(`/live/${card.code}` as never)}
+              onPress={() => { if (claimTile()) router.push(`/live/${card.code}` as never); }}
               style={{ backgroundColor: c.surface, borderWidth: 1, borderColor: c.line, borderRadius: 18, paddingHorizontal: 14, paddingVertical: 11, gap: 3 }}
             >
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
@@ -220,7 +236,7 @@ export function ViewerHome() {
             </Pressable>
           ))}
           {cards.length > others.length + (teamLive ? 1 : 0) ? (
-            <Pressable accessibilityRole="button" accessibilityLabel="See all live matches" onPress={() => router.replace('/viewer' as never)} style={{ alignItems: 'center', paddingVertical: 6 }}>
+            <Pressable accessibilityRole="button" accessibilityLabel="See all live matches" onPress={() => { if (claimTile()) router.replace('/viewer' as never); }} style={{ alignItems: 'center', paddingVertical: 6 }}>
               <Text style={{ color: c.primary, fontWeight: '800', fontSize: 13.5 }}>See all live matches</Text>
             </Pressable>
           ) : null}

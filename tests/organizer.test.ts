@@ -62,11 +62,10 @@ function quick(id: string, a: string, b: string, aBalls: number[], bBalls: numbe
 }
 
 describe('storage guard maths', () => {
-  it('dual recording at 1080p writes the two native bitrates, about 4.05 GB an hour', () => {
-    expect(recordingBytesPerHour(1080)).toBe((4_500_000 * 2 * 3600) / 8);
-    expect(recordingBytesPerHour(1080) / 1e9).toBeCloseTo(4.05, 2);
-    expect(recordingBytesPerHour(720)).toBe((2_500_000 * 2 * 3600) / 8);
-    expect(recordingBytesPerHour(1080, 1)).toBe((4_500_000 * 3600) / 8);
+  it('the sole clean recording at 1080p writes one native bitrate, about 2.03 GB an hour', () => {
+    expect(recordingBytesPerHour(1080)).toBe((4_500_000 * 3600) / 8);
+    expect(recordingBytesPerHour(1080) / 1e9).toBeCloseTo(2.03, 2);
+    expect(recordingBytesPerHour(720)).toBe((2_500_000 * 3600) / 8);
   });
 
   it('warns under 2 GB, warns hard under 1 GB, and never on an unknown figure', () => {
@@ -94,6 +93,15 @@ describe('sponsor bug control message', () => {
     expect(readCameraControl({ sponsorBug: { id: null, corner: 'tr' } }, 5)).toEqual({ sponsorBug: { id: null, corner: 'tr' } });
     expect(readCameraControl({ sponsorBug: { id: 'ad1', corner: 'br' } } as never, 5)).toBeNull();
     expect(readCameraControl({ sponsorBug: { id: 7, corner: 'tl' } } as never, 5)).toBeNull();
+  });
+
+  it('accepts every graphic id the panel sends, incl. profileNS, and ad picks', () => {
+    // profileNS was silently rejected by a lowercase-only id check, so the
+    // non-striker profile graphic never showed from the scoring phone.
+    expect(readCameraControl({ graphic: 'profileNS' }, 5)).toEqual({ graphic: 'profileNS' });
+    expect(readCameraControl({ graphic: 'card' }, 5)).toEqual({ graphic: 'card' });
+    expect(readCameraControl({ graphic: null }, 5)).toEqual({ graphic: null });
+    expect(readCameraControl({ adPick: { id: 'ad1', at: 1 } }, 5)).toEqual({ adPick: { id: 'ad1', at: 5 } });
   });
 });
 

@@ -1,5 +1,6 @@
 import type { StoredMatch } from '@/store/matches';
 import { sanitizeLogoUrl } from '@/team/teamLogo';
+import { canonicalText, canonicalId, nameKeyOf } from '@/live/inputLimits';
 
 export interface MyTeam {
   name: string;
@@ -27,34 +28,36 @@ export function teamsFromMatches(matches: StoredMatch[]): MyTeam[] {
   const byKey = new Map<string, MyTeam>();
   for (const m of ordered) {
     m.setup.teams.forEach((t, i) => {
-      const name = t.name.trim();
+      const name = canonicalText(t.name);
       if (!name) return;
-      const key = name.toLowerCase();
-      const colour = m.teamColours[i] ?? '#D62828';
+      // Same key as the team store: "Royal  XI" and "Royal XI" are one
+      // team, not two migration rows.
+      const key = nameKeyOf(name);
+      const colour = canonicalId(m.teamColours[i]) || '#D62828';
       const logoUrl = sanitizeLogoUrl(t.logoUrl) ?? null;
       const existing = byKey.get(key);
       if (!existing) {
         byKey.set(key, {
           name,
-          short: t.short,
+          short: canonicalText(t.short) || (name.split(' ').length > 1 ? name.split(' ').slice(0, 3).map((w) => w[0]?.toUpperCase() ?? '').join('') : name.slice(0, 3).toUpperCase()),
           colour,
           logoUrl,
-          players: [...new Set(t.players.map((p) => p.name.trim()).filter(Boolean))],
+          players: [...new Map(t.players.map((p) => canonicalText(p.name)).filter(Boolean).map((n) => [nameKeyOf(n), n] as const)).values()],
           matches: [m],
         });
         return;
       }
       if (!existing.logoUrl && logoUrl) existing.logoUrl = logoUrl;
       if (upper(name) > upper(existing.name)) existing.name = name;
-      const seen = new Set(existing.players.map((p) => p.toLowerCase()));
+      const seen = new Set(existing.players.map((p) => nameKeyOf(p)));
       for (const p of t.players) {
-        const n = p.name.trim();
-        if (n && !seen.has(n.toLowerCase())) {
-          seen.add(n.toLowerCase());
+        const n = canonicalText(p.name);
+        if (n && !seen.has(nameKeyOf(n))) {
+          seen.add(nameKeyOf(n));
           existing.players.push(n);
         }
       }
-      existing.matches.push(m);
+      if (!existing.matches.includes(m)) existing.matches.push(m);
     });
   }
   const teams = [...byKey.values()];

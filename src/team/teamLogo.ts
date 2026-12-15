@@ -1,4 +1,5 @@
 import type { MatchSetup, TeamSetup } from '@/engine/types';
+import { canonicalEnum, canonicalTrim } from '@/live/inputLimits';
 
 /**
  * Team logos, gallery-only — plus the twelve built-in logos bundled with the app.
@@ -35,34 +36,39 @@ export type DefaultLogoKey = (typeof DEFAULT_LOGO_KEYS)[number];
 export const defaultLogoValue = (key: DefaultLogoKey): string => `default:${key}`;
 
 // Built from the key list so the accepted markers can never drift from it.
-const DEFAULT_LOGO_RE = new RegExp(`^default:(${DEFAULT_LOGO_KEYS.join('|')})$`);
+const DEFAULT_LOGO_RE = new RegExp(`^default:(${DEFAULT_LOGO_KEYS.join('|')})$`, 'i');
 
 /** The built-in logo a stored value names, or undefined when it is not one. */
 export function defaultLogoKey(value: unknown): DefaultLogoKey | undefined {
   if (typeof value !== 'string') return undefined;
-  const m = DEFAULT_LOGO_RE.exec(value.trim());
-  return m ? (m[1] as DefaultLogoKey) : undefined;
+  const clean = canonicalTrim(value);
+  const m = DEFAULT_LOGO_RE.exec(clean);
+  if (m) return (m[1] as string).toLowerCase() as DefaultLogoKey;
+  // A marker typed/stored with homoglyph or fullwidth letters is the same logo.
+  const parts = clean.split(':');
+  if (parts.length === 2 && canonicalEnum(parts[0]) === 'default') {
+    const key = canonicalEnum(parts[1]);
+    if ((DEFAULT_LOGO_KEYS as readonly string[]).includes(key)) return key as DefaultLogoKey;
+  }
+  return undefined;
 }
 
 /** The only logo value the app ever shows: a gallery-picked local image, a built-in logo marker, or nothing. */
 export function sanitizeLogoUrl(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
-  const uri = value.trim();
+  const uri = canonicalTrim(value);
   if (!uri || uri.length > MAX_LOGO_URL_LENGTH) return undefined;
-  if (defaultLogoKey(uri)) return uri;
-  if (
-    uri.startsWith('content://') ||
-    uri.startsWith('ph://') ||
-    uri.startsWith('blob:') ||
-    uri.startsWith('data:image/')
-  ) {
-    return uri;
+  const key = defaultLogoKey(uri);
+  if (key) return defaultLogoValue(key);
+  const lower = uri.toLowerCase();
+  for (const scheme of ['content://', 'ph://', 'blob:', 'data:image/']) {
+    if (lower.startsWith(scheme)) return scheme + uri.slice(scheme.length);
   }
   // A local file only: `file:///path` (or localhost). `file://some-host/path` is a
   // network reference, not a file on this phone, so it is not a logo.
-  if (uri.startsWith('file://')) {
+  if (lower.startsWith('file://')) {
     const rest = uri.slice('file://'.length);
-    if (rest.startsWith('/') || rest.startsWith('localhost/')) return uri;
+    if (rest.startsWith('/') || rest.toLowerCase().startsWith('localhost/')) return `file://${rest}`;
   }
   return undefined;
 }

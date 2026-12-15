@@ -1,4 +1,5 @@
 import type { PublicCard } from '@/live/sync';
+import { nameKeyOf } from '@/live/inputLimits';
 
 /**
  * The viewer home's live logic (item 88), kept pure so it is testable: which
@@ -7,7 +8,7 @@ import type { PublicCard } from '@/live/sync';
  * teams' names, and the followed page carries the team's; there is no other
  * honest link between the two publications.
  */
-const norm = (s: string): string => s.trim().toLowerCase().replace(/\s+/g, ' ');
+const norm = (s: string): string => nameKeyOf(s);
 
 export const sameTeamName = (a: string, b: string): boolean => norm(a) !== '' && norm(a) === norm(b);
 

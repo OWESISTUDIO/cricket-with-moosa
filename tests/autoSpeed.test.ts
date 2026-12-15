@@ -47,8 +47,9 @@ describe('auto speed suggestion', () => {
     expect(getAutoSpeedState().status).toBe('idle');
     setAutoSpeedMeasuring();
     expect(getAutoSpeedState().status).toBe('measuring');
-    suggestAutoSpeed(132, 'high', 1000);
-    expect(getAutoSpeedState()).toEqual({ status: 'measured', speedKmh: 132, confidence: 'high', at: 1000 });
+    const at = Date.now();
+    suggestAutoSpeed(132, 'high', at);
+    expect(getAutoSpeedState()).toEqual({ status: 'measured', speedKmh: 132, confidence: 'high', at });
     clearAutoSpeed();
     expect(getAutoSpeedState().status).toBe('idle');
   });

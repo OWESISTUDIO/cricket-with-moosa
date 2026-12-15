@@ -1,6 +1,7 @@
 import * as ImagePicker from 'expo-image-picker';
 import { Platform } from 'react-native';
 import { newUid } from '@/live/random';
+import { sanitizeLogoUrl } from './teamLogo';
 
 export type LogoPickResult = { ok: true; uri: string } | { ok: false; reason: 'denied' | 'cancelled' | 'failed' };
 
@@ -53,13 +54,19 @@ async function cleanPickedLogo(uri: string): Promise<string> {
     const { cleanLogoBackground, cleanedNameFor } = await import('./logoBgClean');
     const cleaned = await cleanLogoBackground(uri);
     if (cleaned === uri) return uri;
-    if (!cleaned.startsWith('file://')) return cleaned;
-    if (Platform.OS === 'web') return cleaned;
+    // A cleaned logo load/save would refuse (over sanitizeLogoUrl's cap,
+    // or a scheme it never allows — https:, data:video/, empty) was
+    // dropped whole on save, losing the logo the user just picked:
+    // keep the original, like the ad cleaner already does.
+    const usable = sanitizeLogoUrl(cleaned);
+    if (!usable) return uri;
+    if (!usable.startsWith('file://')) return usable;
+    if (Platform.OS === 'web') return usable;
     const FS = await import('expo-file-system/legacy');
     const dir = `${FS.documentDirectory ?? ''}team-logos/`;
     await FS.makeDirectoryAsync(dir, { intermediates: true }).catch(() => undefined);
-    const to = `${dir}${cleanedNameFor(cleaned)}`;
-    await FS.copyAsync({ from: cleaned, to });
+    const to = `${dir}${cleanedNameFor(usable)}`;
+    await FS.copyAsync({ from: usable, to });
     return to;
   } catch {
     return uri;

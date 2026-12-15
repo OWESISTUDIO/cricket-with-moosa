@@ -22,6 +22,7 @@ describe('two phones over the real brokers', () => {
         },
         undo: async () => {
           count -= 1;
+          return null;
         },
         camera: () => host.sendCam({ urls: ['rtmp://example/live2/secret-key', ''], live: true, at: Date.now() }),
         suggestSpeed: (speedKmh: number, confidence: string, at: number) => {

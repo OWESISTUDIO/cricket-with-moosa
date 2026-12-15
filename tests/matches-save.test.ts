@@ -4,7 +4,7 @@ import type { MatchSetup } from '../src/engine/types';
 
 const { disk, writeState } = vi.hoisted(() => ({
   disk: new Map<string, string>(),
-  writeState: { fail: false },
+  writeState: { fail: false, failMultiGetOnce: false },
 }));
 
 vi.mock('@react-native-async-storage/async-storage', () => ({
@@ -16,7 +16,13 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
       return Promise.resolve();
     },
     getAllKeys: () => Promise.resolve([...disk.keys()]),
-    multiGet: (keys: string[]) => Promise.resolve(keys.map((k) => [k, disk.get(k) ?? null])),
+    multiGet: (keys: string[]) => {
+      if (writeState.failMultiGetOnce) {
+        writeState.failMultiGetOnce = false;
+        return Promise.reject(new Error('read failed'));
+      }
+      return Promise.resolve(keys.map((k) => [k, disk.get(k) ?? null]));
+    },
     removeItem: (k: string) => {
       disk.delete(k);
       return Promise.resolve();
@@ -60,6 +66,7 @@ const setup: MatchSetup = {
 beforeEach(() => {
   disk.clear();
   writeState.fail = false;
+  writeState.failMultiGetOnce = false;
   FakeSocket.all = [];
   vi.resetModules();
   vi.useFakeTimers();
@@ -167,5 +174,45 @@ describe('persist failure reaches the scorer (#8)', () => {
     expect(await store.record(id, { type: 'ball', runs: 2 })).toBeNull();
     expect(store.getPersistError()).toBeNull();
     expect(disk.get('cwm:match:m1')).toContain('"runs":2');
+  });
+});
+
+describe('index write after a failed load (pass 15D)', () => {
+  it('creating a match does not truncate the index and orphan saved matches', async () => {
+    // A saved match already on disk; the load read fails once, so the
+    // queued create runs in memory with an empty store.
+    disk.set('cwm:matches', JSON.stringify(['old1']));
+    disk.set('cwm:match:old1', JSON.stringify({ setup: { ...setup, id: 'old1' }, events: [] }));
+    writeState.failMultiGetOnce = true;
+    const store = await import('../src/store/matches');
+    const m = await store.createMatch(setup, { designId: 'classic', teamColours: ['#000000', '#ffffff'] });
+    const index = JSON.parse(disk.get('cwm:matches') ?? '[]') as string[];
+    expect(index).toContain('old1');
+    expect(index).toContain(m.setup.id);
+  });
+});
+
+describe('remote base check inside the write queue (pass 16D)', () => {
+  it('two same-base balls issued together record only one', async () => {
+    const { store, id } = await startMatch(); // openers recorded: count = 1
+    // Both helpers saw count 1 and tapped together (one MQTT drain): the
+    // second must be refused as stale, not stacked as a second ball.
+    const [first, second] = await Promise.all([
+      store.recordIfBase(id, { type: 'ball', runs: 1 }, 1),
+      store.recordIfBase(id, { type: 'ball', runs: 1 }, 1),
+    ]);
+    expect(first).toBeNull();
+    expect(second).toBe('The score changed just now. Check it and tap again.');
+    expect(store.getMatch(id)?.events).toHaveLength(2);
+  });
+
+  it('two same-base undos issued together undo only one ball', async () => {
+    const { store, id } = await startMatch();
+    expect(await store.record(id, { type: 'ball', runs: 1 })).toBeNull();
+    expect(await store.record(id, { type: 'ball', runs: 2 })).toBeNull(); // count = 3
+    const [first, second] = await Promise.all([store.undoIfBase(id, 3), store.undoIfBase(id, 3)]);
+    expect(first).toBeNull();
+    expect(second).toBe('The score changed just now. Check it and tap again.');
+    expect(store.getMatch(id)?.events).toHaveLength(2);
   });
 });

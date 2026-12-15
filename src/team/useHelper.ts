@@ -3,7 +3,9 @@ import { useLive } from '@/live/useLive';
 import { FEED_PORT, getCameraId, type CameraAngle } from '@/live/cameraAngles';
 import type { ScoreActions } from '@/scoring/ScoringPanel';
 import type { StoredMatch } from '@/store/matches';
+import { controlAckRetryable, withRetries } from '@/engine/replayReliability';
 import { TeamHelper } from './link';
+import type { FbChatRelayTransport } from '@/live/facebookChat';
 import { parseJoinCode, type CamOrder, type CameraAdCatalog, type CameraControl, type HelperRole } from './protocol';
 
 export interface HelperView {
@@ -39,6 +41,12 @@ export interface HelperView {
   feedPort: number;
   /** Tell the owner "here I am" for two angles (LAN address from the camera screen). */
   announceCamera: (ip: string) => Promise<boolean>;
+  /**
+   * Facebook chat relayed through the owner's phone (its account, its token —
+   * this phone only ever receives comment lines). Stable identity, so the
+   * camera screen's poll loop is not restarted by re-renders.
+   */
+  fbChat: FbChatRelayTransport;
   /** Tell the owner which angle is live and how the second link is doing (main camera only). */
   reportAngle: (angle: CameraAngle, feed: 'connected' | 'connecting' | 'lost' | 'off', fps?: number, kbps?: number) => Promise<boolean>;
 }
@@ -50,13 +58,30 @@ export function useHelper(code: string | undefined): HelperView {
   const [cam, setCam] = useState<CamOrder | null>(null);
   const [ownerHeard, setOwnerHeard] = useState(false);
   const [cameraId, setCameraId] = useState<string | null>(null);
+  const cameraIdRef = useRef<string | null>(null);
   const helper = useRef<TeamHelper | null>(null);
   const count = useRef(0);
+  // A new join code is a new match: the previous match's order (its
+  // replay nonce, graphic, record setting, stream addresses) must not
+  // sit in state and be applied to this match's camera screen.
+  // Full join identity, secret included: the same live code re-joined
+  // under a rotated secret is a new join, and the old order/owner state
+  // must not carry into it.
+  const joinId = parsed ? `${parsed.liveCode}:${parsed.secret}` : undefined;
+  const [joinedCode, setJoinedCode] = useState(joinId);
+  if (joinedCode !== joinId) {
+    setJoinedCode(joinId);
+    setCam(null);
+    setOwnerHeard(false);
+  }
 
   useEffect(() => {
     let alive = true;
     void getCameraId().then((id) => {
-      if (alive) setCameraId(id);
+      if (alive) {
+        cameraIdRef.current = id;
+        setCameraId(id);
+      }
     });
     return () => {
       alive = false;
@@ -77,25 +102,34 @@ export function useHelper(code: string | undefined): HelperView {
   useEffect(() => {
     if (!parsed) return;
     const h = new TeamHelper(parsed.liveCode, parsed.secret, setCam);
+    // A recreated helper (new join code) must learn the camera id at once: the
+    // [cameraId] effect above does not re-run for it, and without the id every
+    // addressed order (graphic, replay, live) is held forever.
+    h.setCameraId(cameraIdRef.current);
     helper.current = h;
     let alive = true;
-    // Say hello until the owner's phone answers, so both screens show they are joined.
+    // Say hello until the owner's phone answers, then keep saying it: the
+    // loop used to stop at the first answer, so "Connected" stayed on screen
+    // for the rest of the match after the owner's phone died, its app was
+    // closed, or it lost signal — every tap then failed after a 9 s wait
+    // with no warning. A hello every 20 s (the camera announce cadence)
+    // turns the status honest within half a minute, and back on when the
+    // owner returns.
     const hello = async () => {
       while (alive) {
         const a = await h.send({ op: 'hello' }, 6000);
         if (!alive) return;
-        if (a.ok) {
-          setOwnerHeard(true);
-          return;
-        }
-        await new Promise((r) => setTimeout(r, 4000));
+        setOwnerHeard(a.ok);
+        await new Promise((r) => setTimeout(r, a.ok ? 20_000 : 4000));
       }
     };
     void hello();
     return () => {
       alive = false;
       h.close();
-      helper.current = null;
+      // Only clear the ref if it still points at THIS helper: a newer
+      // join's helper must not be orphaned by the old one's cleanup.
+      if (helper.current === h) helper.current = null;
     };
   }, [parsed]);
 
@@ -111,6 +145,13 @@ export function useHelper(code: string | undefined): HelperView {
             createdAt: snapshot.updatedAt,
             updatedAt: snapshot.updatedAt,
             ...(snapshot.poll ? { poll: snapshot.poll } : {}),
+            // The camera phone's scoreboard shows the venue like the
+            // owner's does; dropping it here left the joined camera's
+            // stream without the ground name the owner published.
+            ...(snapshot.venue ? { venue: snapshot.venue } : {}),
+            ...(snapshot.watch ? { watch: snapshot.watch } : {}),
+            ...(snapshot.scheduledDay != null ? { scheduledDay: snapshot.scheduledDay } : {}),
+            ...(snapshot.scheduledTime ? { scheduledTime: snapshot.scheduledTime } : {}),
           }
         : null,
     [snapshot, parsed],
@@ -121,7 +162,7 @@ export function useHelper(code: string | undefined): HelperView {
       const h = helper.current;
       if (!h) return 'Not connected yet. Tap again in a moment.';
       const a = await h.send(body);
-      if (a.ok) setOwnerHeard(true);
+      if (a.ok && helper.current === h) setOwnerHeard(true);
       return a.ok ? null : (a.why ?? 'That did not work. Tap again.');
     };
     return {
@@ -142,10 +183,49 @@ export function useHelper(code: string | undefined): HelperView {
     return (await h.sendAds(catalog)).ok;
   }, []);
   const loadCameraCatalog = useCallback(async () => (await helper.current?.cameraCatalog()) ?? null, []);
+  // The newest replay/hide tap supersedes any older one's retry loop:
+  // without this, a Replay whose ack was lost kept re-sending after the
+  // scorer had already tapped Hide, and the replay came back unasked.
+  const replayGen = useRef(0);
   const controlCamera = useCallback(async (control: CameraControl) => {
-    if (!helper.current) return 'The scoring phone is connecting. Try again in a moment.';
-    const ack = await helper.current.send({ op: 'camera-control', control });
-    return ack.ok ? null : ack.why ?? 'The camera phone did not accept this control.';
+    // Captured once: a retry must never cross into the next join's
+    // helper if the code changes mid-retry (the old helper's close
+    // settles its waiters as non-retryable, ending the loop).
+    const h = helper.current;
+    if (!h) return 'The scoring phone is connecting. Try again in a moment.';
+    const sendOnce = async (c: CameraControl) => {
+      const ack = await h.send({ op: 'camera-control', control: c });
+      return ack?.ok ? null : ack?.why ?? 'The camera phone did not accept this control.';
+    };
+    // Replay must land every time (FAISAL, 2026-12-14): a lost ack re-sends
+    // the trigger (fresh timestamp each time; the camera queues it behind
+    // a playing replay), while a plain refusal — no Pro, camera closed —
+    // is shown at once and never retried. If the first trigger did land
+    // and only its ack was lost, the replay simply shows again, which is
+    // what the scorer asked for.
+    if (control.replayAt || control.replayStopAt) {
+      const gen = ++replayGen.current;
+      try {
+        return await withRetries(
+          async (attempt) => {
+            if (gen !== replayGen.current) throw new Error('superseded');
+            const fresh: CameraControl = control.replayStopAt
+              ? { replayStopAt: Date.now() + attempt }
+              : { replayAt: Date.now() + attempt };
+            const problem = await sendOnce(fresh);
+            if (problem) throw new Error(problem);
+            return null;
+          },
+          { attempts: 3, delaysMs: [800, 2000], shouldRetry: (e) => gen === replayGen.current && controlAckRetryable(e instanceof Error ? e.message : null) },
+        );
+      } catch (e) {
+        // Superseded by a newer Replay/Hide tap: that tap's result is
+        // the one the scorer sees; this loop ends quietly.
+        if (gen !== replayGen.current) return null;
+        return e instanceof Error ? e.message : 'The camera phone did not accept this control.';
+      }
+    }
+    return sendOnce(control);
   }, []);
 
   const reportSpeed = useCallback(async (speedKmh: number, confidence: 'high' | 'medium' | 'low') => {
@@ -165,6 +245,23 @@ export function useHelper(code: string | undefined): HelperView {
     const ack = await helper.current.send({ op: 'poll', action: 'end' });
     return ack.ok ? null : ack.why ?? 'The owner’s phone did not end the poll.';
   }, []);
+
+  const fbChat = useMemo<FbChatRelayTransport>(
+    () => ({
+      poll: async () => {
+        if (!helper.current) return { problem: 'Connecting to the owner’s phone…' };
+        const h = helper.current;
+        const answer = await h.fbChatSnapshot();
+        if ('snapshot' in answer && helper.current === h) setOwnerHeard(true);
+        return answer;
+      },
+      send: async (text: string) => {
+        if (!helper.current) return 'Not connected yet. Tap again in a moment.';
+        return helper.current.fbChatSend(text);
+      },
+    }),
+    [],
+  );
 
   const announceCamera = useCallback(async (ip: string) => {
     if (!helper.current || !cameraId) return false;
@@ -199,6 +296,7 @@ export function useHelper(code: string | undefined): HelperView {
     cameraId,
     feedPort: FEED_PORT,
     announceCamera,
+    fbChat,
     reportAngle,
   };
 }

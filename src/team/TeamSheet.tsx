@@ -1,10 +1,13 @@
 import { Ionicons } from '@expo/vector-icons';
 import { getRandomBytes } from 'expo-crypto';
+import { useRef, useState } from 'react';
 import { Modal, Platform, Pressable, ScrollView, Share, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { TWO_CAMERAS_HELP } from '@/live/cameraAngles';
 import { webBase } from '@/live/links';
 import { setTeam, type StoredMatch } from '@/store/matches';
+import { markBack } from '@/ui/backClaim';
+import { OpenAbsorb } from '@/ui/Sheet';
 import { Text } from '@/ui/Text';
 import { QrCode } from '@/ui/QrCode';
 import { radius, space, useColors } from '@/ui/tokens';
@@ -33,27 +36,44 @@ export function TeamSheet({ match, visible, onClose }: { match: StoredMatch; vis
   // eslint-disable-next-line react-hooks/purity -- Date.now() here is a freshness display, not render output that must be deterministic.
   const seen = cam.seenAt ? Math.round((Date.now() - cam.seenAt) / 1000) : null;
 
-  const choose = (role: OwnerRole) => void setTeam(match.setup.id, { secret: team?.secret ?? newSecret(getRandomBytes), ownerRole: role });
-
-  const share = async () => {
-    const text = `${match.setup.title}: join with this code (your team only)\n${code}\n${link}`;
+  // One claim for role pick / share / turn-off, and Close locks while it
+  // runs: two fast role taps before the first setTeam landed each minted
+  // their own secret (the code on screen changed under the share), a
+  // turn-off racing a role tap resurrected the code just ended, and a
+  // double share opened two share sheets.
+  const busyRef = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const run = async (job: () => Promise<void>) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
     try {
-      if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard) await navigator.clipboard.writeText(text);
-      else await Share.share({ message: text });
+      await job();
     } catch {
       // the code is on screen anyway
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
     }
   };
+  const choose = (role: OwnerRole) => void run(() => setTeam(match.setup.id, { secret: team?.secret ?? newSecret(getRandomBytes), ownerRole: role }));
+  const share = () => void run(async () => {
+    const text = `${match.setup.title}: join with this code (your team only)\n${code}\n${link}`;
+    if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard) await navigator.clipboard.writeText(text);
+    else await Share.share({ message: text });
+  });
+  // Stamp on a real close so a double tap cannot fall through to Back.
+  const close = () => { if (!busyRef.current) { markBack(); onClose(); } };
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <View style={{ flex: 1, backgroundColor: 'rgba(10,10,12,0.55)', justifyContent: 'flex-end' }}>
-        <Pressable accessibilityLabel="Close" onPress={onClose} style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }} />
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={close}>
+      <View pointerEvents={visible ? 'auto' : 'none'} style={{ flex: 1, backgroundColor: 'rgba(10,10,12,0.55)', justifyContent: 'flex-end' }}>
+        <Pressable accessibilityLabel="Close" disabled={busy} onPress={close} style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }} />
         <View style={{ backgroundColor: c.surface, borderTopLeftRadius: radius.xl, borderTopRightRadius: radius.xl, maxHeight: '92%' }}>
           <ScrollView contentContainerStyle={{ padding: space(5), paddingBottom: insets.bottom + space(10), gap: space(4) }}>
             <View style={{ flexDirection: 'row', alignItems: 'center' }}>
               <Text style={{ fontWeight: '800', fontSize: 20, flex: 1 }}>Second phone</Text>
-              <Pressable onPress={onClose} hitSlop={8}>
+              <Pressable accessibilityLabel="Close" disabled={busy} onPress={close} hitSlop={8}>
                 <Ionicons name="close" size={24} color={c.muted} />
               </Pressable>
             </View>
@@ -62,7 +82,7 @@ export function TeamSheet({ match, visible, onClose }: { match: StoredMatch; vis
             {ROLES.map((r) => {
               const on = team?.ownerRole === r.role;
               return (
-                <Pressable key={r.role} onPress={() => choose(r.role)} style={{ flexDirection: 'row', gap: 12, padding: space(4), borderRadius: radius.lg, borderWidth: 2, borderColor: on ? c.primary : c.line, backgroundColor: on ? c.primarySoft : c.surface }}>
+                <Pressable key={r.role} disabled={busy} onPress={() => choose(r.role)} style={{ flexDirection: 'row', gap: 12, padding: space(4), borderRadius: radius.lg, borderWidth: 2, borderColor: on ? c.primary : c.line, backgroundColor: on ? c.primarySoft : c.surface }}>
                   <Ionicons name={r.icon} size={26} color={on ? c.primary : c.text} />
                   <View style={{ flex: 1, gap: 2 }}>
                     <Text style={{ fontWeight: '800', fontSize: 16, color: on ? c.primary : c.text }}>{r.title}</Text>
@@ -81,7 +101,7 @@ export function TeamSheet({ match, visible, onClose }: { match: StoredMatch; vis
                   {code}
                 </Text>
                 <QrCode value={link} size={180} />
-                <Pressable onPress={() => void share()} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: c.primary, paddingHorizontal: 20, paddingVertical: 12, borderRadius: radius.pill }}>
+                <Pressable disabled={busy} onPress={share} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: c.primary, paddingHorizontal: 20, paddingVertical: 12, borderRadius: radius.pill }}>
                   <Ionicons name="share-social" size={18} color="#FFFFFF" />
                   <Text style={{ color: '#FFFFFF', fontWeight: '800' }}>{Platform.OS === 'web' ? 'Copy code' : 'Send code'}</Text>
                 </Pressable>
@@ -103,15 +123,16 @@ export function TeamSheet({ match, visible, onClose }: { match: StoredMatch; vis
               </View>
             ) : null}
 
-            {team?.ownerRole === 'score' ? <OwnerLivePanel matchId={match.setup.id} /> : null}
+            {team?.ownerRole === 'score' ? <OwnerLivePanel matchId={match.setup.id} sections /> : null}
 
             {team ? (
-              <Pressable onPress={() => void setTeam(match.setup.id, null)} style={{ alignSelf: 'center', padding: 8 }}>
+              <Pressable disabled={busy} onPress={() => void run(() => setTeam(match.setup.id, null))} style={{ alignSelf: 'center', padding: 8 }}>
                 <Text style={{ color: c.danger, fontWeight: '700' }}>Turn off second phone (ends the code)</Text>
               </Pressable>
             ) : null}
           </ScrollView>
         </View>
+        <OpenAbsorb open={visible} />
       </View>
     </Modal>
   );

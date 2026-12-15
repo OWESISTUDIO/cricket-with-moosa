@@ -46,6 +46,24 @@ describe('signed commands', () => {
   });
 });
 
+describe('command gate shape (pass 12D)', () => {
+  const keys = teamKeys('K7M3PX', 'ABCDEFGHJK');
+  it('refuses a non-finite timestamp and oversized nonce/mac before signature work', () => {
+    const gate = new CommandGate(keys);
+    const good = signCommand(keys, { op: 'hello' }, 'n1', 1000);
+    expect(gate.check({ ...good, at: Number.NaN }, 1000)).toBeNull();
+    expect(gate.check({ ...good, n: 'x'.repeat(65) }, 1000)).toBeNull();
+    expect(gate.check({ ...good, mac: 'abcd' }, 1000)).toBeNull();
+    expect(gate.check(good, 1000)).not.toBeNull();
+  });
+
+  it('an order without a finite timestamp never opens', () => {
+    const locked = lockCam(keys, { urls: ['', ''], live: false, at: Number.NaN }, bytes(24));
+    expect(openCam(keys, locked)).toBeNull();
+    expect(openCam(keys, 'x'.repeat(70_000))).toBeNull();
+  });
+});
+
 describe('locked stream address', () => {
   const keys = teamKeys('K7M3PX', 'ABCDEFGHJK');
   const order = { urls: ['rtmp://a.rtmp.youtube.com/live2/key', ''] as [string, string], live: true, at: 5 };
@@ -77,6 +95,7 @@ describe('owner applies helper commands', () => {
         undo: async () => {
           log.push('undo');
           n -= 1;
+          return null;
         },
         camera: (ask: string) => log.push(`cam ${ask}`),
         suggestSpeed: (speedKmh: number, confidence: string, at: number) => log.push(`speed ${String(speedKmh)} ${confidence} ${String(at)}`),
@@ -109,6 +128,16 @@ describe('owner applies helper commands', () => {
     expect(r.ok).toBe(false);
   });
 
+  it('refuses a malformed camera ask instead of treating it as stop, and answers unknown commands', async () => {
+    const { log, deps } = setup();
+    const badAsk = await applyCommand(signCommand(keys, { op: 'cam', cam: 'pause' as never }, 'i'), deps);
+    expect(badAsk.ok).toBe(false);
+    const unknown = await applyCommand(signCommand(keys, { op: 'future-op' } as never, 'j'), deps);
+    expect(unknown.ok).toBe(false);
+    expect(unknown.why).toContain('Update');
+    expect(log).toEqual([]);
+  });
+
   it('passes an auto-measured speed on, and turns away an implausible one', async () => {
     const { log, deps } = setup();
     const ok = await applyCommand(signCommand(keys, { op: 'speed', speedKmh: 132, confidence: 'high', at: Date.now() }, 'g'), deps);
@@ -134,5 +163,54 @@ describe('paired sponsor and replay controls', () => {
   it('preserves ad hide and replay stop without sending a new connection order', () => {
     const order = { urls: ['', ''] as [string, string], live: true, at: 10, transportAt: 6, replayAt: 7, replayStopAt: 9, adPick: { id: null, at: 10 } };
     expect(openCam(keys, lockCam(keys, order, bytes(24, 7)))).toEqual(order);
+  });
+});
+
+describe('cam order shape (pass 13D)', () => {
+  const keys = teamKeys('K7M3PX', 'ABCDEFGHJK');
+  const bytes = (n: number, seed = 1) => new Uint8Array(Array.from({ length: n }, (_, i) => (seed + i * 7) % 256));
+
+  it('refuses an order with no urls pair or non-boolean live', () => {
+    expect(openCam(keys, lockCam(keys, { live: true, at: 5 } as never, bytes(24)))).toBeNull();
+    expect(openCam(keys, lockCam(keys, { urls: ['rtmp://x'], live: true, at: 5 } as never, bytes(24)))).toBeNull();
+    expect(openCam(keys, lockCam(keys, { urls: ['', ''], live: 'yes', at: 5 } as never, bytes(24)))).toBeNull();
+  });
+
+  it('drops malformed optional fields instead of passing them to the camera screen', () => {
+    const wire = lockCam(keys, {
+      urls: ['', ''], live: false, at: 5,
+      ticker: { on: true, text: 42, pos: 'bottom' },
+      graphic: 'x;drop',
+      replayAt: 'now',
+      adPick: { id: 'ad-1', at: 'soon' },
+      angle: 3,
+      cameras: [{ id: 'CAM-1', role: 'main' }, { id: 7, role: 'second' }],
+      feed: { role: 'second', to: { host: '192.168.1.2', port: 99999 } },
+      extra: 'nope',
+    } as never, bytes(24));
+    expect(openCam(keys, wire)).toEqual({
+      urls: ['', ''], live: false, at: 5,
+      cameras: [{ id: 'CAM-1', role: 'main' }],
+      feed: { role: 'second' },
+    });
+  });
+
+  it('refuses an absurd future stamp and drops empty feed hosts / camera ids (pass 14D)', () => {
+    expect(openCam(keys, lockCam(keys, { urls: ['', ''], live: false, at: 9_999_999_999_999 } as never, bytes(24)))).toBeNull();
+    expect(openCam(keys, lockCam(keys, { urls: ['', ''], live: false, at: -5 } as never, bytes(24)))).toBeNull();
+    const wire = lockCam(keys, {
+      urls: ['', ''], live: false, at: 5,
+      feed: { role: 'second', to: { host: '', port: 5000 }, width: 1280.5, height: 720 },
+      cameras: [
+        { id: '', role: 'main' },
+        { id: 'CAM-1', role: 'main' },
+        { id: 'CAM-1', role: 'second' },
+      ],
+    } as never, bytes(24));
+    expect(openCam(keys, wire)).toEqual({
+      urls: ['', ''], live: false, at: 5,
+      feed: { role: 'second', height: 720 },
+      cameras: [{ id: 'CAM-1', role: 'main' }],
+    });
   });
 });

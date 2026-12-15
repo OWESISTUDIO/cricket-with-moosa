@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
-import type { ReactNode } from 'react';
-import { Pressable, Switch, View } from 'react-native';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Animated, Pressable, View } from 'react-native';
 import { Text } from './Text';
 import { radius, space, useColors } from './tokens';
 
@@ -57,6 +57,10 @@ export function Row({
   below?: ReactNode;
 }) {
   const c = useColors();
+  // One tap per second per row: a double tap pushed the row's screen
+  // twice (or opened the link twice) — rows had no claim (33C).
+  const lastTapRef = useRef(0);
+  const press = () => { if (Date.now() - lastTapRef.current < 1000) return; lastTapRef.current = Date.now(); onPress?.(); };
   const body = (
     <View style={{ paddingHorizontal: space(4), paddingVertical: 14, gap: below ? 12 : 0, borderTopWidth: first ? 0 : 1, borderTopColor: c.line }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
@@ -73,7 +77,7 @@ export function Row({
     </View>
   );
   return onPress ? (
-    <Pressable accessibilityRole="button" accessibilityLabel={title} onPress={onPress} style={({ pressed }) => ({ backgroundColor: pressed ? c.surface2 : 'transparent' })}>
+    <Pressable accessibilityRole="button" accessibilityLabel={title} onPress={press} style={({ pressed }) => ({ backgroundColor: pressed ? c.surface2 : 'transparent' })}>
       {body}
     </Pressable>
   ) : (
@@ -81,10 +85,49 @@ export function Row({
   );
 }
 
-/** An on/off switch in the app's red. */
-export function Toggle({ value, onChange }: { value: boolean; onChange: (v: boolean) => void }) {
+/**
+ * An on/off switch in the app's red: red track + white knob when on, pale
+ * track + white knob when off — one coherent switch on every platform.
+ * Drawn by hand because Android's native Material switch ignores the white
+ * thumb colour in the on state and paints its own teal knob on our red
+ * track (FAISAL's screenshot, 2026-12-14: Graphic sounds / End-of-over
+ * graphic). Same size and behaviour everywhere, web included.
+ */
+export function Toggle({ value, onChange, disabled }: { value: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
   const c = useColors();
-  return <Switch value={value} onValueChange={onChange} trackColor={{ false: c.line, true: c.primary }} thumbColor="#FFFFFF" ios_backgroundColor={c.line} />;
+  const [anim] = useState(() => new Animated.Value(value ? 1 : 0));
+  useEffect(() => {
+    Animated.timing(anim, { toValue: value ? 1 : 0, duration: 160, useNativeDriver: false }).start();
+  }, [anim, value]);
+  const track = anim.interpolate({ inputRange: [0, 1], outputRange: ['#DDDAD1', c.primary] });
+  const knobX = anim.interpolate({ inputRange: [0, 1], outputRange: [3, 23] });
+  return (
+    <Pressable
+      accessibilityRole="switch"
+      accessibilityState={{ checked: value, disabled: !!disabled }}
+      disabled={disabled}
+      onPress={() => onChange(!value)}
+      hitSlop={8}
+      style={({ pressed }) => ({ opacity: disabled ? 0.5 : pressed ? 0.85 : 1 })}
+    >
+      <Animated.View style={{ width: 52, height: 32, borderRadius: 999, backgroundColor: track, justifyContent: 'center' }}>
+        <Animated.View
+          style={{
+            width: 26,
+            height: 26,
+            borderRadius: 13,
+            backgroundColor: '#FFFFFF',
+            transform: [{ translateX: knobX }],
+            shadowColor: '#0A1F44',
+            shadowOpacity: 0.18,
+            shadowRadius: 3,
+            shadowOffset: { width: 0, height: 1 },
+            elevation: 2,
+          }}
+        />
+      </Animated.View>
+    </Pressable>
+  );
 }
 
 /**

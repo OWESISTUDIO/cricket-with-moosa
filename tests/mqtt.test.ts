@@ -236,3 +236,103 @@ describe('closeAfterFlush — a queued clear is not discarded by closing (B3)', 
     expect(FakeSocket.all).toHaveLength(1); // never reconnected after giving up
   });
 });
+
+describe('publishOnce (commands must never replay)', () => {
+  const headerOf = (s: FakeSocket, text: string) => {
+    const dec = new TextDecoder();
+    return s.sent.find((p) => (p[0] ?? 0) >> 4 === 3 && dec.decode(p).includes(text))?.[0];
+  };
+
+  it('sends non-retained while connected, unlike publish', () => {
+    const c = new MqttClient({ url: 'wss://x', clientId: 't' });
+    const s = FakeSocket.all[0]!;
+    s.accept();
+    c.publishOnce('t/cmd', '{"op":"ball"}');
+    c.publish('t/state', '{"over":"1.1"}');
+    expect(headerOf(s, '"op":"ball"')).toBe(0x30); // retain flag clear
+    expect(headerOf(s, '"over":"1.1"')).toBe(0x31); // retained state
+    c.close();
+  });
+
+  it('queues while offline, sends once on connect, and never re-sends on reconnect', () => {
+    const c = new MqttClient({ url: 'wss://x', clientId: 't' });
+    const first = FakeSocket.all[0]!;
+    c.publishOnce('t/cmd', '{"op":"poll-start"}'); // not connected yet
+    first.accept();
+    expect(first.published('"op":"poll-start"')).toBe(true);
+    expect(headerOf(first, '"op":"poll-start"')).toBe(0x30);
+    // Link drops and reconnects: the command must not go out again (a
+    // restarted owner would run it a second time), while retained state does.
+    c.publish('t/state', '{"over":"2.0"}');
+    first.onclose?.();
+    vi.advanceTimersByTime(1_000);
+    const second = FakeSocket.all[1]!;
+    second.accept();
+    expect(second.published('"op":"poll-start"')).toBe(false);
+    expect(second.published('"over":"2.0"')).toBe(true);
+    c.close();
+  });
+});
+
+describe('publishOnce queue keeps every command (pass 13D)', () => {
+  it('two commands queued offline on one topic both go out, in order', () => {
+    const c = new MqttClient({ url: 'wss://x', clientId: 't' });
+    const s = FakeSocket.all[0]!;
+    c.publishOnce('t/cmd', '{"op":"hello"}');
+    c.publishOnce('t/cmd', '{"op":"ball"}');
+    c.publishOnce('t/cmd', '{"op":"undo"}');
+    s.accept();
+    const dec = new TextDecoder();
+    const sent = s.sent.filter((p) => (p[0] ?? 0) >> 4 === 3).map((p) => dec.decode(p));
+    expect(sent).toHaveLength(3);
+    expect(sent[0]).toContain('"op":"hello"');
+    expect(sent[1]).toContain('"op":"ball"');
+    expect(sent[2]).toContain('"op":"undo"');
+    // And none of them replays on a reconnect.
+    s.onclose?.();
+    vi.advanceTimersByTime(1_000);
+    const second = FakeSocket.all[1]!;
+    second.accept();
+    expect(second.published('"op":"ball"')).toBe(false);
+    c.close();
+  });
+});
+
+describe('flush failure and closed client (pass 14D)', () => {
+  it('closeAfterFlush keeps the queue when the send throws, and delivers on reconnect', () => {
+    const c = new MqttClient({ url: 'wss://x', clientId: 't' });
+    const first = FakeSocket.all[0]!;
+    first.accept();
+    c.publish('t/state', '');
+    const realSend = first.send.bind(first);
+    first.send = (d: Uint8Array) => {
+      if ((d[0] ?? 0) >> 4 === 3) throw new Error('socket died mid-send');
+      realSend(d);
+    };
+    c.closeAfterFlush(60_000);
+    expect(first.closed).toBe(false); // not closed over an undelivered clear
+    first.onclose?.();
+    vi.advanceTimersByTime(1_000);
+    const second = FakeSocket.all[1]!;
+    second.accept();
+    expect(second.published('t/state')).toBe(true);
+    expect(second.closed).toBe(true);
+  });
+
+  it('a closed client reports disconnected and queues nothing more', () => {
+    const c = new MqttClient({ url: 'wss://x', clientId: 't' });
+    const s = FakeSocket.all[0]!;
+    s.accept();
+    expect(c.isConnected).toBe(true);
+    c.close();
+    expect(c.isConnected).toBe(false);
+    const sentBefore = s.sent.length;
+    c.publish('t/state', 'x');
+    c.publishOnce('t/cmd', 'y');
+    c.publishVolatile('t/cmd', 'z');
+    c.subscribe('t/cmd');
+    expect(s.sent.length).toBe(sentBefore);
+    vi.advanceTimersByTime(60_000);
+    expect(FakeSocket.all).toHaveLength(1); // never reconnects
+  });
+});

@@ -157,7 +157,22 @@ export type InstallResult = { status: 'opened' } | { status: 'blocked'; reason: 
  * a checksum, the APK is downloaded and hashed first — it only opens when the hash matches.
  * A mismatch, or a verification that could not run at all, blocks the install instead.
  */
-export async function installUpdate(update: UpdateInfo): Promise<InstallResult> {
+// One install at a time, shared by every caller (Home banner, viewer
+// banner, both Settings rows): their `installing` state only lands after
+// a render, so a fast double tap ran two downloads into the SAME cache
+// file — one deleted it while the other was still hashing, and a good
+// update reported itself blocked (or the browser opened twice).
+let installInFlight: Promise<InstallResult> | null = null;
+
+export function installUpdate(update: UpdateInfo): Promise<InstallResult> {
+  if (installInFlight) return installInFlight;
+  installInFlight = installUpdateOnce(update).finally(() => {
+    installInFlight = null;
+  });
+  return installInFlight;
+}
+
+async function installUpdateOnce(update: UpdateInfo): Promise<InstallResult> {
   if (!update.sha256) {
     await Linking.openURL(update.url);
     return { status: 'opened' };

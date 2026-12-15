@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MatchSetup } from '../src/engine/types';
 
 const disk = new Map<string, string>();
+let failRemove = false;
 vi.mock('@react-native-async-storage/async-storage', () => ({
   default: {
     getItem: (k: string) => Promise.resolve(disk.get(k) ?? null),
@@ -13,6 +14,7 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
     getAllKeys: () => Promise.resolve([...disk.keys()]),
     multiGet: (keys: string[]) => Promise.resolve(keys.map((k) => [k, disk.get(k) ?? null])),
     removeItem: (k: string) => {
+      if (failRemove) return Promise.reject(new Error('remove failed'));
       disk.delete(k);
       return Promise.resolve();
     },
@@ -88,6 +90,7 @@ const setup: MatchSetup = {
 
 beforeEach(() => {
   disk.clear();
+  failRemove = false;
   FakeSocket.all = [];
   vi.resetModules();
   vi.useFakeTimers();
@@ -241,5 +244,46 @@ describe('broadcast closes the publisher when a match finishes', () => {
       expect(emptyPublish(s, publicTopic(m.liveCode))).toBe(true);
       expect(s.closed).toBe(true);
     }
+  });
+});
+
+describe('delete beside an in-flight write (pass 13D)', () => {
+  it('a ball and a delete issued together leave no record or index entry', async () => {
+    const store = await import('../src/store/matches');
+    const m = await store.createMatch(setup, publicLook);
+    const ball = store.record(m.setup.id, { type: 'openers', striker: 'A1', nonStriker: 'A2', bowler: 'B1' });
+    const del = store.deleteMatch(m.setup.id);
+    await Promise.all([ball, del]);
+    expect(store.getMatch(m.setup.id)).toBeUndefined();
+    expect(disk.has('cwm:match:m1')).toBe(false);
+    expect(JSON.parse(disk.get('cwm:matches') ?? '[]')).not.toContain('m1');
+  });
+});
+
+describe('mutation before the load lands (pass 14D)', () => {
+  it('a create issued before loadMatches keeps the saved matches in the index', async () => {
+    const saved = {
+      setup: { ...setup, id: 'm0' }, events: [], liveCode: 'ABC123',
+      designId: 'classic', teamColours: ['#000000', '#ffffff'],
+      createdAt: 1, updatedAt: 1,
+    };
+    disk.set('cwm:match:m0', JSON.stringify(saved));
+    disk.set('cwm:matches', JSON.stringify(['m0']));
+    const store = await import('../src/store/matches');
+    // No loadMatches() first: the create must wait for the load instead of
+    // persisting an index that holds only itself.
+    await store.createMatch(setup, publicLook);
+    expect(store.getMatch('m0')).toBeDefined();
+    expect(JSON.parse(disk.get('cwm:matches') ?? '[]')).toEqual(expect.arrayContaining(['m0', 'm1']));
+  });
+
+  it('a delete whose record removal fails still clears the index and warns', async () => {
+    const store = await import('../src/store/matches');
+    const m = await store.createMatch(setup, publicLook);
+    failRemove = true;
+    await store.deleteMatch(m.setup.id); // must not throw past the cleanup
+    expect(store.getMatch(m.setup.id)).toBeUndefined();
+    expect(JSON.parse(disk.get('cwm:matches') ?? '[]')).not.toContain('m1');
+    expect(store.getPersistError()).not.toBeNull();
   });
 });

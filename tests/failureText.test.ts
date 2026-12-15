@@ -8,6 +8,9 @@ describe('go-live failure text', () => {
     expect(failureText('Connection refused')).toMatch(/^Could not reach the server/);
     expect(failureText('java.net.SocketTimeoutException: timeout')).toMatch(/Check your internet/);
     expect(failureText('Endpoint malformed, should be: rtmp://ip:port/appname/streamname')).toMatch(/address/);
+    expect(failureText('Camera preparation failed: encoder busy')).toMatch(/camera could not start/i);
+    expect(failureText('Stream key ghalat hai ya live band ho chuki hai')).toMatch(/stream key is wrong/);
+    expect(failureText('Connection stalled — reconnecting failed')).toMatch(/Check your internet/);
     expect(failureText('Something odd 0x2f')).toBe('The live stopped. Check your internet and stream key, then try again.');
     for (const raw of ['Connection refused', 'Endpoint malformed', 'weird']) expect(failureText(raw)).not.toContain(raw);
   });
@@ -15,7 +18,8 @@ describe('go-live failure text', () => {
 
 describe('highlights failure text', () => {
   it('names the cause when the cutter knows it, and never blames recording', () => {
-    expect(highlightsFailureText('recording not found')).toBe('The recording file is missing from this phone.');
+    expect(highlightsFailureText('recording not found')).toMatch(/not on this phone/);
+    expect(highlightsFailureText('recording not found')).toMatch(/camera phone/);
     expect(highlightsFailureText('no video in recording')).toBe('The recording has no video in it.');
     expect(highlightsFailureText('Something odd 0x2f')).toBe('Could not make the video. Please try again.');
     for (const raw of ['recording not found', 'no video in recording', 'Something odd 0x2f']) {

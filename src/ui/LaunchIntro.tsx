@@ -3,6 +3,7 @@ import { Image, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions
 import { LinearGradient } from 'expo-linear-gradient';
 import Animated, { cancelAnimation, Easing, useAnimatedStyle, useSharedValue, withTiming, type SharedValue } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
+import { markBack } from './backClaim';
 import { introLiveFontSize, introSubFontSize, introTitleFontSize } from './introTextFit';
 
 /*
@@ -65,6 +66,10 @@ const HY = -40;
 
 export function LaunchIntro({ ready = true }: { ready?: boolean }) {
   const [show, setShow] = useState(wanted);
+  // After a tap-skip, absorb taps briefly: the second tap of a double
+  // tap landed on the Home tile underneath and navigated unasked (34C).
+  // Auto-finish does not absorb — no tap is in flight then.
+  const [absorb, setAbsorb] = useState(false);
   const p = useSharedValue(0);
   const { width: W, height: H } = useWindowDimensions();
   const finish = useCallback(() => setShow(false), []);
@@ -116,14 +121,14 @@ export function LaunchIntro({ ready = true }: { ready?: boolean }) {
     return { opacity: v < HIT ? 0 : v < HIT + 0.04 ? 0.95 : 0.95 * (1 - seg(v, HIT + 0.04, HIT + 0.3)) };
   });
 
-  if (!show) return null;
+  if (!show) return absorb ? <Pressable accessibilityLabel="Intro dismissed" style={[StyleSheet.absoluteFill, { zIndex: 1000, elevation: 1000 }]} onPress={() => {}} /> : null;
   const cx = W / 2;
   const cy = H / 2;
   const titleY = Math.min(cy + 92, H - 142);
 
   return (
     <Animated.View style={[StyleSheet.absoluteFill, styles.root, stage]}>
-      <Pressable accessibilityRole="button" accessibilityLabel="Dismiss intro" style={StyleSheet.absoluteFill} onPress={() => setShow(false)}>
+      <Pressable accessibilityRole="button" accessibilityLabel="Dismiss intro" style={StyleSheet.absoluteFill} onPress={() => { markBack(); setAbsorb(true); setShow(false); setTimeout(() => setAbsorb(false), 500); }}>
         {/* Night stadium, then the brand red. */}
         <LinearGradient colors={['#05070F', '#0D1430', '#1B0A14']} style={StyleSheet.absoluteFill} />
         <Animated.View style={[StyleSheet.absoluteFill, redBg]}>

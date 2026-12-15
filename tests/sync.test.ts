@@ -39,7 +39,7 @@ describe('isSnapshot — untrusted live snapshots', () => {
     expect(isSnapshot({ ...valid, events: [{ type: 'ball', runs: 4, extra: 'nope' }] })).toBe(false);
     expect(isSnapshot({ ...valid, events: [{ type: 'unknown' }] })).toBe(false);
     expect(isSnapshot({ ...valid, events: [{ type: 'ball', runs: 4, wicket: { kind: 'bowled' } }] })).toBe(false);
-    expect(isSnapshot({ ...valid, events: Array.from({ length: 5001 }, () => ({ type: 'swap' })) })).toBe(false);
+    expect(isSnapshot({ ...valid, events: Array.from({ length: 10_001 }, () => ({ type: 'swap' })) })).toBe(false);
     expect(isSnapshot({ ...valid, updatedAt: Number.NaN })).toBe(false);
   });
 
@@ -136,6 +136,25 @@ describe('LivePublisher — oversized snapshots', () => {
     // Nothing went out on either broker: the last good snapshot stays retained.
     expect(FakeSocket.all.map((s) => s.sent.length)).toEqual(sentBefore);
     warn.mockRestore();
+    p.close();
+  });
+
+  it('publishes the score without logos when a huge data logo busts the limit', () => {
+    const p = new LivePublisher('ABC123');
+    for (const s of FakeSocket.all) s.accept();
+    const withLogo: LiveSnapshot = {
+      ...valid,
+      setup: {
+        ...valid.setup,
+        teams: [
+          { ...valid.setup.teams[0], logoUrl: `data:image/png;base64,${'A'.repeat(300_000)}` },
+          valid.setup.teams[1],
+        ] as LiveSnapshot['setup']['teams'],
+      },
+    };
+    p.publish(withLogo);
+    expect(p.lastPublishOk).toBe(true);
+    expect(FakeSocket.all.every((s) => s.sentPublish())).toBe(true);
     p.close();
   });
 

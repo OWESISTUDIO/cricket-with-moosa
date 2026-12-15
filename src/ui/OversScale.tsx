@@ -26,7 +26,7 @@ const GROOVE_CY = 47;
  * No text input anywhere. `onChange` is captured by the pan handlers created
  * once below, so it must be a stable setter — the wizard passes its setState.
  */
-export function OversScale({ value, onChange }: { value: number; onChange: (overs: number) => void }) {
+export function OversScale({ value, onChange, onDragChange }: { value: number; onChange: (overs: number) => void; onDragChange?: (dragging: boolean) => void }) {
   const c = useColors();
   const [width, setWidth] = useState(0);
   const [dragging, setDragging] = useState(false);
@@ -41,12 +41,20 @@ export function OversScale({ value, onChange }: { value: number; onChange: (over
       onMoveShouldSetPanResponder: () => true,
       onPanResponderGrant: (e) => {
         setDragging(true);
+        onDragChange?.(true);
         set(e.nativeEvent.locationX);
       },
       onPanResponderMove: (e) => set(e.nativeEvent.locationX),
-      onPanResponderRelease: () => setDragging(false),
-      onPanResponderTerminate: () => setDragging(false),
+      onPanResponderRelease: () => {
+        setDragging(false);
+        onDragChange?.(false);
+      },
+      onPanResponderTerminate: () => {
+        setDragging(false);
+        onDragChange?.(false);
+      },
       onPanResponderTerminationRequest: () => false,
+      onShouldBlockNativeResponder: () => true,
     }),
   );
 
@@ -158,6 +166,7 @@ export function OversScale({ value, onChange }: { value: number; onChange: (over
             <>
               {/* The value bubble, riding above the band; its tail stays on the value. */}
               <View
+                pointerEvents="none"
                 style={{
                   position: 'absolute',
                   top: 19,
@@ -170,6 +179,7 @@ export function OversScale({ value, onChange }: { value: number; onChange: (over
                 }}
               />
               <View
+                pointerEvents="none"
                 style={{
                   position: 'absolute',
                   top: BUBBLE_TOP,
@@ -195,7 +205,7 @@ export function OversScale({ value, onChange }: { value: number; onChange: (over
           ) : null}
 
           {/* The band: warm gradient, engraved ticks, the groove along its foot. */}
-          <View style={{ marginTop: BAND_TOP, height: BAND_H, borderRadius: radius.md, borderWidth: 1, borderColor: '#E2D5B2', overflow: 'hidden', position: 'relative' }}>
+          <View pointerEvents="none" style={{ marginTop: BAND_TOP, height: BAND_H, borderRadius: radius.md, borderWidth: 1, borderColor: '#E2D5B2', overflow: 'hidden', position: 'relative' }}>
             <LinearGradient colors={['#FDF9EE', '#F4EDD5']} start={{ x: 0, y: 0 }} end={{ x: 0, y: 1 }} style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }} />
             <View style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 1, backgroundColor: 'rgba(255,255,255,0.85)' }} />
             <View style={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: 9, backgroundColor: 'rgba(146,124,58,0.08)' }} />
@@ -213,6 +223,7 @@ export function OversScale({ value, onChange }: { value: number; onChange: (over
           {/* The thumb knob: navy, gripped, seated on the groove, straddling the band's edge. */}
           {width > 0 ? (
             <View
+              pointerEvents="none"
               style={{
                 position: 'absolute',
                 top: BAND_TOP + GROOVE_CY - KNOB / 2,

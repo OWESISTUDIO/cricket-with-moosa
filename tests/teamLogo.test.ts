@@ -59,7 +59,13 @@ describe('built-in logo markers', () => {
   });
 
   it('rejects marker-shaped values that are not bundled logos', () => {
-    for (const bad of ['default:dragon', 'default:', 'default:lion.png', 'default:LION', 'default:lion/extra', 'xdefault:lion']) {
+    // 35B: 'default:LION' left this list — case/space normalisation to
+    // the canonical marker is deliberate (pinned in remoteStoragePass33:
+    // ' DEFAULT:LION ' -> 'default:lion'); stale expectation, not a hole:
+    // the normalised value still names only a bundled logo, never a fetch.
+    expect(defaultLogoKey('default:LION')).toBe('lion');
+    expect(sanitizeLogoUrl('default:LION')).toBe('default:lion');
+    for (const bad of ['default:dragon', 'default:', 'default:lion.png', 'default:lion/extra', 'xdefault:lion']) {
       expect(defaultLogoKey(bad), bad).toBeUndefined();
       expect(sanitizeLogoUrl(bad), bad).toBeUndefined();
     }

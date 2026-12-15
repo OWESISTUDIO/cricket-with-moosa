@@ -5,19 +5,20 @@ import { editedEvents, sequenceProblem } from '@/engine/editBall';
 import { oversText, problemWith, replay } from '@/engine/replay';
 import { backfillPlan, inheritedPlayers, rosterChangeProblem } from '@/engine/roster';
 import { battingFirstAfter } from '@/engine/summary';
-import type { MatchEvent, MatchSetup, MatchState, Toss } from '@/engine/types';
-import { LivePublisher, newLiveCode, type LiveSnapshot, type PollSnapshot, type PublicCard, type SnapshotHighlight } from '@/live/sync';
+import { DEFAULT_RULES, type MatchEvent, type MatchSetup, type MatchState, type Toss } from '@/engine/types';
+import { CLOCK_SKEW_MS, LivePublisher, cleanMatchEvent, cleanWatchLinks, isPollSnapshot, newLiveCode, type LiveSnapshot, type PollSnapshot, type PublicCard, type SnapshotHighlight } from '@/live/sync';
 import { matchLastScoringAt } from '@/live/staleness';
 import { snapshotHighlights } from '@/live/highlightLinks';
 import { applyVote as applyPollVote, clearPoll, getPollSnapshot, PollVoteListener, subscribePollChanges } from '@/live/poll';
 import { getLiveAngle } from '@/live/cameraAngles';
 import { newUid } from '@/live/random';
-import { helperRoleFor, type OwnerRole } from '@/team/protocol';
+import { STALE_SCORE_MESSAGE, helperRoleFor, type OwnerRole } from '@/team/protocol';
 import { allTeams, teamKey } from '@/team/teams';
-import { sanitizeSetupLogos, sanitizedSetup } from '@/team/teamLogo';
+import { sanitizeLogoUrl, sanitizeSetupLogos, sanitizedSetup } from '@/team/teamLogo';
 import type { Recording } from '@/engine/clips';
-import { recordingPaths } from '@/engine/storage';
+import { recoverOpenPieces, recordingPaths, videosBlocked } from '@/engine/storage';
 import { deleteJoinedVideos, deleteVideoFiles } from './videoFiles';
+import { canonicalText, canonicalId, canonicalCode, canonicalEnum, canonicalTrim, canonicalTime, canonicalBool, canonicalNumber, canonicalStamp, healColour, nameKeyOf , parseJsonText} from '@/live/inputLimits';
 
 /**
  * Matches live on the phone first: the app tries to save every ball as it is recorded, so a
@@ -38,9 +39,10 @@ export interface StoredMatch {
   /** When each event was scored on this phone (ms), lined up with `events`; 0 where unknown. */
   times?: number[];
   /**
-   * Recordings of this match made on this phone while live (for highlights and replays):
-   * the main pieces and, tagged `kind: 'clean'` alongside them, the camera-only pieces
-   * written in parallel (see Recording in engine/clips).
+   * Recordings of this match made on this phone while live (for highlights,
+   * replays and the saved match video): the sole clean camera-only pieces.
+   * Older matches may also carry legacy dual-recording pieces (see Recording
+   * in engine/clips).
    */
   recordings?: Recording[];
   /** Shown in the public list every app user sees (live score, and video links when live). */
@@ -95,6 +97,7 @@ const keyFor = (id: string) => `cwm:match:${id}`;
 
 let matches = new Map<string, StoredMatch>();
 let loaded = false;
+let loadPromise: Promise<void> | null = null;
 const listeners = new Set<() => void>();
 const publishers = new Map<string, LivePublisher>();
 /**
@@ -114,7 +117,17 @@ let writeQueue: Promise<void> = Promise.resolve();
 
 /** Runs `work` after every earlier queued write has finished; a failure never blocks the queue. */
 function enqueue<T>(work: () => Promise<T>): Promise<T> {
-  const run = writeQueue.then(work);
+  const run = writeQueue.then(async () => {
+    // No mutation runs against a half-loaded store: a create that landed
+    // while loadMatches was still reading persisted an index holding only
+    // itself (every saved match vanished from the list), and a delete in
+    // that window found no victim, so its live code and recording files
+    // were never cleared. The first mutation simply waits for the load;
+    // if the load itself fails, the mutation still runs in memory, as
+    // before — a storage read failure must not stop scoring.
+    if (!loaded) await loadMatches().catch(() => undefined);
+    return work();
+  });
   writeQueue = run.then(
     () => undefined,
     () => undefined,
@@ -154,6 +167,33 @@ function emit(): void {
   for (const l of listeners) l();
 }
 
+/**
+ * Writes the index of match ids. When the store never loaded (the load
+ * read failed and a queued mutation ran in memory anyway), the ids held
+ * here are NOT the whole list: writing them alone truncated the index
+ * and orphaned every saved match record. Merge with the index on disk
+ * instead; a damaged disk index is left untouched, since loadMatches'
+ * key scan recovers from exactly that.
+ */
+async function writeIndex(removeId?: string): Promise<void> {
+  let ids = [...matches.keys()];
+  if (!loaded) {
+    const raw = await AsyncStorage.getItem(INDEX_KEY);
+    if (raw) {
+      let parsed: unknown;
+      try {
+        parsed = parseJsonText(raw);
+      } catch {
+        return;
+      }
+      if (!Array.isArray(parsed)) return;
+      ids = [...new Set([...parsed.filter((x): x is string => typeof x === 'string').map((x) => canonicalId(x)).filter(Boolean), ...ids])];
+    }
+  }
+  if (removeId) ids = ids.filter((id) => canonicalId(id) !== canonicalId(removeId));
+  await AsyncStorage.setItem(INDEX_KEY, JSON.stringify(ids));
+}
+
 async function persist(m: StoredMatch): Promise<void> {
   // Record first, then the index. AsyncStorage has no atomic multi-key write (multiSet is
   // not atomic either), so a crash between the two is possible: the record is then an
@@ -162,7 +202,7 @@ async function persist(m: StoredMatch): Promise<void> {
   // list a record that was never written.
   try {
     await AsyncStorage.setItem(keyFor(m.setup.id), JSON.stringify(m));
-    await AsyncStorage.setItem(INDEX_KEY, JSON.stringify([...matches.keys()]));
+    await writeIndex();
   } catch (e) {
     // The in-memory score is already updated by save(); record the failure so the scorer
     // is warned, and let the caller decide whether the failure itself matters.
@@ -175,39 +215,383 @@ async function persist(m: StoredMatch): Promise<void> {
 /** A stored record good enough to show and replay; anything else is skipped, never shown. */
 export function isUsable(m: unknown): m is StoredMatch {
   const x = m as Partial<StoredMatch> | null;
+  // Every field the list/scorecard dereferences without a guard: a backup
+  // record missing rules, team names, player names or event types used to
+  // import cleanly and then crash replay/render on every open.
   return (
     !!x &&
     typeof x.setup?.id === 'string' &&
+    canonicalId(x.setup.id).length > 0 &&
+    x.setup.id.length <= 128 &&
+    typeof x.setup.title === 'string' &&
+    x.setup.title.length <= 500 &&
+    Number.isFinite(canonicalNumber(x.setup.overs)) &&
+    canonicalNumber(x.setup.overs) >= 1 &&
+    canonicalNumber(x.setup.overs) <= 200 &&
+    (canonicalNumber(x.setup.battingFirst) === 0 || canonicalNumber(x.setup.battingFirst) === 1) &&
+    !!x.setup.rules &&
+    typeof x.setup.rules === 'object' &&
+    (x.setup.rules.ballsPerOver === undefined ||
+      (Number.isInteger(canonicalNumber(x.setup.rules.ballsPerOver)) && canonicalNumber(x.setup.rules.ballsPerOver) >= 1 && canonicalNumber(x.setup.rules.ballsPerOver) <= 12)) &&
     Array.isArray(x.setup.teams) &&
     x.setup.teams.length === 2 &&
-    x.setup.teams.every((t) => Array.isArray(t?.players)) &&
-    Array.isArray(x.events)
+    x.setup.teams.every(
+      (t) =>
+        !!t &&
+        typeof t.name === 'string' &&
+        t.name.length <= 500 &&
+        typeof t.short === 'string' &&
+        t.short.length <= 64 &&
+        Array.isArray(t.players) &&
+        t.players.length <= 200 &&
+        t.players.every((p) => !!p && typeof p.id === 'string' && canonicalId(p.id).length > 0 && p.id.length <= 128 && typeof p.name === 'string' && p.name.length <= 500),
+    ) &&
+    Array.isArray(x.events) &&
+    x.events.length <= 10_000 &&
+    // Full event shape, not just a type string: a backup/damaged record
+    // with a bogus extra, wicket kind or speed imported cleanly, then
+    // poisoned every published snapshot (viewers reject it wholesale).
+    x.events.every((e) => cleanMatchEvent(e) !== null) &&
+    typeof x.liveCode === 'string' &&
+    x.liveCode.length <= 64 &&
+    typeof x.designId === 'string' &&
+    x.designId.length <= 64 &&
+    Array.isArray(x.teamColours) &&
+    x.teamColours.length === 2 &&
+    x.teamColours.every((c) => typeof c === 'string' && c.length <= 64) &&
+    Number.isFinite(canonicalStamp(x.createdAt)) &&
+    Number.isFinite(canonicalStamp(x.updatedAt))
   );
 }
 
-export async function loadMatches(): Promise<void> {
-  if (loaded) return;
+/** Fill rule defaults a legacy/partial record lacks, instead of hiding the match. */
+function normalizeMatch(m: StoredMatch): StoredMatch {
+  const r = m.setup.rules as Partial<typeof DEFAULT_RULES>;
+  const intIn = (v: unknown, min: number, max: number, fallback: number) => {
+    const n = canonicalNumber(v);
+    return Number.isInteger(n) && n >= min && n <= max ? n : fallback;
+  };
+  const str = (v: unknown, max: number): string | undefined =>
+    typeof v === 'string' && canonicalTrim(v).length > 0 && canonicalTrim(v).length <= max ? canonicalTrim(v) : undefined;
+  const num = (v: unknown): number | undefined => {
+    const n = canonicalStamp(v);
+    return Number.isFinite(n) ? n : undefined;
+  };
+  // Optional fields are rebuilt, never trusted: a damaged/backup record
+  // with recordings:"x", squads:[null], a numeric venue or a malformed
+  // liveSession passed isUsable, then crashed noteRecording/setSquad/
+  // render/resume on every open. Anything malformed is dropped; the
+  // score itself (setup + events, validated by isUsable) is untouched.
+  const seenPlayerIds = new Set<string>();
+  // Rebuilt field by field, never spread: an extra field on a damaged or
+  // imported record (setup/team/player/top-level) rode into storage and
+  // out again inside every published snapshot.
+  const setup: MatchSetup = {
+    id: canonicalId(m.setup.id),
+    battingFirst: canonicalNumber(m.setup.battingFirst) as 0 | 1,
+    // isUsable allows a fractional overs count, an empty roster and
+    // duplicate player ids; the snapshot validator allows none of them,
+    // so such a record published a score no viewer could ever open.
+    overs: Math.min(200, Math.max(1, Math.round(canonicalNumber(m.setup.overs)))),
+    // Names past the snapshot validator's bounds (title 200, team/player
+    // 120, short 12, roster 30) are cut to them: isUsable allows far
+    // longer, and every viewer rejected the whole snapshot over one
+    // over-long name. The app's own inputs cap well below these.
+    // Title/team/short collapse repeated spaces like player/venue do:
+    // "Royal  XI" was a different team to stats/search than "Royal XI".
+    // Blank heals below, once the team names are known.
+    title: canonicalText(m.setup.title).slice(0, 200).trimEnd(),
+    teams: (() => {
+      const seenTeamNames = new Set<string>();
+      // updatePlayers refuses two same-named players on a side and the
+      // wizard refuses same-named teams, but creation/import could still
+      // store both (space/case variants especially): stats merged the
+      // two people and My Teams merged the two sides. The later copy
+      // gets a numbered name instead of losing the player/team.
+      const unique = (name: string, seen: Set<string>): string => {
+        if (!seen.has(nameKeyOf(name))) { seen.add(nameKeyOf(name)); return name; }
+        for (let n = 2; ; n++) {
+          const suffix = ` ${String(n)}`;
+          const candidate = `${name.slice(0, 120 - suffix.length).trimEnd()}${suffix}`;
+          if (!seen.has(nameKeyOf(candidate))) { seen.add(nameKeyOf(candidate)); return candidate; }
+        }
+      };
+      return m.setup.teams.map((t, teamIndex) => {
+        const seenPlayerNames = new Set<string>();
+        const players = t.players
+          .slice(0, 30)
+          .map((pl, playerIndex) => {
+            // Duplicate ids (within or across sides) resolve to the wrong
+            // player in engine lookups and fail snapshot validation; the
+            // later copy gets a fresh id instead of losing the player.
+            const id = seenPlayerIds.has(canonicalId(pl.id)) ? newUid() : canonicalId(pl.id);
+            seenPlayerIds.add(id);
+            // Repeated spaces are one name everywhere else (stats, voice
+            // clips, team search): a stored "Ali  Khan" never matched them.
+            const cleaned = canonicalText(pl.name).slice(0, 120).trimEnd();
+            return { id, name: unique(cleaned || `Player ${String(playerIndex + 1)}`, seenPlayerNames) };
+          });
+        const teamName = canonicalText(t.name).slice(0, 120).trimEnd();
+        const name = unique(teamName || (teamIndex === 0 ? 'Team A' : 'Team B'), seenTeamNames);
+        // A blank short is a blank scoreboard side; derive it the way
+        // creation does (initials / first three letters).
+        const words = name.split(' ').filter(Boolean);
+        const derivedShort = words.length > 1
+          ? words.slice(0, 3).map((w) => w[0]?.toUpperCase() ?? '').join('')
+          : (words[0] ?? 'T').slice(0, 3).toUpperCase();
+        return {
+          name,
+          short: canonicalText(t.short).slice(0, 12).trimEnd() || derivedShort,
+          ...(sanitizeLogoUrl(t.logoUrl) ? { logoUrl: sanitizeLogoUrl(t.logoUrl) } : {}),
+          players: players.length ? players : [{ id: newUid(), name: 'Player 1' }],
+        };
+      });
+    })() as MatchSetup['teams'],
+    rules: {
+      ballsPerOver: intIn(r.ballsPerOver, 1, 12, DEFAULT_RULES.ballsPerOver),
+      wideRuns: intIn(r.wideRuns, 0, 10, DEFAULT_RULES.wideRuns),
+      noBallRuns: intIn(r.noBallRuns, 0, 10, DEFAULT_RULES.noBallRuns),
+      freeHit: canonicalBool(r.freeHit) ?? DEFAULT_RULES.freeHit,
+      lastManStands: canonicalBool(r.lastManStands) ?? DEFAULT_RULES.lastManStands,
+    },
+  };
+  // A spaces-only title cleaned to '' and published a card/snapshot the
+  // validators now refuse; name it after its teams, like creation does.
+  if (!setup.title) setup.title = `${setup.teams[0].name} v ${setup.teams[1].name}`.slice(0, 200).trimEnd();
+  const toss = m.setup.toss;
+  const chose = typeof toss?.chose === 'string' ? canonicalEnum(toss.chose) : '';
+  if (toss && (canonicalNumber(toss.winner) === 0 || canonicalNumber(toss.winner) === 1) && (chose === 'bat' || chose === 'bowl')) {
+    setup.toss = { winner: canonicalNumber(toss.winner) as 0 | 1, chose: chose as 'bat' | 'bowl' };
+  }
+  if (Number.isInteger(canonicalNumber(m.setup.targetOverride)) &&
+    canonicalNumber(m.setup.targetOverride) >= 1 && canonicalNumber(m.setup.targetOverride) <= 100_000) {
+    setup.targetOverride = canonicalNumber(m.setup.targetOverride);
+  }
+  const dls = m.setup.dls;
+  if (dls && Number.isInteger(canonicalNumber(dls.innings1Overs)) && canonicalNumber(dls.innings1Overs) >= 1 && canonicalNumber(dls.innings1Overs) <= 200 &&
+    Number.isFinite(canonicalNumber(dls.team2Resource)) && canonicalNumber(dls.team2Resource) >= 0 && canonicalNumber(dls.team2Resource) <= 100) {
+    setup.dls = { innings1Overs: canonicalNumber(dls.innings1Overs), team2Resource: canonicalNumber(dls.team2Resource) };
+  }
+  // A far-future stamp poisons every snapshot/card this match publishes:
+  // viewers reject updatedAt/lastScoringAt past their clock-skew window,
+  // and record() only ever moves updatedAt forward from it, so the match
+  // could never go live again. Clamp to now (the honest latest it can be);
+  // a future ball time is simply unknown, like a legacy record's.
+  const now = Date.now();
+  const stamp = (v: number): number => (v < 0 ? 0 : v > now + CLOCK_SKEW_MS ? now : v);
+  const createdAt = stamp(canonicalStamp(m.createdAt)) || stamp(canonicalStamp(m.updatedAt)) || now;
+  // A join secret is exactly the 10 unambiguous letters parseJoinCode
+  // accepts; anything else stored a join code no helper could ever type.
+  const rawSecret = typeof m.team?.secret === 'string' ? canonicalCode(m.team.secret) : '';
+  const secret = /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{10}$/.test(rawSecret) ? rawSecret : undefined;
+  const ownerRole = typeof m.team?.ownerRole === 'string' ? canonicalEnum(m.team.ownerRole) : '';
+  const team = secret && (ownerRole === 'both' || ownerRole === 'score')
+    ? { secret, ownerRole: ownerRole as OwnerRole } : undefined;
+  const out: StoredMatch = {
+    setup,
+    events: m.events.map((e) => cleanMatchEvent(e) ?? e),
+    // A live code that is not 6 letters/digits names no topic a viewer can
+    // open (and one carrying '/' or MQTT wildcards publishes onto topic
+    // levels nobody subscribes to): mint a fresh code instead of a dead link.
+    // With a join secret the code is half the join code, whose alphabet
+    // excludes 0/1/I/L/O: a code carrying one (imported/damaged record)
+    // made a join code parseJoinCode could never accept.
+    liveCode: (team ? /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{6}$/i : /^[A-Za-z0-9]{6}$/).test(canonicalId(m.liveCode))
+      ? canonicalCode(m.liveCode) : newLiveCode(),
+    // isUsable/snapshot both cap designId at 64: longer dropped the match.
+    // Blank design/colour render as no design / invisible badge; heal to
+    // the creation defaults (first design, slots' colours in new.tsx).
+    designId: canonicalId(m.designId).slice(0, 64) || 'stadium',
+    teamColours: [
+      healColour(m.teamColours[0]).slice(0, 32) || '#D62828',
+      healColour(m.teamColours[1]).slice(0, 32) || '#118AB2',
+    ],
+    createdAt,
+    // A zero/negative updatedAt published a snapshot every viewer
+    // rejected (updatedAt must be positive) until the next save.
+    updatedAt: stamp(canonicalStamp(m.updatedAt)) || createdAt,
+  };
+  const times = Array.isArray(m.times)
+    ? m.times.slice(0, m.events.length).map((t) => { const n = canonicalNumber(t); return Number.isFinite(n) && n >= 0 && n <= now + CLOCK_SKEW_MS ? n : 0; })
+    : undefined;
+  if (times?.length) out.times = times;
+  const seenPieces = new Set<string>();
+  const recordings = Array.isArray(m.recordings)
+    ? m.recordings.flatMap((rec) => {
+        // Same stamps noteRecording enforces: a negative/future start or
+        // an end before its start poisoned highlights and the join plan.
+        const path = str(rec?.path, 4096);
+        const start = num(rec?.start);
+        if (!path || start === undefined || start < 0 || start > now + CLOCK_SKEW_MS) return [];
+        const rawEnd = rec.end === undefined ? undefined : num(rec.end);
+        if (rec.end !== undefined && (rawEnd === undefined || rawEnd < start)) return [];
+        const end = rawEnd === undefined ? undefined : Math.min(rawEnd, now + CLOCK_SKEW_MS);
+        const piece = { path, start, ...(end !== undefined ? { end } : {}), ...(typeof rec.kind === 'string' && canonicalEnum(rec.kind) === 'clean' ? { kind: 'clean' as const } : {}) };
+        // JSON, not a '|' join: a path containing '|' collided with a
+        // different piece's key and that recording was dropped as a dupe.
+        const key = JSON.stringify([path, start, end ?? null, piece.kind ?? null]);
+        if (seenPieces.has(key)) return [];
+        seenPieces.add(key);
+        return [piece];
+      }).slice(-500)
+    : undefined;
+  if (recordings?.length) out.recordings = recordings;
+  const publicFlag = canonicalBool(m.public);
+  if (publicFlag !== undefined) out.public = publicFlag;
+  const venue = typeof m.venue === 'string' && canonicalText(m.venue) ? canonicalText(m.venue).slice(0, 120).trimEnd() : undefined;
+  if (venue) out.venue = venue;
+  const tournamentId = str(m.tournament?.id, 128);
+  const tournamentName = str(m.tournament?.name, 200);
+  if (tournamentId && tournamentName) out.tournament = { id: tournamentId, name: tournamentName };
+  // Outside the snapshot's own day range the whole snapshot is rejected.
+  // A zero/negative day or start stamp is not a real moment: kept, it
+  // read as "started in 1970" everywhere (startMatch/toss skipped, the
+  // card's last-scoring stamp 0 aged the match out of the Live list).
+  const startedAt = num(m.startedAt);
+  if (startedAt !== undefined && startedAt > 0) out.startedAt = stamp(startedAt);
+  // A started match has left Future Events (startMatch/record drop the
+  // plan): a damaged/imported record carrying both kept publishing its
+  // planned day to viewers for the whole match. A time with no day is
+  // likewise not a plan.
+  const scheduledDay = num(m.scheduledDay);
+  if (!out.startedAt && scheduledDay !== undefined && scheduledDay > 0 && scheduledDay <= 4_102_444_800_000) {
+    out.scheduledDay = scheduledDay;
+    const scheduledTime = typeof m.scheduledTime === 'string' ? canonicalTime(m.scheduledTime) : '';
+    if (scheduledTime) out.scheduledTime = scheduledTime;
+  }
+  const watch = cleanWatchLinks(m.watch);
+  if (watch[0] || watch[1]) out.watch = watch;
+  const squads = Array.isArray(m.squads) && m.squads.length === 2 && m.squads.every((side) => Array.isArray(side))
+    ? m.squads.map((side, i) => {
+        const roster = new Set(setup.teams[i]?.players.map((pl) => pl.id));
+        return [...new Set((side as unknown[]).filter((id): id is string => typeof id === 'string' && roster.has(canonicalId(id))).map((id) => canonicalId(id as string)))];
+      }) as [string[], string[]]
+    : undefined;
+  if (squads) out.squads = squads;
+  if (team) out.team = team;
+  // Rebuilt known-fields-only: an extra field on an imported poll rode
+  // into storage and every snapshot (isPollSnapshot only shape-checks).
+  if (isPollSnapshot(m.poll)) {
+    const poll = m.poll;
+    out.poll = {
+      id: canonicalId(poll.id), question: canonicalText(poll.question),
+      options: poll.options.map((o) => canonicalText(o)), counts: [...poll.counts],
+      status: poll.status, startedAt: poll.startedAt, updatedAt: poll.updatedAt,
+      ...(poll.endedAt !== undefined ? { endedAt: poll.endedAt } : {}),
+    };
+  }
+  const session = (v: unknown, extra: string): Record<string, string> | undefined => {
+    if (!v || typeof v !== 'object') return undefined;
+    const o = v as Record<string, unknown>;
+    const id = str(o.id, 256);
+    const url = str(o.url, 4096);
+    const watchUrl = str(o.watchUrl, 4096);
+    if (!id || !url || !watchUrl) return undefined;
+    const extraVal = str(o[extra], 256);
+    return { id, url, watchUrl, ...(extraVal ? { [extra]: extraVal } : {}) };
+  };
+  const yt = session(m.liveSession?.yt, 'liveChatId');
+  const fbRaw = session(m.liveSession?.fb, 'targetId');
+  const fb = fbRaw?.targetId ? fbRaw : undefined;
+  if (yt || fb) out.liveSession = { ...(yt ? { yt: yt as NonNullable<StoredMatch['liveSession']>['yt'] } : {}), ...(fb ? { fb: fb as NonNullable<StoredMatch['liveSession']>['fb'] } : {}) };
+  return out;
+}
+
+export function loadMatches(): Promise<void> {
+  if (loaded) return Promise.resolve();
+  // Single-flight: two callers (the layout effect and the first queued
+  // mutation) used to read twice, and the slower read could land after
+  // the faster one had already let mutations run, overwriting them with
+  // the stale disk copy.
+  loadPromise ??= doLoadMatches().finally(() => {
+    loadPromise = null;
+  });
+  return loadPromise;
+}
+
+async function doLoadMatches(): Promise<void> {
   // The index is only a list of ids. If it is damaged, the matches themselves are still there:
   // find every match record by its key instead of showing an empty list.
   let ids: string[];
   try {
-    const parsed: unknown = JSON.parse((await AsyncStorage.getItem(INDEX_KEY)) ?? '[]');
+    const parsed: unknown = parseJsonText((await AsyncStorage.getItem(INDEX_KEY)) ?? '[]');
     if (!Array.isArray(parsed)) throw new Error('index is not a list');
-    ids = parsed.filter((x): x is string => typeof x === 'string');
+    ids = [...new Set(parsed.filter((x): x is string => typeof x === 'string').map((x) => canonicalId(x)).filter((x) => x.length > 0 && x.length <= 128))];
   } catch {
-    const keys = await AsyncStorage.getAllKeys();
-    ids = keys.filter((k) => k.startsWith('cwm:match:')).map((k) => k.slice('cwm:match:'.length));
+    ids = [];
   }
-  const entries = await AsyncStorage.multiGet(ids.map(keyFor));
-  for (const [, raw] of entries) {
+  // Union with a key scan, always: a crash between writing a record and
+  // writing the index leaves a VALID index that simply lacks the new
+  // match — scanning only a damaged index hid that match forever.
+  try {
+    const keys = await AsyncStorage.getAllKeys();
+    const scanned = keys
+      .filter((k) => k.startsWith('cwm:match:'))
+      .map((k) => canonicalId(k.slice('cwm:match:'.length)))
+      .filter((id) => id.length > 0 && id.length <= 128);
+    ids = [...new Set([...ids, ...scanned])];
+  } catch {
+    // The index alone still loads what it lists.
+  }
+  // A record saved under a padded key ('cwm:match: m1 ') is the same match:
+  // read the actual keys, heal to the trimmed key below, drop the padded one.
+  let actualKeys = ids.map(keyFor);
+  try {
+    const all = await AsyncStorage.getAllKeys();
+    actualKeys = [...new Set([...actualKeys, ...all.filter((k) => k.startsWith('cwm:match:') && ids.includes(canonicalId(k.slice('cwm:match:'.length))))])];
+  } catch { /* trimmed keys alone */ }
+  const entries = await AsyncStorage.multiGet(actualKeys);
+  const recoveredMatches: StoredMatch[] = [];
+  // Live codes already owned by a different match (memory or an earlier
+  // record): two matches on one code publish over each other forever.
+  const codeOwner = new Map([...matches.values()].map((m) => [m.liveCode, m.setup.id]));
+  const seenKeyIds = new Set<string>();
+  const staleKeys: string[] = [];
+  for (const [key, raw] of entries) {
     if (!raw) continue;
     try {
-      const m: unknown = JSON.parse(raw);
+      const m: unknown = parseJsonText(raw);
       // Legacy matches may carry a pasted remote logo URL: drop it on load so it is
       // never shown or published again (the match itself is untouched otherwise).
       if (isUsable(m)) {
-        sanitizeSetupLogos(m.setup);
-        matches.set(m.setup.id, m);
+        const usable = normalizeMatch(m);
+        // The storage key is the record's identity: a record whose setup
+        // id disagrees with its key collided with the match that id
+        // belonged to, and deleting it left this key behind to resurrect.
+        const keyId = canonicalId(key.slice('cwm:match:'.length));
+        if (!keyId || seenKeyIds.has(keyId)) { if (key !== keyFor(keyId)) staleKeys.push(key); continue; }
+        seenKeyIds.add(keyId);
+        if (key !== keyFor(keyId)) staleKeys.push(key);
+        if (usable.setup.id !== keyId) usable.setup = { ...usable.setup, id: keyId };
+        const owner = codeOwner.get(usable.liveCode);
+        if (owner && owner !== usable.setup.id) {
+          let fresh = newLiveCode();
+          while (codeOwner.has(fresh)) fresh = newLiveCode();
+          usable.liveCode = fresh;
+        }
+        codeOwner.set(usable.liveCode, usable.setup.id);
+        sanitizeSetupLogos(usable.setup);
+        // A piece still open in the saved record was left by a dead process
+        // (see recoverOpenPieces): close it now, or a finished match's
+        // videos could never be deleted and its last moments never cut.
+        const recovered = recoverOpenPieces(usable.recordings, Date.now());
+        const changed =
+          (recovered !== usable.recordings && usable.recordings?.some((r) => r.end == null)) ||
+          usable.setup.id !== m.setup.id ||
+          usable.liveCode !== m.liveCode ||
+          usable.createdAt !== m.createdAt ||
+          usable.updatedAt !== m.updatedAt ||
+          JSON.stringify(usable.setup.teams.map((t) => t.players.map((pl) => pl.id))) !==
+            JSON.stringify(m.setup.teams.map((t) => t.players.map((pl) => pl.id)));
+        const loadedMatch = changed ? { ...usable, recordings: recovered } : usable;
+        // A match created/scored while an earlier load was failing lives
+        // only in memory and is newer than its disk copy: the recovery
+        // load must not roll the score back.
+        const memory = matches.get(usable.setup.id);
+        if (!memory || loadedMatch.updatedAt >= memory.updatedAt) {
+          matches.set(usable.setup.id, loadedMatch);
+          if (changed) recoveredMatches.push(loadedMatch);
+        }
       }
     } catch {
       // A damaged record is skipped rather than taking the whole list down.
@@ -215,11 +599,31 @@ export async function loadMatches(): Promise<void> {
   }
   loaded = true;
   emit();
+  // Persist recoveries only once every match is in: persist() also writes
+  // the index from the matches held, so writing mid-load would truncate it.
+  // A failed write (storage full — the very case recovery unblocks) keeps
+  // the in-memory recovery and never fails the load.
+  for (const m of recoveredMatches) {
+    try {
+      await persist(m);
+    } catch {
+      // persist() already recorded the error for the scorer.
+    }
+  }
+  // Padded duplicate keys would resurrect the match (with a reminted live
+  // code) on the next load; the trimmed record above is the match now.
+  for (const key of staleKeys) await AsyncStorage.removeItem(key).catch(() => undefined);
+  if (staleKeys.length && !recoveredMatches.length) {
+    for (const id of seenKeyIds) {
+      const m = matches.get(canonicalId(id));
+      if (m) await persist(m).catch(() => undefined);
+    }
+  }
 }
 
 /** The match as stored right now (outside React). */
 export function getMatch(id: string): StoredMatch | undefined {
-  return matches.get(id);
+  return matches.get(canonicalId(id));
 }
 
 function subscribe(listener: () => void): () => void {
@@ -234,7 +638,7 @@ export function useMatches(): StoredMatch[] {
 
 export function useMatch(id: string | undefined): StoredMatch | undefined {
   const map = useSyncExternalStore(subscribe, () => matches);
-  return id ? map.get(id) : undefined;
+  return id && canonicalId(id) ? map.get(canonicalId(id)) : undefined;
 }
 
 const stateCache = new WeakMap<StoredMatch, MatchState>();
@@ -280,6 +684,7 @@ function snapshot(m: StoredMatch): LiveSnapshot {
   // snapshot newer than the last, and a vote changes no ball — without this, fresh
   // poll results would be dropped as "not newer" until the next ball was scored.
   const poll = getPollSnapshot(m.setup.id);
+  const watch = cleanWatchLinks(m.watch);
   return {
     v: 1,
     // Only gallery-picked local logos ever leave this phone: a legacy stored match
@@ -293,7 +698,7 @@ function snapshot(m: StoredMatch): LiveSnapshot {
     ...(poll ? { poll } : {}),
     ...(m.team ? { helper: helperRoleFor(m.team.ownerRole) } : {}),
     ...(getLiveAngle(m.setup.id) ? { angle: getLiveAngle(m.setup.id) } : {}),
-    ...(m.watch && (m.watch[0] || m.watch[1]) ? { watch: m.watch } : {}),
+    ...(watch[0] || watch[1] ? { watch } : {}),
     // The planned day/time/venue travel with the snapshot (never with the scoring setup),
     // so a viewer who joins before the first ball sees when and where it starts. A match
     // is published on creation, so this is already live before scoring begins. Starting
@@ -311,6 +716,7 @@ function snapshot(m: StoredMatch): LiveSnapshot {
 /** The match as it appears in everyone's public list. */
 function cardFor(m: StoredMatch): PublicCard {
   const st = stateOf(m);
+  const watch = cleanWatchLinks(m.watch);
   const inn = st.current;
   const team = (i: 0 | 1) => ({ name: m.setup.teams[i].name, short: m.setup.teams[i].short, colour: m.teamColours[i] });
   return {
@@ -320,8 +726,11 @@ function cardFor(m: StoredMatch): PublicCard {
     teams: [team(0), team(1)],
     overs: m.setup.overs,
     score: inn.order.length ? `${m.setup.teams[inn.batting].short} ${String(inn.runs)}/${String(inn.wickets)} (${oversText(inn.legalBalls, m.setup.rules.ballsPerOver)})` : '',
-    ...(m.watch && (m.watch[0] || m.watch[1]) ? { watch: m.watch } : {}),
-    updatedAt: Date.now(),
+    ...(watch[0] || watch[1] ? { watch } : {}),
+    // Monotonic with the match: saves inside one millisecond bump
+    // m.updatedAt past the clock, and a card stamped plain Date.now()
+    // then read as not-newer in the directory and was dropped.
+    updatedAt: Math.max(Date.now(), m.updatedAt),
     lastScoringAt: lastScoringAtOf(m),
   };
 }
@@ -460,10 +869,13 @@ export async function createMatch(
     // Defence in depth: the new-match flow only ever sets gallery-picked local logos,
     // but nothing else may smuggle a remote URL into a stored match either.
     const { venue, scheduledDay, scheduledTime, tournament, ...rest } = look;
-    const m: StoredMatch = {
+    const takenCodes = new Set([...matches.values()].map((x) => x.liveCode));
+    let liveCode = newLiveCode();
+    while (takenCodes.has(liveCode)) liveCode = newLiveCode();
+    const raw: StoredMatch = {
       setup: sanitizedSetup(withInheritedRosters(setup)),
       events: [],
-      liveCode: newLiveCode(),
+      liveCode,
       ...rest,
       ...(venue ? { venue } : {}),
       ...(tournament ? { tournament } : {}),
@@ -472,6 +884,19 @@ export async function createMatch(
       createdAt: now,
       updatedAt: now,
     };
+    // Heal at creation like load does: an over-long title/name, a >30
+    // roster or duplicate player ids from any creation path otherwise
+    // published a snapshot viewers reject until the next app restart.
+    const m = normalizeMatch(raw);
+    // A setup id already on this phone (a double-tap, a reused fixture
+    // setup) must never overwrite that match's score/recordings: the new
+    // match gets a fresh id and the caller reads it off the result.
+    if (!canonicalId(m.setup.id) || m.setup.id.length > 128 || matches.has(canonicalId(m.setup.id))) {
+      let fresh = newUid();
+      while (matches.has(fresh)) fresh = newUid();
+      m.setup = { ...m.setup, id: fresh };
+    }
+    sanitizeSetupLogos(m.setup);
     await save(m);
     return m;
   });
@@ -484,7 +909,7 @@ export async function createMatch(
  */
 export async function startMatch(id: string): Promise<void> {
   return enqueue(async () => {
-    const m = matches.get(id);
+    const m = matches.get(canonicalId(id));
     if (!m || m.startedAt != null) return;
     const next: StoredMatch = { ...m, startedAt: Date.now(), updatedAt: Math.max(Date.now(), m.updatedAt + 1) };
     delete next.scheduledDay;
@@ -493,32 +918,74 @@ export async function startMatch(id: string): Promise<void> {
   });
 }
 
+async function recordEvent(m: StoredMatch, rawEvent: MatchEvent): Promise<string | null> {
+  // Store only the known fields, like the remote path: a malformed local
+  // event persisted as sent poisoned every snapshot and the reload.
+  const event = cleanMatchEvent(rawEvent);
+  if (!event) return 'That ball could not be read.';
+  if (m.events.length >= 10_000) return 'This match has too many balls recorded.';
+  const problem = problemWith(stateOf(m), event);
+  if (problem) return problem;
+  // The first ball starts the match, however it was opened: stamp it started and
+  // drop any planned day, so it leaves Future Events at the same moment.
+  const first = m.events.length === 0 && m.startedAt == null;
+  const base: StoredMatch = first ? { ...m, startedAt: Date.now() } : m;
+  if (first) {
+    delete base.scheduledDay;
+    delete base.scheduledTime;
+  }
+  // Updated time must always move forward, so viewers never take an older score for newer.
+  await save({ ...base, events: [...m.events, event], times: [...timesOf(m), Date.now()], updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
+  return null;
+}
+
 /** Adds an event if the rules allow it; returns the reason if not. */
 export async function record(id: string, event: MatchEvent): Promise<string | null> {
   return enqueue(async () => {
-    const m = matches.get(id);
+    const m = matches.get(canonicalId(id));
     if (!m) return 'Match not found.';
-    const problem = problemWith(stateOf(m), event);
-    if (problem) return problem;
-    // The first ball starts the match, however it was opened: stamp it started and
-    // drop any planned day, so it leaves Future Events at the same moment.
-    const first = m.events.length === 0 && m.startedAt == null;
-    const base: StoredMatch = first ? { ...m, startedAt: Date.now() } : m;
-    if (first) {
-      delete base.scheduledDay;
-      delete base.scheduledTime;
-    }
-    // Updated time must always move forward, so viewers never take an older score for newer.
-    await save({ ...base, events: [...m.events, event], times: [...timesOf(m), Date.now()], updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
-    return null;
+    return recordEvent(m, event);
   });
+}
+
+/**
+ * A remote helper's ball, taken only if the event count is still `base`
+ * when this write runs inside the queue. Checking `base` before queueing
+ * (as applyCommand also does, for a fast refusal) was not enough: two
+ * commands arriving in one MQTT drain both read the old count before
+ * either queued write ran, both passed, and the same ball was recorded
+ * twice — the exact stacking `base` exists to prevent.
+ */
+export async function recordIfBase(id: string, event: MatchEvent, base: number): Promise<string | null> {
+  return enqueue(async () => {
+    const m = matches.get(canonicalId(id));
+    if (!m) return 'Match not found.';
+    if (m.events.length !== base) return STALE_SCORE_MESSAGE;
+    return recordEvent(m, event);
+  });
+}
+
+async function undoEvent(m: StoredMatch): Promise<void> {
+  await save({ ...m, events: m.events.slice(0, -1), times: timesOf(m).slice(0, -1), updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
 }
 
 export async function undo(id: string): Promise<void> {
   return enqueue(async () => {
-    const m = matches.get(id);
+    const m = matches.get(canonicalId(id));
     if (!m || m.events.length === 0) return;
-    await save({ ...m, events: m.events.slice(0, -1), times: timesOf(m).slice(0, -1), updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
+    await undoEvent(m);
+  });
+}
+
+/** A remote helper's undo, with the same in-queue `base` check as recordIfBase. */
+export async function undoIfBase(id: string, base: number): Promise<string | null> {
+  return enqueue(async () => {
+    const m = matches.get(canonicalId(id));
+    if (!m) return 'Match not found.';
+    if (m.events.length !== base) return STALE_SCORE_MESSAGE;
+    if (m.events.length === 0) return 'There is no ball to undo.';
+    await undoEvent(m);
+    return null;
   });
 }
 
@@ -529,18 +996,31 @@ export async function undo(id: string): Promise<void> {
  */
 export async function recordToss(id: string, toss: Toss): Promise<void> {
   return enqueue(async () => {
-    const m = matches.get(id);
+    const m = matches.get(canonicalId(id));
     if (!m || m.setup.toss) return;
-    const setup: MatchSetup = { ...m.setup, toss, battingFirst: battingFirstAfter(toss) };
+    const chose = typeof toss?.chose === 'string' ? canonicalEnum(toss.chose) : '';
+    if ((toss?.winner !== 0 && toss?.winner !== 1) || (chose !== 'bat' && chose !== 'bowl')) return;
+    const cleanToss: Toss = { winner: toss.winner, chose: chose as Toss['chose'] };
+    const setup: MatchSetup = { ...m.setup, toss: cleanToss, battingFirst: battingFirstAfter(cleanToss) };
     await save({ ...m, setup, updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
   });
 }
 
 export async function updateLook(id: string, look: Partial<Pick<StoredMatch, 'designId' | 'teamColours'>>): Promise<void> {
   return enqueue(async () => {
-    const m = matches.get(id);
+    const m = matches.get(canonicalId(id));
     if (!m) return;
-    await save({ ...m, ...look, updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
+    // Same bounds normalizeMatch heals on reload: an over-long design id
+    // or colour poisoned every snapshot until the next restart.
+    const clean: Partial<Pick<StoredMatch, 'designId' | 'teamColours'>> = {};
+    if (typeof look.designId === 'string') clean.designId = canonicalId(look.designId).slice(0, 64) || 'stadium';
+    if (Array.isArray(look.teamColours) && look.teamColours.length === 2 && look.teamColours.every((c) => typeof c === 'string')) {
+      clean.teamColours = [
+        healColour(look.teamColours[0]).slice(0, 32) || '#D62828',
+        healColour(look.teamColours[1]).slice(0, 32) || '#118AB2',
+      ];
+    }
+    await save({ ...m, ...clean, updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
   });
 }
 
@@ -557,7 +1037,7 @@ export { sequenceProblem } from '@/engine/editBall';
  */
 export async function editEvent(id: string, index: number, next: MatchEvent | null): Promise<string | null> {
   return enqueue(async () => {
-    const m = matches.get(id);
+    const m = matches.get(canonicalId(id));
     if (!m) return 'Match not found.';
     if (index < 0 || index >= m.events.length) return 'Ball not found.';
     const target = m.events[index];
@@ -577,7 +1057,7 @@ export async function editEvent(id: string, index: number, next: MatchEvent | nu
 /** Changes the overs of a match already started; never fewer than are already bowled. */
 export async function setOvers(id: string, overs: number): Promise<string | null> {
   return enqueue(async () => {
-    const m = matches.get(id);
+    const m = matches.get(canonicalId(id));
     if (!m) return 'Match not found.';
     if (!Number.isInteger(overs) || overs < 1 || overs > 100) return 'Overs must be 1 to 100.';
     const setup = { ...m.setup, overs };
@@ -624,23 +1104,35 @@ export async function setOvers(id: string, overs: number): Promise<string | null
 }
 
 /** A recording of the match started (or stopped) on this phone. */
-export async function noteRecording(id: string, path: string, at: number, state: 'started' | 'stopped', kind: 'main' | 'clean' = 'main'): Promise<void> {
+export async function noteRecording(id: string, path: string, at: number, state: 'started' | 'stopped'): Promise<void> {
   return enqueue(async () => {
-    const m = matches.get(id);
-    if (!m || !path) return;
+    const m = matches.get(canonicalId(id));
+    path = typeof path === 'string' ? canonicalTrim(path) : path;
+    if (!m || typeof path !== 'string' || !path || path.length > 4096) return;
+    if (typeof at !== 'number' || !Number.isFinite(at) || at < 0 || at > Date.now() + CLOCK_SKEW_MS) return;
+    state = (typeof state === 'string' ? canonicalEnum(state) : state) as typeof state;
+    if (state !== 'started' && state !== 'stopped') return;
     const now = m.recordings ?? [];
-    // Pieces of one kind run one after another: a new piece can only start once the last one
-    // of the SAME kind closed. If its 'stopped' never arrived (the camera screen went away
-    // first), close it here at the new piece's start — or its moments could never be cut, and
-    // every highlights attempt would point the cutter at a file that may not even be finished.
-    // The main and clean recordings start and stop together, so a start of one kind must
-    // never close the other kind's open piece.
-    const sameKind = (x: Recording) => (kind === 'clean') === (x.kind === 'clean');
-    const list =
+    if (state === 'started' && now.some((x) => x.path === path && x.end == null)) return;
+    // One recording runs at a time: a new piece can only start once the last
+    // one closed. If its 'stopped' never arrived (the camera screen went away
+    // first), close it here at the new piece's start — or its moments could
+    // never be cut, and every highlights attempt would point the cutter at a
+    // file that may not even be finished. (This also closes any legacy
+    // dual-recording piece left open by an older app version.)
+    // 'stopped' stamps only the LAST piece for that path (the open one,
+    // or the one closeOpenRecordings just stamped — the native exact end
+    // still wins): stamping every piece rewrote an earlier closed
+    // piece's end when a recorder reused its file name. Ends never
+    // precede their start, and
+    // the list honours the 500-piece reload cap (newest kept).
+    const lastMatch = now.map((x) => x.path).lastIndexOf(path);
+    const list = (
       state === 'started'
-        ? [...now.map((x) => (x.end == null && sameKind(x) ? { ...x, end: at } : x)), kind === 'clean' ? { path, start: at, kind: 'clean' as const } : { path, start: at }]
-        : now.map((x) => (x.path === path ? { ...x, end: at } : x));
-    await save({ ...m, recordings: list });
+        ? [...now.map((x) => (x.end == null ? { ...x, end: Math.max(x.start, at) } : x)), { path, start: at }]
+        : now.map((x, i) => (i === lastMatch ? { ...x, end: Math.max(x.start, at) } : x))
+    ).slice(-500);
+    await save({ ...m, recordings: list, updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
   });
 }
 
@@ -653,21 +1145,70 @@ export async function noteRecording(id: string, path: string, at: number, state:
  */
 export async function closeOpenRecordings(id: string, at: number): Promise<void> {
   return enqueue(async () => {
-    const m = matches.get(id);
+    const m = matches.get(canonicalId(id));
     if (!m) return;
+    if (typeof at !== 'number' || !Number.isFinite(at) || at < 0) return;
     const now = m.recordings ?? [];
     if (!now.some((x) => x.end == null)) return;
-    await save({ ...m, recordings: now.map((x) => (x.end == null ? { ...x, end: at } : x)) });
+    await save({ ...m, recordings: now.map((x) => (x.end == null ? { ...x, end: Math.max(x.start, at) } : x)), updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
+  });
+}
+
+/**
+ * A recording piece closed with no usable file (missing/empty on disk): forget
+ * it, so its moments are never counted as recorded and highlights never point
+ * the cutter at a file that is not there.
+ */
+export async function forgetRecording(id: string, path: string): Promise<void> {
+  return enqueue(async () => {
+    const m = matches.get(canonicalId(id));
+    path = typeof path === 'string' ? canonicalTrim(path) : path;
+    if (!m || !path) return;
+    const now = m.recordings ?? [];
+    if (!now.some((x) => x.path === path)) return;
+    await save({ ...m, recordings: now.filter((x) => x.path !== path), updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
   });
 }
 
 /** Turns a second phone on (with this phone's part) or off for a match. */
 export async function setTeam(id: string, team: StoredMatch['team'] | null): Promise<void> {
+  id = canonicalId(id);
   return enqueue(async () => {
     const m = matches.get(id);
     if (!m) return;
     const next: StoredMatch = { ...m, updatedAt: Math.max(Date.now(), m.updatedAt + 1) };
-    if (team) next.team = team;
+    const secret = typeof team?.secret === 'string' ? canonicalCode(team.secret) : '';
+    const ownerRole = typeof team?.ownerRole === 'string' ? canonicalEnum(team.ownerRole) : '';
+    if (team && /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{10}$/.test(secret) &&
+      (ownerRole === 'both' || ownerRole === 'score')) {
+      next.team = { secret, ownerRole: ownerRole as OwnerRole };
+      if (!/^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{6}$/.test(m.liveCode)) {
+        // The stored code is outside the join alphabet (see normalizeMatch):
+        // mint one a helper can type, and retire the old code's publisher
+        // and poll inbox so nothing keeps publishing under it.
+        const taken = new Set([...matches.values()].map((x) => x.liveCode));
+        let fresh = newLiveCode();
+        while (taken.has(fresh)) fresh = newLiveCode();
+        next.liveCode = fresh;
+        const old = publishers.get(id);
+        publishers.delete(id);
+        retiring.get(id)?.close();
+        retiring.delete(id);
+        // A finished match's publisher already retired (or the app
+        // restarted): with no publisher in hand the old code's retained
+        // snapshot/card were never cleared and stayed viewable forever.
+        const clearing = old ?? new LivePublisher(m.liveCode);
+        clearing.card(null);
+        clearing.clearState();
+        clearing.closeAfterFlush();
+        pollListeners.get(id)?.close();
+        pollListeners.delete(id);
+        // An open poll's vote inbox must move to the new code at once:
+        // it is otherwise only recreated on the next poll change, and
+        // no vote can arrive on the new topic to cause one.
+        if (getPollSnapshot(id)) ensurePollListener(next);
+      }
+    } else if (team) return; // a malformed join state is dropped on reload; never store it
     else delete next.team;
     await save(next);
   });
@@ -681,10 +1222,10 @@ export async function setTeam(id: string, team: StoredMatch['team'] | null): Pro
  */
 export async function setSquad(id: string, side: 0 | 1, playerIds: string[]): Promise<void> {
   return enqueue(async () => {
-    const m = matches.get(id);
+    const m = matches.get(canonicalId(id));
     if (!m) return;
     const roster = new Set(m.setup.teams[side].players.map((p) => p.id));
-    const clean = playerIds.filter((p) => roster.has(p));
+    const clean = [...new Set(playerIds.map((p) => (typeof p === 'string' ? canonicalId(p) : p)).filter((p) => roster.has(p)))];
     const squads: [string[], string[]] = m.squads ? [[...m.squads[0]], [...m.squads[1]]] : [[], []];
     squads[side] = clean;
     await save({ ...m, squads, updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
@@ -706,39 +1247,79 @@ export function allMatches(): StoredMatch[] {
  * an imported match must not go live or open MQTT publishers just because it was restored.
  * Callers must validate with isUsable() first; records already here are never overwritten.
  */
-export async function importStoredMatches(records: StoredMatch[]): Promise<void> {
-  for (const m of records) {
-    if (matches.has(m.setup.id)) continue;
+export async function importStoredMatches(records: StoredMatch[]): Promise<number> {
+  // Through the write queue like every other mutation: importing beside an
+  // in-flight save let the two persists interleave their index writes, and
+  // the loser's index silently dropped the winner's match from the list.
+  return enqueue(async () => {
+  let imported = 0;
+  const takenCodes = new Set([...matches.values()].map((x) => x.liveCode));
+  for (const record of records) {
+    if (matches.has(canonicalId(record.setup.id))) continue;
+    const m = normalizeMatch(record);
+    if (matches.has(canonicalId(m.setup.id))) continue;
+    // A backup merged from another phone can carry a live code already
+    // in use here: the imported match gets a fresh one rather than
+    // publishing over the existing match's topic.
+    if (takenCodes.has(m.liveCode)) {
+      let fresh = newLiveCode();
+      while (takenCodes.has(fresh)) fresh = newLiveCode();
+      m.liveCode = fresh;
+    }
+    takenCodes.add(m.liveCode);
     // A backup made by an older build may carry a pasted remote logo URL.
     sanitizeSetupLogos(m.setup);
     matches.set(m.setup.id, m);
     emit();
-    await persist(m);
+    try {
+      await persist(m);
+      imported += 1;
+    } catch {
+      // One record that cannot be written must not abort the rest of the
+      // restore (or be counted as imported): drop it back out.
+      matches.delete(m.setup.id);
+      emit();
+    }
   }
+  return imported;
+  });
 }
 
 /** Where the match is live on video now (or empty when the live ends); goes to viewers too. */
 export async function setWatch(id: string, watch: [string, string]): Promise<void> {
   return enqueue(async () => {
-    const m = matches.get(id);
-    if (!m || (m.watch?.[0] === watch[0] && m.watch?.[1] === watch[1])) return;
-    await save({ ...m, watch, updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
+    const m = matches.get(canonicalId(id));
+    const clean = cleanWatchLinks(watch);
+    if (!m || (m.watch?.[0] === clean[0] && m.watch?.[1] === clean[1])) return;
+    await save({ ...m, watch: clean, updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
   });
 }
 
 /** Saves or clears the active YouTube/Facebook broadcast session for resuming on the same link. */
 export async function setLiveSession(id: string, liveSession: StoredMatch['liveSession'] | null): Promise<void> {
   return enqueue(async () => {
-    const m = matches.get(id);
+    const m = matches.get(canonicalId(id));
     if (!m) return;
     const next: StoredMatch = { ...m, updatedAt: Math.max(Date.now(), m.updatedAt + 1) };
-    if (liveSession && (liveSession.yt || liveSession.fb)) next.liveSession = liveSession;
+    // Same rebuild normalizeMatch applies on reload: a malformed session
+    // stored as sent crashed resume before any reload could heal it, and
+    // extra fields (a token) must never ride into storage.
+    const cleaned = liveSession ? normalizeMatch({ ...m, liveSession }).liveSession : undefined;
+    if (cleaned) next.liveSession = cleaned;
     else delete next.liveSession;
     await save(next);
   });
 }
 
 export async function deleteMatch(id: string): Promise<void> {
+  id = canonicalId(id);
+  // Through the write queue like every other mutation: deleting beside an
+  // in-flight save (a remote ball landing as the owner deletes) let the
+  // save's persist rewrite the record/index after the delete removed them
+  // — an orphan record whose files were already deleted, resurrecting if
+  // the index was ever rebuilt. Queued mutations after the delete read
+  // fresh state and no-op on the missing match.
+  return enqueue(async () => {
   // The live code is needed to clear the broker after the record is gone — and the
   // publisher is in-memory only: a finished match (broadcast already retired it) or any
   // match after an app restart has no publisher left, so one is created just for the clear.
@@ -770,16 +1351,37 @@ export async function deleteMatch(id: string): Promise<void> {
   p?.closeAfterFlush();
   publishers.delete(id);
   emit();
-  await AsyncStorage.removeItem(keyFor(id));
-  await AsyncStorage.setItem(INDEX_KEY, JSON.stringify([...matches.keys()]));
+  // Both storage writes are attempted even if the first fails, and a
+  // failure no longer throws past the file cleanup below: the old order
+  // left the recording files on disk AND (when the record removal was
+  // the one that failed) resurrected the match on the next launch with
+  // no warning shown. Either write landing keeps it out of the list;
+  // both failing is reported like any other persist failure.
+  let storageFailed = false;
+  try {
+    await AsyncStorage.removeItem(keyFor(id));
+  } catch {
+    storageFailed = true;
+  }
+  try {
+    await writeIndex(id);
+  } catch {
+    storageFailed = true;
+  }
+  if (storageFailed) setPersistError(PERSIST_ERROR_MESSAGE);
   // The recording files go with the record. Leaving them behind filled phones with
   // gigabytes of video for matches that no longer exist (the 60 GB phone). Best-effort
   // per file, and only files under this app's own directories are touched. Any joined
   // whole-match video the Videos screen cached for it goes too.
   if (victim) {
-    await deleteVideoFiles(recordingPaths(victim));
+    // A file another match still points at (an imported duplicate booking
+    // sharing the piece) is that match's video too: deleting it here left
+    // the survivor with recordings of a file that no longer exists.
+    const stillUsed = new Set([...matches.values()].flatMap((x) => recordingPaths(x)));
+    await deleteVideoFiles(recordingPaths(victim).filter((path) => !stillUsed.has(path)));
     await deleteJoinedVideos(id);
   }
+  });
 }
 
 /**
@@ -789,13 +1391,22 @@ export async function deleteMatch(id: string): Promise<void> {
  * already works from `recordings ?? []`). The Settings storage screen's way of
  * freeing space without losing a single score.
  */
-export async function clearMatchRecordings(id: string): Promise<void> {
+export async function clearMatchRecordings(id: string): Promise<boolean> {
   return enqueue(async () => {
-    const m = matches.get(id);
-    if (!m || !(m.recordings?.length)) return;
-    await deleteVideoFiles(recordingPaths(m));
-    await deleteJoinedVideos(id);
+    const m = matches.get(canonicalId(id));
+    if (!m || !(m.recordings?.length)) return false;
+    // Re-checked here, inside the queue, not only where the button was
+    // drawn: a recording piece that opened (or a ball that started the
+    // match) after the confirm dialog appeared must not have its file
+    // deleted from under the recorder by a stale tap.
+    if (videosBlocked(m, !!stateOf(m).result)) return false;
+    const stillUsed = new Set(
+      [...matches.values()].filter((x) => x.setup.id !== canonicalId(id)).flatMap((x) => recordingPaths(x)),
+    );
+    await deleteVideoFiles(recordingPaths(m).filter((path) => !stillUsed.has(path)));
+    await deleteJoinedVideos(canonicalId(id));
     await save({ ...m, recordings: [], updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
+    return true;
   });
 }
 
@@ -805,12 +1416,24 @@ export async function clearMatchRecordings(id: string): Promise<void> {
  */
 export async function updatePlayers(id: string, team: 0 | 1, players: { id: string | null; name: string }[]): Promise<string | null> {
   return enqueue(async () => {
-    const m = matches.get(id);
+    const m = matches.get(canonicalId(id));
     if (!m) return 'Match not found.';
-    const cleaned = players.map((p) => ({ ...p, name: p.name.trim() })).filter((p) => p.name || p.id);
+    // Cap like normalizeMatch does on reload: a >120-char name (or a
+    // >30 roster below) poisoned every published snapshot until restart,
+    // when the reload silently truncated/dropped players instead.
+    const cleaned = players
+      .map((p) => ({ id: typeof p.id === 'string' && canonicalId(p.id) ? canonicalId(p.id) : null, name: canonicalText(p.name).slice(0, 120).trimEnd() }))
+      .filter((p) => p.name || p.id);
+    if (cleaned.length > 30) return 'A team can have at most 30 players here.';
+    // Duplicate/blank/over-long ids: the snapshot validator rejects the
+    // whole match over them, and a blank id vanished it on reload.
+    const givenIds = cleaned.map((p) => p.id).filter((x): x is string => x !== null);
+    if (givenIds.some((x) => x.length > 128) || new Set(givenIds).size !== givenIds.length) return 'A player could not be read. Try again.';
     if (cleaned.some((p) => !p.name)) return 'Every player needs a name.';
-    const lower = cleaned.map((p) => p.name.toLowerCase());
+    const lower = cleaned.map((p) => nameKeyOf(p.name));
     if (new Set(lower).size !== lower.length) return 'Two players have the same name.';
+    const otherIds = new Set(m.setup.teams[team === 0 ? 1 : 0].players.map((p) => p.id));
+    if (givenIds.some((x) => otherIds.has(x))) return 'A player could not be read. Try again.';
     const existing = m.setup.teams[team].players;
     if (existing.some((e) => !cleaned.find((p) => p.id === e.id))) return 'A player cannot be removed.';
     const next = cleaned.map((p) => ({ id: p.id ?? newUid(), name: p.name }));
@@ -835,15 +1458,18 @@ export async function updatePlayers(id: string, team: 0 | 1, players: { id: stri
  */
 export async function backfillPlayers(id: string, team: 0 | 1): Promise<boolean> {
   return enqueue(async () => {
-    const m = matches.get(id);
+    const m = matches.get(canonicalId(id));
     if (!m) return false;
     const plan = backfillPlan(m.setup.teams[team].players, m.events.length > 0, savedTeamFor(m.setup.teams[team].name));
     if (!plan) return false;
     const teams = [...m.setup.teams] as MatchSetup['teams'];
     if (plan.kind === 'replace') {
-      teams[team] = { ...teams[team], players: plan.players.map((name) => ({ id: newUid(), name })) };
+      // Same roster/name caps the snapshot validator enforces: a saved
+      // team can hold 200 players, and backfilling them all published a
+      // snapshot every viewer rejected until the next restart.
+      teams[team] = { ...teams[team], players: plan.players.slice(0, 30).map((name) => ({ id: newUid(), name: canonicalText(name).slice(0, 120).trimEnd() })) };
     } else {
-      const next = plan.players.map((p) => ({ id: p.id ?? newUid(), name: p.name }));
+      const next = plan.players.slice(0, 30).map((p) => ({ id: p.id ?? newUid(), name: canonicalText(p.name).slice(0, 120).trimEnd() }));
       if (rosterChangeProblem(m.setup, m.events, team, next)) return false;
       teams[team] = { ...teams[team], players: next };
     }

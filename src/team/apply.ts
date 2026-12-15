@@ -1,13 +1,17 @@
 import type { MatchEvent } from '@/engine/types';
-import { isCameraId, isLanIp } from '@/live/cameraAngles';
+import { cleanCameraId, isLanIp } from '@/live/cameraAngles';
 import { cleanPollInput } from '@/live/poll';
-import type { Command } from './protocol';
+import { cleanMatchEvent } from '@/live/sync';
+import { STALE_SCORE_MESSAGE, type Command } from './protocol';
+import { canonicalId, canonicalEnum } from '@/live/inputLimits';
 
 export interface ApplyDeps {
   /** Balls recorded so far on the owner's phone, or null when the match is gone. */
   count: () => number | null;
-  record: (ev: MatchEvent) => Promise<string | null>;
-  undo: () => Promise<void>;
+  /** Record only if the owner's count is still `base` when the write runs (atomic in the store queue). */
+  record: (ev: MatchEvent, base: number) => Promise<string | null>;
+  /** Undo only if the owner's count is still `base` when the write runs. */
+  undo: (base: number) => Promise<string | null>;
   camera: (ask: 'request' | 'stop') => void;
   /** An auto-measured ball speed from the camera phone, for the next ball. */
   suggestSpeed: (speedKmh: number, confidence: 'high' | 'medium' | 'low', at: number) => void;
@@ -24,7 +28,7 @@ export interface ApplyDeps {
   reportAngle: (cameraId: string, angle: 1 | 2, feed: 'connected' | 'connecting' | 'lost' | 'off', fps?: number, kbps?: number) => void;
 }
 
-export const STALE = 'The score changed just now. Check it and tap again.';
+export const STALE = STALE_SCORE_MESSAGE;
 
 /**
  * What the owner's phone does with a helper's signed command. A ball or undo is taken only if the
@@ -34,6 +38,9 @@ export const STALE = 'The score changed just now. Check it and tap again.';
 export async function applyCommand(c: Command, d: ApplyDeps): Promise<{ ok: boolean; why?: string }> {
   const count = d.count();
   if (count === null) return { ok: false, why: 'This match is no longer on the owner’s phone.' };
+  // A signed command from a build that padded/cased its enum strings is
+  // still that command; canonicalise before dispatch.
+  if (typeof c.op === 'string') c = { ...c, op: canonicalEnum(c.op) } as Command;
   switch (c.op) {
     case 'hello':
       return { ok: true };
@@ -41,22 +48,25 @@ export async function applyCommand(c: Command, d: ApplyDeps): Promise<{ ok: bool
       // A camera phone saying "here I am" for two angles. The id is its stable
       // camera id, the address is its LAN address — a public or mobile-data address
       // is not a feed target, so it is refused rather than stored.
-      if (!isCameraId(c.cameraId)) {
+      const cameraId = cleanCameraId(c.cameraId);
+      if (!cameraId) {
         return { ok: false, why: 'Unknown camera.' };
       }
       if (!isLanIp(c.ip) ||
         typeof c.port !== 'number' || !Number.isInteger(c.port) || c.port <= 0 || c.port > 65535) {
         return { ok: false, why: 'That camera is not on this WiFi or hotspot.' };
       }
-      d.announceCamera(c.cameraId, c.ip, c.port);
+      d.announceCamera(cameraId, canonicalId(c.ip), c.port);
       return { ok: true };
     }
     case 'angle': {
-      if (!isCameraId(c.cameraId)) {
+      const cameraId = cleanCameraId(c.cameraId);
+      if (!cameraId) {
         return { ok: false, why: 'Unknown camera.' };
       }
       if (c.angle !== 1 && c.angle !== 2) return { ok: false, why: 'Unknown angle.' };
-      if (c.feed !== 'connected' && c.feed !== 'connecting' && c.feed !== 'lost' && c.feed !== 'off') {
+      const feed = typeof c.feed === 'string' ? canonicalEnum(c.feed) : '';
+      if (feed !== 'connected' && feed !== 'connecting' && feed !== 'lost' && feed !== 'off') {
         return { ok: false, why: 'Unknown feed state.' };
       }
       if (c.fps !== undefined && (!Number.isInteger(c.fps) || c.fps < 0 || c.fps > 60)) {
@@ -65,7 +75,7 @@ export async function applyCommand(c: Command, d: ApplyDeps): Promise<{ ok: bool
       if (c.kbps !== undefined && (!Number.isInteger(c.kbps) || c.kbps < 0 || c.kbps > 20000)) {
         return { ok: false, why: 'Bad feed rate.' };
       }
-      d.reportAngle(c.cameraId, c.angle, c.feed, c.fps, c.kbps);
+      d.reportAngle(cameraId, c.angle, feed, c.fps, c.kbps);
       return { ok: true };
     }
     case 'ads':
@@ -73,18 +83,28 @@ export async function applyCommand(c: Command, d: ApplyDeps): Promise<{ ok: bool
     case 'camera-catalog':
     case 'camera-control':
       return { ok: false, why: 'Camera controls need the camera connection.' };
+    case 'fb-chat':
+    case 'fb-chat-send':
+      // Answered by the host itself (it holds the Facebook account); reaching
+      // here means that path is not wired, so refuse plainly.
+      return { ok: false, why: 'Facebook chat relay is not available on the owner’s phone.' };
     case 'cam':
-      d.camera(c.cam);
+      // Anything that is not exactly 'request' used to fall through to the
+      // host's stop path: a malformed (or newer-version) ask ended the live.
+      const cam = typeof c.cam === 'string' ? canonicalEnum(c.cam) : '';
+      if (cam !== 'request' && cam !== 'stop') return { ok: false, why: 'Unknown camera ask.' };
+      d.camera(cam);
       return { ok: true };
     case 'poll': {
       // The draft is validated here, before it reaches the owner's poll store, so a
       // malformed signed command gets the same answer as the host UI gives locally.
       if (!d.poll) return { ok: false, why: 'Poll is not available on the owner’s phone.' };
-      if (c.action === 'end') {
+      const action = typeof c.action === 'string' ? canonicalEnum(c.action) : '';
+      if (action === 'end') {
         const why = d.poll('end');
         return why ? { ok: false, why } : { ok: true };
       }
-      if (c.action !== 'start') return { ok: false, why: 'Unknown poll action.' };
+      if (action !== 'start') return { ok: false, why: 'Unknown poll action.' };
       const cleaned = cleanPollInput(c.question ?? '', c.options ?? []);
       if (typeof cleaned === 'string') return { ok: false, why: cleaned };
       const why = d.poll('start', cleaned.question, cleaned.options);
@@ -96,22 +116,40 @@ export async function applyCommand(c: Command, d: ApplyDeps): Promise<{ ok: bool
       if (!Number.isInteger(c.speedKmh) || c.speedKmh < 40 || c.speedKmh > 200) {
         return { ok: false, why: 'That speed is not plausible.' };
       }
-      if (c.confidence !== 'high' && c.confidence !== 'medium' && c.confidence !== 'low') {
+      const confidence = typeof c.confidence === 'string' ? canonicalEnum(c.confidence) : '';
+      if (confidence !== 'high' && confidence !== 'medium' && confidence !== 'low') {
         return { ok: false, why: 'Unknown confidence.' };
       }
-      d.suggestSpeed(c.speedKmh, c.confidence, c.at);
+      // The measurement time is the camera's, unchecked by the command
+      // gate: a stale one attached to the wrong ball, a future one
+      // stayed "fresh" for as long as its clock was ahead.
+      if (!Number.isFinite(c.at) || c.at < Date.now() - 60_000 || c.at > Date.now() + 120_000) {
+        return { ok: false, why: 'That speed is too old.' };
+      }
+      d.suggestSpeed(c.speedKmh, confidence, c.at);
       return { ok: true };
     }
     case 'ball': {
+      // Shape first, rebuilt clean: a malformed event stored as sent
+      // poisoned every later snapshot for viewers (see cleanMatchEvent).
+      // A signed helper's text-typed fields heal like a stored copy
+      // (pass 36); type-strictness is for the public wire validators.
+      const ev = cleanMatchEvent(c.ev);
+      if (!ev) return { ok: false, why: 'That ball could not be read.' };
       if (c.base !== count) return { ok: false, why: STALE };
-      const problem = await d.record(c.ev);
+      const problem = await d.record(ev, c.base);
       return problem ? { ok: false, why: problem } : { ok: true };
     }
     case 'undo': {
       if (c.base !== count) return { ok: false, why: STALE };
       if (count === 0) return { ok: false, why: 'There is no ball to undo.' };
-      await d.undo();
-      return { ok: true };
+      const problem = await d.undo(c.base);
+      return problem ? { ok: false, why: problem } : { ok: true };
     }
+    default:
+      // A signed command from a newer app version: refuse it plainly so the
+      // helper gets an answer, instead of falling off the switch and
+      // leaving it waiting for an ack that never comes.
+      return { ok: false, why: 'Update the owner’s app — it does not know this command yet.' };
   }
 }

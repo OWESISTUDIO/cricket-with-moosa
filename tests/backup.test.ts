@@ -202,7 +202,7 @@ describe('tournament recovery', () => {
   it('with no good copy, the damaged text is still set aside', async () => {
     disk.set('cwm:tournaments', '{broken');
     await loadAll();
-    const kept = [...disk.entries()].find(([k]) => k.startsWith('cwm:tournaments:damaged:'));
+    const kept = [...disk.entries()].find(([k]) => k.startsWith('cwm:tournaments:damaged'));
     expect(kept?.[1]).toBe('{broken');
   });
 });

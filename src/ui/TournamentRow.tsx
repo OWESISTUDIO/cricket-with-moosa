@@ -4,6 +4,7 @@ import { View } from 'react-native';
 import type { Tournament } from '@/engine/tournament';
 import type { TournamentStatus } from '@/home/sections';
 import { Squish } from '@/ui/Motion';
+import { useOpenClaim } from '@/ui/MatchCards';
 import { Text } from '@/ui/Text';
 import { space, useColors } from '@/ui/tokens';
 
@@ -16,9 +17,10 @@ const CHIP: Record<TournamentStatus, { label: string; bg: string; fg: string }> 
 /** One tournament in a list: name, size, how far through it is; a tap opens its page. */
 export function TournamentRow({ t, status, played, total }: { t: Tournament; status: TournamentStatus; played: number; total: number }) {
   const c = useColors();
+  const claimOpen = useOpenClaim(); // 34C: row double-push
   const chip = CHIP[status];
   return (
-    <Squish accessibilityRole="button" accessibilityLabel={`${t.name}, ${chip.label.toLowerCase()}`} onPress={() => router.push(`/tournaments/${t.id}`)} scaleTo={0.98} style={{ flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: c.surface, borderWidth: 1, borderColor: c.line, borderRadius: 18, paddingHorizontal: space(4), paddingVertical: 14, shadowColor: '#000', shadowOpacity: 0.14, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 3 }}>
+    <Squish accessibilityRole="button" accessibilityLabel={`${t.name}, ${chip.label.toLowerCase()}`} onPress={() => { if (claimOpen()) router.push(`/tournaments/${t.id}`); }} scaleTo={0.98} style={{ flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: c.surface, borderWidth: 1, borderColor: c.line, borderRadius: 18, paddingHorizontal: space(4), paddingVertical: 14, shadowColor: '#000', shadowOpacity: 0.14, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 3 }}>
       <View style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: '#FFC93C', alignItems: 'center', justifyContent: 'center' }}>
         <Ionicons name="trophy" size={22} color="#3A2A00" />
       </View>

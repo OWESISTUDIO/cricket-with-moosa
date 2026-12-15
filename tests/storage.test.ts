@@ -3,18 +3,22 @@ import {
   allRecordingPaths,
   clearableMatches,
   formatBytes,
+  finishingPiecePaths,
   fullVideoPlan,
   hasOpenPiece,
   isAppOwnedPath,
   isJoinedVideoFor,
   joinedVideoName,
-  mainPieces,
+  joinedVideoStamp,
+  joinedVideoStampKey,
+  recordingPieces,
   matchDay,
   matchVideoBytes,
   piecesStamp,
   plainPath,
   rankVideoMatches,
   recordingPaths,
+  recoverOpenPieces,
   totalVideoBytes,
   videosBlocked,
   type VideoCarrier,
@@ -31,7 +35,7 @@ const carrier = (id: string, title: string, paths: string[], extra: Partial<Vide
 });
 
 describe('recording paths', () => {
-  it('collects main and clean pieces, each once, blanks dropped', () => {
+  it('collects ordinary and legacy clean pieces, each once, blanks dropped', () => {
     const m: VideoCarrier = {
       setup: { id: 'a', title: 'A vs B' },
       events: [],
@@ -124,6 +128,43 @@ describe('blocked and clearable', () => {
   });
 });
 
+describe('restart recovery of open pieces', () => {
+  it('closes a piece left open by a dead process at load time, finished pieces untouched', () => {
+    expect(
+      recoverOpenPieces(
+        [
+          { path: '/a.mp4', start: 1000 },
+          { path: '/b.mp4', start: 2000, end: 3000 },
+          { path: '/c-clean.mp4', start: 1100, kind: 'clean' },
+        ],
+        9000,
+      ),
+    ).toEqual([
+      { path: '/a.mp4', start: 1000, end: 9000 },
+      { path: '/b.mp4', start: 2000, end: 3000 },
+      { path: '/c-clean.mp4', start: 1100, end: 9000, kind: 'clean' },
+    ]);
+  });
+
+  it('never ends a piece before it started, and leaves a closed set alone', () => {
+    expect(recoverOpenPieces([{ path: '/a.mp4', start: 5000 }], 4000)).toEqual([{ path: '/a.mp4', start: 5000, end: 5000 }]);
+    const closed = [{ path: '/b.mp4', start: 2000, end: 3000 }];
+    expect(recoverOpenPieces(closed, 9000)).toEqual(closed);
+    expect(recoverOpenPieces(undefined, 9000)).toBeUndefined();
+  });
+
+  it('a recovered finished match is no longer blocked from deleting its videos', () => {
+    const m: VideoCarrier = {
+      setup: { id: 'r', title: 'Recovered' },
+      events: [{}],
+      startedAt: 5,
+      recordings: recoverOpenPieces([{ path: '/a.mp4', start: 1000 }], 9000),
+    };
+    expect(hasOpenPiece(m)).toBe(false);
+    expect(videosBlocked(m, true)).toBe(false);
+  });
+});
+
 describe('formatBytes', () => {
   it('reads the way a person expects', () => {
     expect(formatBytes(0)).toBe('0 MB');
@@ -154,6 +195,11 @@ describe('app-owned paths', () => {
     expect(isAppOwnedPath(`/data/data/${PKG}/files/match-1.mp4`, PKG, [])).toBe(true);
     const iosRoot = '/var/mobile/Containers/Data/Application/ABC-123/Documents';
     expect(isAppOwnedPath(`${iosRoot}/Movies/match-1.mp4`, PKG, [`file://${iosRoot}`])).toBe(true);
+    // expo-file-system reports its directories with a trailing slash: the
+    // prefix check must not demand a double slash (on iOS that made every
+    // recording undeletable).
+    expect(isAppOwnedPath(`${iosRoot}/Movies/match-1.mp4`, PKG, [`file://${iosRoot}/`])).toBe(true);
+    expect(isAppOwnedPath(`${iosRoot}2/Movies/match-1.mp4`, PKG, [`file://${iosRoot}/`])).toBe(false);
   });
 
   it('refuses the gallery, other apps and traversal tricks', () => {
@@ -162,11 +208,22 @@ describe('app-owned paths', () => {
     expect(isAppOwnedPath(`${MOVIES}/../../DCIM/Camera/x.mp4`, PKG, [])).toBe(false);
     expect(isAppOwnedPath('content://media/external/video/1', PKG, [])).toBe(false);
     expect(isAppOwnedPath('', PKG, [])).toBe(false);
+    // The document/cache root itself is a directory: deleting it would
+    // wipe everything the app holds, so only paths strictly under it pass.
+    const iosRoot = '/var/mobile/Containers/Data/Application/ABC-123/Documents';
+    expect(isAppOwnedPath(iosRoot, PKG, [`file://${iosRoot}/`])).toBe(false);
+    expect(isAppOwnedPath(`${iosRoot}/`, PKG, [`file://${iosRoot}/`])).toBe(false);
+    // A lookalike Android/data/<package> folder nested in Downloads is
+    // the user's folder, not the app-specific one at the volume root.
+    expect(isAppOwnedPath(`/storage/emulated/0/Download/Android/data/${PKG}/x.mp4`, PKG, [])).toBe(false);
+    // SD-card volumes and secondary Android users are still ours.
+    expect(isAppOwnedPath(`/storage/1234-5678/Android/data/${PKG}/files/Movies/x.mp4`, PKG, [])).toBe(true);
+    expect(isAppOwnedPath(`/data/user/10/${PKG}/files/x.mp4`, PKG, [])).toBe(true);
     expect(isAppOwnedPath(`${MOVIES}/match-1.mp4`, '', [])).toBe(false);
   });
 });
 
-describe('the playable main recording', () => {
+describe('the playable recording', () => {
   const mixed: VideoCarrier = {
     setup: { id: 'm', title: 'M' },
     events: [],
@@ -179,9 +236,18 @@ describe('the playable main recording', () => {
     ],
   };
 
-  it('takes only the closed main pieces, in recording order', () => {
-    expect(mainPieces(mixed).map((r) => r.path)).toEqual([`${MOVIES}/m-1.mp4`, `${MOVIES}/m-2.mp4`]);
-    expect(mainPieces({ setup: { id: 'x', title: 'X' }, events: [] })).toEqual([]);
+  it('takes the closed ordinary pieces in recording order, never duplicating a legacy dual span', () => {
+    expect(recordingPieces(mixed).map((r) => r.path)).toEqual([`${MOVIES}/m-1.mp4`, `${MOVIES}/m-2.mp4`]);
+    expect(recordingPieces({ setup: { id: 'x', title: 'X' }, events: [] })).toEqual([]);
+  });
+
+  it('uses legacy clean pieces when they are all a match has', () => {
+    const cleanOnly: VideoCarrier = {
+      setup: { id: 'c', title: 'C' },
+      events: [],
+      recordings: [{ path: `${MOVIES}/m-1-clean.mp4`, start: 0, end: 5000, kind: 'clean' }],
+    };
+    expect(recordingPieces(cleanOnly).map((r) => r.path)).toEqual([`${MOVIES}/m-1-clean.mp4`]);
   });
 
   it('plans each piece whole, the way saveFullVideo joins them', () => {
@@ -191,11 +257,42 @@ describe('the playable main recording', () => {
     ]);
   });
 
+  it('never duplicates an overlap a late-stamped piece claims over its successor', () => {
+    // Piece 1 stamped closed at 90s after piece 2 (30–60s) had already
+    // run: joining both whole duplicated 30–60s (or ran off piece 1's
+    // real frames). The successor holds its span; piece 1 resumes after.
+    const overlapped: VideoCarrier = {
+      setup: { id: 'o', title: 'O' },
+      events: [],
+      recordings: [
+        { path: `${MOVIES}/o-1.mp4`, start: 0, end: 90_000 },
+        { path: `${MOVIES}/o-2.mp4`, start: 30_000, end: 60_000 },
+        { path: `${MOVIES}/o-2.mp4`, start: 30_000, end: 60_000 },
+      ],
+    };
+    expect(fullVideoPlan(overlapped)).toEqual([
+      { path: `${MOVIES}/o-1.mp4`, segments: [[0, 30_000]] },
+      { path: `${MOVIES}/o-2.mp4`, segments: [[0, 30_000]] },
+      { path: `${MOVIES}/o-1.mp4`, segments: [[60_000, 90_000]] },
+    ]);
+  });
+
   it('stamps the piece set so a changed set never reuses an old join', () => {
-    expect(piecesStamp(mixed)).toBe('2-9000');
-    expect(piecesStamp({ setup: { id: 'x', title: 'X' }, events: [] })).toBe('0-0');
+    expect(piecesStamp(mixed)).toMatch(/^2-9000-[a-z0-9]+$/);
+    expect(piecesStamp({ setup: { id: 'x', title: 'X' }, events: [] })).toMatch(/^0-0-[a-z0-9]+$/);
     const grown: VideoCarrier = { ...mixed, recordings: [...(mixed.recordings ?? []), { path: `${MOVIES}/m-3.mp4`, start: 9000, end: 12000 }] };
-    expect(piecesStamp(grown)).toBe('3-12000');
+    expect(piecesStamp(grown)).toMatch(/^3-12000-[a-z0-9]+$/);
+    // Same count and same final end, different pieces (one forgotten, one
+    // added): the stamp must still differ, or the old join is reused.
+    const swapped: VideoCarrier = {
+      ...mixed,
+      recordings: [
+        { path: `${MOVIES}/other-1.mp4`, start: 0, end: 5000 },
+        { path: `${MOVIES}/m-2.mp4`, start: 5000, end: 9000 },
+      ],
+    };
+    expect(piecesStamp(swapped)).not.toBe(piecesStamp(mixed));
+    expect(joinedVideoStamp(joinedVideoName('m', piecesStamp(mixed)), 'm')).toEqual([2, 9000]);
   });
 
   it('names joined videos so a match’s own files can be swept by name', () => {
@@ -204,6 +301,31 @@ describe('the playable main recording', () => {
     expect(isJoinedVideoFor('cwm-full-m-9-1.mp4', 'm')).toBe(true); // any stamp of this match
     expect(isJoinedVideoFor('cwm-full-m2-2-9000.mp4', 'm')).toBe(false);
     expect(isJoinedVideoFor('match-1.mp4', 'm')).toBe(false);
+    // Stamps compare so the stale sweep never deletes a newer join.
+    expect(joinedVideoStamp('cwm-full-m-2-9000.mp4', 'm')).toEqual([2, 9000]);
+    expect(joinedVideoStamp('cwm-full-m2-2-9000.mp4', 'm')).toBeNull();
+    expect(joinedVideoStamp('cwm-full-m-x-y.mp4', 'm')).toBeNull();
+    // Working files carry the stamp plus -part<attempt>-<when>: they
+    // parse, so the stale sweep can take old partial/timed-out joins.
+    expect(joinedVideoStamp('cwm-full-m-2-9000-abc-part1-123.mp4', 'm')).toEqual([2, 9000]);
+    expect(joinedVideoStampKey('cwm-full-m-2-9000-abc-part1-123.mp4', 'm')).toBe('2-9000-abc');
+    expect(joinedVideoStampKey('cwm-full-m-2-9000-abc.mp4', 'm')).toBe('2-9000-abc');
+    expect(joinedVideoStampKey('cwm-full-m-x-y.mp4', 'm')).toBeNull();
+  });
+
+  it('pass 21B: finishing pieces are latest-start/latest-end, not plan order', () => {
+    // Predecessor stamped closed after its successor ended resumes at
+    // the plan's end; the successor is the piece still finishing.
+    const recordings = [
+      { path: '/a.mp4', start: 0, end: 90_000 },
+      { path: '/b.mp4', start: 30_000, end: 60_000 },
+      { path: '/old.mp4', start: -90_000, end: -60_000 },
+      { path: '/open.mp4', start: 95_000 },
+    ];
+    expect(finishingPiecePaths(recordings, ['/a.mp4', '/b.mp4', '/a.mp4']).sort()).toEqual(['/a.mp4', '/b.mp4']);
+    expect(finishingPiecePaths(recordings, ['/b.mp4'])).toEqual(['/b.mp4']);
+    expect(finishingPiecePaths(recordings, ['/open.mp4'])).toEqual([]);
+    expect(finishingPiecePaths(recordings, [])).toEqual([]);
   });
 
   it('belongs to the day it started, else the day it was made', () => {

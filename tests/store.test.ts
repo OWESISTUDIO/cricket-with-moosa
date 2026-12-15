@@ -83,7 +83,7 @@ describe('loading saved tournaments', () => {
     disk.set('cwm:tournaments', '{broken');
     const store = await import('../src/store/tournaments');
     await store.loadTournaments();
-    const kept = [...disk.entries()].find(([k]) => k.startsWith('cwm:tournaments:damaged:'));
+    const kept = [...disk.entries()].find(([k]) => k.startsWith('cwm:tournaments:damaged'));
     expect(kept?.[1]).toBe('{broken');
   });
 });
@@ -96,17 +96,33 @@ describe('recording pieces', () => {
     disk.set('cwm:matches', JSON.stringify(['m1']));
   };
 
-  it('a new piece closes a stale open one at its start', async () => {
+  it('a piece left open by a dead process is closed on load, so its videos can be deleted and cut', async () => {
     seed([
       { path: '/old.mp4', start: 1000 },
       { path: '/done.mp4', start: 100, end: 900 },
     ]);
     const store = await import('../src/store/matches');
+    const before = Date.now();
     await store.loadMatches();
+    const recs = store.getMatch('m1')?.recordings ?? [];
+    expect(recs[0]?.path).toBe('/old.mp4');
+    expect(recs[0]?.end).toBeGreaterThanOrEqual(before);
+    expect(recs[1]).toEqual({ path: '/done.mp4', start: 100, end: 900 });
+    // The recovery is persisted: a later restart must not move the end again.
+    const saved = JSON.parse(disk.get('cwm:match:m1') ?? '{}') as { recordings?: { end?: number }[] };
+    expect(saved.recordings?.[0]?.end).toBe(recs[0]?.end);
+    expect(JSON.parse(disk.get('cwm:matches') ?? '[]')).toEqual(['m1']);
+  });
+
+  it('a new piece closes a stale open one at its start', async () => {
+    seed([{ path: '/done.mp4', start: 100, end: 900 }]);
+    const store = await import('../src/store/matches');
+    await store.loadMatches();
+    await store.noteRecording('m1', '/old.mp4', 1000, 'started');
     await store.noteRecording('m1', '/new.mp4', 5000, 'started');
     expect(store.getMatch('m1')?.recordings).toEqual([
-      { path: '/old.mp4', start: 1000, end: 5000 },
       { path: '/done.mp4', start: 100, end: 900 },
+      { path: '/old.mp4', start: 1000, end: 5000 },
       { path: '/new.mp4', start: 5000 },
     ]);
   });
@@ -119,54 +135,40 @@ describe('recording pieces', () => {
     expect(store.getMatch('m1')?.recordings).toEqual([{ path: '/a.mp4', start: 1000, end: 8000 }]);
   });
 
-  it('clean pieces are booked in parallel and never close the main piece (or the other way round)', async () => {
-    seed([{ path: '/m.mp4', start: 1000 }]);
-    const store = await import('../src/store/matches');
-    await store.loadMatches();
-    // The clean twin starts a breath after the main piece: the main piece stays open.
-    await store.noteRecording('m1', '/m-clean.mp4', 1100, 'started', 'clean');
-    expect(store.getMatch('m1')?.recordings).toEqual([
+  it('load recovery also closes any legacy dual-recording piece left open', async () => {
+    seed([
       { path: '/m.mp4', start: 1000 },
       { path: '/m-clean.mp4', start: 1100, kind: 'clean' },
     ]);
-    // The next main piece starts while the clean one is still open: it stays open too.
-    await store.noteRecording('m1', '/m2.mp4', 5000, 'started');
-    expect(store.getMatch('m1')?.recordings).toEqual([
-      { path: '/m.mp4', start: 1000, end: 5000 },
-      { path: '/m-clean.mp4', start: 1100, kind: 'clean' },
-      { path: '/m2.mp4', start: 5000 },
-    ]);
-    // A clean stop stamps its own piece by path and leaves the main one alone.
-    await store.noteRecording('m1', '/m-clean.mp4', 6000, 'stopped', 'clean');
-    expect(store.getMatch('m1')?.recordings).toEqual([
-      { path: '/m.mp4', start: 1000, end: 5000 },
-      { path: '/m-clean.mp4', start: 1100, end: 6000, kind: 'clean' },
-      { path: '/m2.mp4', start: 5000 },
-    ]);
+    const store = await import('../src/store/matches');
+    const before = Date.now();
+    await store.loadMatches();
+    const recs = store.getMatch('m1')?.recordings ?? [];
+    expect(recs.map((r) => r.path)).toEqual(['/m.mp4', '/m-clean.mp4']);
+    expect(recs.every((r) => (r.end ?? 0) >= before)).toBe(true);
+    expect(recs[1]?.kind).toBe('clean');
   });
 
-  it('a new clean piece closes a stale open clean piece at its start', async () => {
-    seed([{ path: '/old-clean.mp4', start: 1000, kind: 'clean' }]);
+  it('a piece that closed with no usable file is forgotten, not counted as recorded', async () => {
+    seed([
+      { path: '/gone.mp4', start: 1000 },
+      { path: '/b.mp4', start: 2000, end: 3000 },
+    ]);
     const store = await import('../src/store/matches');
     await store.loadMatches();
-    await store.noteRecording('m1', '/new-clean.mp4', 4000, 'started', 'clean');
-    expect(store.getMatch('m1')?.recordings).toEqual([
-      { path: '/old-clean.mp4', start: 1000, end: 4000, kind: 'clean' },
-      { path: '/new-clean.mp4', start: 4000, kind: 'clean' },
-    ]);
+    await store.forgetRecording('m1', '/gone.mp4');
+    expect(store.getMatch('m1')?.recordings).toEqual([{ path: '/b.mp4', start: 2000, end: 3000 }]);
   });
 
   it('closing the camera stamps an end on the open piece and leaves finished ones alone', async () => {
-    seed([
-      { path: '/a.mp4', start: 1000 },
-      { path: '/b.mp4', start: 2000, end: 3000 },
-    ]);
+    seed([{ path: '/b.mp4', start: 2000, end: 3000 }]);
     const store = await import('../src/store/matches');
     await store.loadMatches();
+    await store.noteRecording('m1', '/a.mp4', 1000, 'started');
     await store.closeOpenRecordings('m1', 9000);
     expect(store.getMatch('m1')?.recordings).toEqual([
-      { path: '/a.mp4', start: 1000, end: 9000 },
       { path: '/b.mp4', start: 2000, end: 3000 },
+      { path: '/a.mp4', start: 1000, end: 9000 },
     ]);
   });
 });

@@ -218,3 +218,16 @@ describe('isSnapshot — poll validation', () => {
     expect(isSnapshot(snapshot({ poll: { ...freshPoll(), updatedAt: Date.now() + 10 * 60 * 1000 } }))).toBe(false);
   });
 });
+
+describe('poll overlay visibility (stream card + hide chip)', () => {
+  it('shows while open, briefly after closing, then not at all', async () => {
+    const { pollOverlayVisible, POLL_OVERLAY_AFTER_MS } = await import('../src/live/poll');
+    const open = poll({ status: 'open' });
+    expect(pollOverlayVisible(open, NOW)).toBe(true);
+    expect(pollOverlayVisible(null, NOW)).toBe(false);
+    const closed = poll({ status: 'closed', endedAt: NOW });
+    expect(pollOverlayVisible(closed, NOW + POLL_OVERLAY_AFTER_MS)).toBe(true);
+    expect(pollOverlayVisible(closed, NOW + POLL_OVERLAY_AFTER_MS + 1)).toBe(false);
+    expect(pollOverlayVisible(poll({ status: 'closed' }), NOW)).toBe(false);
+  });
+});
