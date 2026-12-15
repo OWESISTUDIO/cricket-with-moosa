@@ -4,7 +4,6 @@ import android.media.MediaCodec
 import android.media.MediaFormat
 import android.graphics.SurfaceTexture
 import android.view.Surface
-import java.io.DataInputStream
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -42,9 +41,29 @@ class CameraFeedReceiver(
     fun onFeedError(message: String)
   }
 
+  /** Guarded callback: connected/stats are claimed before these
+   *  reports, and a throw escaped the reader thread — its finally
+   *  reported lost, that throw killed the accept thread with
+   *  running/feedListenPort still claimed, and listening never
+   *  restarted for the same port. */
+  private fun notify(block: () -> Unit) {
+    try { block() } catch (_: Exception) {}
+  }
+
   @Volatile
   var connected = false
     private set
+
+  /** Terminal once stop() runs: a surfaceReady post landing after
+   *  it must release its Surface instead of attaching it to a dead
+   *  receiver nobody will ever stop again. */
+  @Volatile
+  private var stopped = false
+
+  /** Bumped on start/stop: a retired accept thread's finally must
+   *  not close a restarted receiver's listener/client. */
+  @Volatile
+  private var startGeneration = 0
 
   private var server: ServerSocket? = null
   private var client: Socket? = null
@@ -66,16 +85,38 @@ class CameraFeedReceiver(
   @Volatile
   private var surfaceDirty = false
 
+  /** Serialises decoder use: stop() releases it off the reader
+   *  thread while queueFrame/configureDecoder run on it, and
+   *  MediaCodec is not thread-safe — the race could crash the
+   *  process instead of merely dropping the feed. No callback
+   *  runs under this lock, so it cannot deadlock against the view. */
+  private val decoderLock = Object()
   private var decoder: MediaCodec? = null
   private var decoderConfigured = false
+  // A freshly configured decoder has no reference picture: P-frames
+  // fed to it before the first IDR decode as artifacts/black and
+  // could error the codec into a release/reconfigure churn. Hold
+  // everything but the IDR that starts the picture (the sender's
+  // keyframe interval is 1 s, so the wait is bounded).
+  private var decoderNeedsKeyframe = true
   private var sps: ByteArray? = null
   private var pps: ByteArray? = null
-  private var feedWidth = 0
-  private var feedHeight = 0
-  private var feedRotation = 0
+  // attachSurface (GL/main thread) reads the size to fit the
+  // texture; the reader thread writes it on every header.
+  @Volatile private var feedWidth = 0
+  @Volatile private var feedHeight = 0
+  @Volatile private var feedRotation = 0
 
   private var lastPtsUs = 0L
   private var lastFrameAt = 0L
+  /** Last picture NAL actually queued into the decoder. Arrival
+   *  alone fed the watchdog while configure kept failing (dead
+   *  Surface after a GL recreation): frames arrived, nothing
+   *  decoded, angle 2 stayed black and "connected" for good. */
+  private var lastQueuedAt = 0L
+  /** Last decoder configure failure: retrying a doomed configure on
+   *  every incoming frame created+released a codec 30x a second. */
+  private var lastConfigureFailAt = 0L
   private var framesInWindow = 0
   private var bytesInWindow = 0L
   private var windowStart = 0L
@@ -83,7 +124,20 @@ class CameraFeedReceiver(
 
   /** The decoder renders into this Surface; a new one arrives when the GL surface is recreated. */
   fun attachSurface(surface: Surface?, texture: SurfaceTexture?) {
-    this.surface = surface
+    synchronized(bindLock) {
+      if (stopped) {
+        try { surface?.release() } catch (_: Exception) {}
+        return
+      }
+      val old = this.surface
+      this.surface = surface
+      // This receiver owns the Surface the view creates for it: replacing
+    // it without releasing the old one leaked a native window reference
+    // on every GL recreation. Assign first, then release the old client
+    // reference — a decoder still configured on it holds its own native
+      // reference until the reader reconfigures onto the new surface.
+      if (old !== surface) try { old?.release() } catch (_: Exception) {}
+    }
     if (texture != null && feedWidth > 0 && feedHeight > 0) {
       // The texture's buffer is the feed's own size, not the stream's.
       try {
@@ -95,8 +149,21 @@ class CameraFeedReceiver(
   }
 
   fun start(port: Int) {
+    // An out-of-range port threw IllegalArgumentException out of
+    // bind — not the IOException the retry loop catches — killing
+    // the accept thread with running/feedListenPort still claimed
+    // and no error reported, so the same port never retried.
+    if (port !in 1..65535) {
+      notify { callbacks.onFeedError("Could not listen for Camera 2 — reopen the camera screen to try again.") }
+      return
+    }
     if (running.getAndSet(true)) return
-    acceptThread = Thread({
+    stopped = false
+    val generation = ++startGeneration
+    val thread = Thread({
+      // Declared outside the try: the finally below reads it, and
+      // a try-scoped declaration did not compile.
+      var acceptFailed = false
       try {
         // Bind with SO_REUSEADDR, retrying quietly for a few seconds first. The
         // port can still be held by the previous session's connection winding
@@ -109,14 +176,20 @@ class CameraFeedReceiver(
         // for the whole window is reported.
         var bound: ServerSocket? = null
         var attempts = 0
-        var bindFailure: IOException? = null
+        var bindFailure: Exception? = null
         while (running.get() && bound == null) {
+          val candidate = ServerSocket()
           try {
-            bound = ServerSocket().apply {
-              reuseAddress = true
-              bind(InetSocketAddress(port))
-            }
-          } catch (e: IOException) {
+            candidate.reuseAddress = true
+            candidate.bind(InetSocketAddress(port))
+            bound = candidate
+          } catch (e: Exception) {
+            // Not only IOException: a SecurityException from bind
+            // killed the accept thread with running still claimed
+            // and no error reported (the invalid-port shape).
+            // A failed bind leaked its socket: eight retries against a
+            // busy port left eight unclosed ServerSockets behind.
+            try { candidate.close() } catch (_: Exception) {}
             bindFailure = e
             attempts++
             if (attempts >= BIND_ATTEMPTS || !running.get()) break
@@ -130,14 +203,17 @@ class CameraFeedReceiver(
         val listener = bound
         if (listener == null) {
           if (running.get() && bindFailure != null) {
-            callbacks.onFeedError("Could not listen for Camera 2 — the port stayed busy. Reopen the camera screen to try again.")
+            notify { callbacks.onFeedError("Could not listen for Camera 2 — the port stayed busy. Reopen the camera screen to try again.") }
           }
         } else {
           // Hand the socket to stop() under the lock: if stop() already ran
           // while the bind was retrying it could not close a socket that did
           // not exist yet, so close it here instead of leaking the port.
           val leaked = synchronized(bindLock) {
-            if (running.get()) {
+            // Generation, not just running: stop+start during the bind
+            // retry left running true again, and this retired listener
+            // installed itself over the new receiver's.
+            if (running.get() && generation == startGeneration) {
               server = listener
               false
             } else {
@@ -153,7 +229,15 @@ class CameraFeedReceiver(
             while (running.get()) {
               val socket = try {
                 listener.accept()
-              } catch (_: IOException) {
+              } catch (_: Exception) {
+                // Not only IOException: a SecurityException from accept
+                // killed the thread with no error reported (the bind
+                // shape, one call later).
+                // An accept failure while still running (not stop()'s
+                // close) must not strand the bound listener: the
+                // finally below closes it and reports, instead of
+                // holding the port for the life of the process.
+                if (running.get()) acceptFailed = true
                 null
               } ?: break
               // One sender at a time: a new connection replaces a stale one.
@@ -168,15 +252,40 @@ class CameraFeedReceiver(
           }
         }
       } finally {
-        running.set(false)
+        if (generation == startGeneration) {
+          val wasRunning = running.getAndSet(false)
+          synchronized(bindLock) {
+            try { server?.close() } catch (_: Exception) {}
+            server = null
+          }
+          try { client?.close() } catch (_: Exception) {}
+          client = null
+          connected = false
+          if (acceptFailed && wasRunning && !stopped) {
+            notify { callbacks.onFeedError("Could not listen for Camera 2 — reopen the camera screen to try again.") }
+          }
+        }
       }
-    }, "camera-feed-accept").apply { isDaemon = true; start() }
+    }, "camera-feed-accept")
+    thread.isDaemon = true
+    acceptThread = thread
+    // running is claimed before the spawn: a thread-limit throw left
+    // it claimed with no listener, and every later start() no-opped.
+    try {
+      thread.start()
+    } catch (_: Exception) {
+      running.set(false)
+      if (acceptThread === thread) acceptThread = null
+      notify { callbacks.onFeedError("Could not listen for Camera 2 — reopen the camera screen to try again.") }
+    }
   }
 
   fun stop() {
     // Under the same lock as the bind hand-over, so a socket bound a moment
     // ago is always the one closed here — never missed, never leaked.
     synchronized(bindLock) {
+      stopped = true
+      startGeneration++
       running.set(false)
       try {
         server?.close()
@@ -188,12 +297,23 @@ class CameraFeedReceiver(
       client?.close()
     } catch (_: Exception) {
     }
-    acceptThread?.interrupt()
-    releaseDecoder()
+    client = null
+    try { acceptThread?.interrupt() } catch (_: Exception) {}
+    acceptThread = null
+    try { releaseDecoder() } catch (_: Exception) {}
+    // The decoder is gone; the Surface it rendered into is this
+    // receiver's to release too — stop() is terminal (a new receiver
+    // is created for the next listen), so holding it only leaked it.
+    // Under bindLock with attachSurface: an attach racing this stop
+    // either lands before (released here) or after (released there).
+    synchronized(bindLock) {
+      try { surface?.release() } catch (_: Exception) {}
+      surface = null
+    }
     connected = false
   }
 
-  private fun releaseDecoder() {
+  private fun releaseDecoder() = synchronized(decoderLock) {
     try {
       decoder?.stop()
     } catch (_: Exception) {
@@ -204,28 +324,48 @@ class CameraFeedReceiver(
     }
     decoder = null
     decoderConfigured = false
+    decoderNeedsKeyframe = true
   }
 
   /** (Re)configures the decoder for the cached parameter sets and the current Surface. */
-  private fun configureDecoder(): Boolean {
+  private fun configureDecoder(): Boolean = synchronized(decoderLock) {
+    if (stopped || !running.get()) return false
     val spsBytes = sps ?: return false
     val ppsBytes = pps ?: return false
     val target = surface ?: return false
+    if (System.currentTimeMillis() - lastConfigureFailAt < 500) return false
     releaseDecoder()
+    var codec: MediaCodec? = null
     return try {
       val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, feedWidth, feedHeight)
-      format.setByteBuffer("csd-0", ByteBuffer.wrap(spsBytes))
-      format.setByteBuffer("csd-1", ByteBuffer.wrap(ppsBytes))
-      val codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-      codec.configure(format, target, null, 0)
-      codec.start()
-      decoder = codec
+      // The wire carries bare NALs; the decoder is fed Annex-B, the
+      // shape the sender's encoder produced (start codes restored).
+      format.setByteBuffer("csd-0", ByteBuffer.wrap(byteArrayOf(0, 0, 0, 1) + spsBytes))
+      format.setByteBuffer("csd-1", ByteBuffer.wrap(byteArrayOf(0, 0, 0, 1) + ppsBytes))
+      val created = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+      codec = created
+      created.configure(format, target, null, 0)
+      created.start()
+      // stop() ran while configuring and already released past a
+      // null decoder: installing this one leaked it (readLoop's
+      // finally only released through markLost, which stop() had
+      // already disarmed by clearing connected).
+      if (stopped || !running.get()) {
+        try { created.release() } catch (_: Exception) {}
+        return false
+      }
+      decoder = created
       decoderConfigured = true
       lastPtsUs = 0L
       true
     } catch (_: Exception) {
+      // A configure/start throw leaked the codec — and this is retried
+      // on every incoming frame while unconfigured, so a bad surface
+      // leaked a decoder per frame until the phone ran out of codecs.
+      try { codec?.release() } catch (_: Exception) {}
       decoder = null
       decoderConfigured = false
+      lastConfigureFailAt = System.currentTimeMillis()
       false
     }
   }
@@ -234,7 +374,7 @@ class CameraFeedReceiver(
     if (!connected) return
     connected = false
     releaseDecoder()
-    callbacks.onFeedLost(message)
+    notify { callbacks.onFeedLost(message) }
   }
 
   private fun readLoop(socket: Socket) {
@@ -242,11 +382,29 @@ class CameraFeedReceiver(
       // The read must wake up regularly: without a timeout a sender that stops
       // sending but holds the socket open would block the watchdog forever.
       socket.soTimeout = 500
-      DataInputStream(socket.getInputStream())
+      // Stateful across those timeouts: a timeout mid-record must resume
+      // the same record, not desync the stream (see RecordReader).
+      CameraFeedWire.RecordReader(socket.getInputStream())
     } catch (_: IOException) {
       return
     }
+    val loopStartedAt = System.currentTimeMillis()
+    // A new socket is a new sender session: parameter sets cached
+    // from the previous sender (possibly a different phone at the
+    // same size, so the header reads unchanged) configured the
+    // decoder for the wrong picture before the fresh SPS/PPS —
+    // which the protocol sends before every keyframe — arrived.
+    sps = null
+    pps = null
+    // The size is the previous sender's too: frames arriving before
+    // this connection's header claimed connected fitted to the old
+    // picture and configured the decoder at its size. The protocol
+    // sends the header first, so this only waits for the truth.
+    feedWidth = 0
+    feedHeight = 0
+    feedRotation = 0
     lastFrameAt = 0L
+    lastQueuedAt = 0L
     windowStart = System.currentTimeMillis()
     framesInWindow = 0
     bytesInWindow = 0L
@@ -266,89 +424,196 @@ class CameraFeedReceiver(
         // Watchdog: a feed that stops arriving is lost — the caller falls back.
         if (connected && lastFrameAt > 0 && System.currentTimeMillis() - lastFrameAt > 1500) {
           markLost("Camera 2 stopped sending")
-          // Keep reading: the sender reconnects by itself, and the feed can come back.
+        } else if (connected && lastQueuedAt > 0 && System.currentTimeMillis() - lastQueuedAt > 3000) {
+          // Frames still arrive but none has reached the decoder
+          // for 3 s (configure refusing, gate shut with no IDR):
+          // three missed keyframes is a black picture, not a weak
+          // link — fall back instead of claiming it. A queued IDR
+          // re-claims the feed when the decoder recovers.
+          markLost("Camera 2 picture stopped")
+          // Keep reading for a while: the sender reconnects by itself, and
+          // the feed can come back on this socket.
         }
+        // But not forever: a sender that died without closing (battery,
+        // network partition) or a foreign connect that never sends held
+        // this socket — and the accept loop behind it — for the rest of
+        // the match, so a restarted Camera 2 could never reconnect.
+        // Ten seconds without a frame closes it and accepts the next.
+        val silenceBase = if (lastFrameAt > 0) lastFrameAt else loopStartedAt
+        if (System.currentTimeMillis() - silenceBase > 10_000) break
         val record = try {
-          CameraFeedWire.readRecord(input)
+          input.read()
         } catch (_: java.net.SocketTimeoutException) {
           continue
         } catch (_: IOException) {
           break
-        } ?: break
+        }
         val (type, payload) = record
         if (type == CameraFeedWire.HEADER) {
           val header = CameraFeedWire.parseHeader(payload) ?: continue
           val (w, h, r) = header
-          val changed = w != feedWidth || h != feedHeight || r != feedRotation
+          val sizeChanged = w != feedWidth || h != feedHeight
+          val rotationChanged = r != feedRotation
           feedWidth = w
           feedHeight = h
           feedRotation = r
-          if (changed) {
+          if (rotationChanged && !sizeChanged && connected) {
+            // Rotation is the view's fit, not the decoder's size:
+            // releasing the decoder for a phone turn blacked
+            // angle 2 until the next IDR for a picture that was
+            // decoding fine. Refit only.
+            notify { callbacks.onFeedConnected(feedWidth, feedHeight, feedRotation) }
+          }
+          if (sizeChanged) {
             decoderConfigured = false
             releaseDecoder()
+            // The cached parameter sets describe the OLD size: kept,
+            // configureDecoder rebuilt the decoder from them at the
+            // new size before the sender's fresh SPS/PPS arrived,
+            // and the real sets then queued into a decoder already
+            // configured wrong. Wait for the fresh pair instead.
+            sps = null
+            pps = null
+            // The view fits the picture from the connected report:
+            // a size/rotation change mid-connection (encoder
+            // fallback, phone turned) never re-fired it, so the
+            // feed stayed fitted to the old picture.
+            if (connected) notify { callbacks.onFeedConnected(feedWidth, feedHeight, feedRotation) }
           }
           continue
         }
         if (type != CameraFeedWire.FRAME) continue
         if (payload.isEmpty()) continue
-        val now = System.currentTimeMillis()
-        if (lastFrameAt > 0) longestGapMs = maxOf(longestGapMs, now - lastFrameAt)
-        lastFrameAt = now
-        framesInWindow++
-        bytesInWindow += payload.size
-        val nalType = CameraFeedWire.nalType(payload)
-        if (nalType == 7) sps = payload
-        if (nalType == 8) pps = payload
-        if (!connected) {
-          // First frame after a loss (or the very first frame): the feed is back.
-          connected = true
-          callbacks.onFeedConnected(feedWidth, feedHeight, feedRotation)
-        }
-        if (!decoderConfigured) {
-          if (!configureDecoder()) {
-            // No parameter sets yet, or no Surface: hold the frame and wait.
-            continue
-          }
-        }
-        queueFrame(payload)
-        val nowMs = System.currentTimeMillis()
-        if (nowMs - windowStart >= 2000) {
-          val seconds = (nowMs - windowStart) / 1000.0
-          callbacks.onFeedStats(
-            (framesInWindow / seconds).toInt(),
-            ((bytesInWindow * 8) / seconds / 1000).toInt(),
-            longestGapMs,
-          )
-          framesInWindow = 0
-          bytesInWindow = 0L
-          longestGapMs = 0L
-          windowStart = nowMs
+        // An older sender build sent Annex-B access units whole:
+        // split them here too, or its SPS/PPS read as type 0 and
+        // this phone never configured a decoder for it.
+        for (nal in CameraFeedWire.splitAnnexB(payload)) {
+          handleFrame(nal)
+          if (!running.get() || socket.isClosed) break
         }
       }
     } finally {
       try {
         socket.close()
-      } catch (_: Exception) {
-      }
+      } catch (_: Exception) {}
       if (client === socket) client = null
+      try { releaseDecoder() } catch (_: Exception) {}
       if (connected) markLost("Camera 2 disconnected")
     }
   }
 
-  private fun queueFrame(nal: ByteArray) {
-    val codec = decoder ?: return
+  /** One bare NAL unit from the sender (see splitAnnexB in readLoop). */
+  private fun handleFrame(payload: ByteArray) {
+    val now = System.currentTimeMillis()
+    val nalType = CameraFeedWire.nalType(payload)
+    // Picture NALs feed the watchdog/silence clocks, like the
+    // connected claim and the fps count: SPS/PPS/SEI spam from a
+    // sender that stopped sending pictures kept a frozen feed
+    // "connected" forever and held this socket against the
+    // restarted Camera 2 behind it.
+    if (nalType == 1 || nalType == 5) {
+      if (lastFrameAt > 0) longestGapMs = maxOf(longestGapMs, now - lastFrameAt)
+      lastFrameAt = now
+    }
+    bytesInWindow += payload.size
+    // Picture NALs only: SPS/PPS/SEI counted too and the reported
+    // fps read well over the feed's real rate.
+    if (nalType == 1 || nalType == 5) framesInWindow++
+    if (nalType == 7) sps = payload
+    if (nalType == 8) pps = payload
+    // Frames before any header (a foreign/broken sender): the
+    // size is still 0x0, so claiming connected fitted the view
+    // to nothing and configureDecoder retried a doomed 0x0
+    // configure on every frame. Cache the parameter sets and
+    // wait for the header that names the picture.
+    if (feedWidth <= 0 || feedHeight <= 0) return
+    if (!decoderConfigured) {
+      if (!configureDecoder()) {
+        // No parameter sets yet, or no Surface: hold the frame and wait.
+        // (45A extracted this into handleFrame and left a `continue`
+        // here — outside any loop, so the module did not compile.)
+        return
+      }
+    }
+    val queued = queueFrame(payload)
+    if (queued && (nalType == 1 || nalType == 5)) lastQueuedAt = System.currentTimeMillis()
+    if (!connected && queued && nalType == 5 && sps != null && pps != null) {
+      // First DECODABLE picture after a loss (or the very first):
+      // the feed is back. Claiming it on SPS/PPS/SEI alone switched
+      // angle 2 to a black filter for a sender that never sent a
+      // picture (and its parameter-set spam kept the watchdog fed).
+      // A bare P-frame claimed it too: stale P-frames queued on the
+      // sender across a reconnect, or frames resuming after a gap,
+      // have no reference picture on this side — angle 2 switched
+      // to black/artifacts while every state said connected, until
+      // the next IDR (1 s) actually brought the picture. An IDR
+      // that never reached the decoder claimed it too (no Surface
+      // yet, configure refused, no input buffer, output side dead
+      // on the same frame): every state said connected over a
+      // black angle 2 while frames kept the watchdog fed. Only an
+      // IDR actually queued claims it now.
+      connected = true
+      notify { callbacks.onFeedConnected(feedWidth, feedHeight, feedRotation) }
+    }
+    val nowMs = System.currentTimeMillis()
+    if (nowMs - windowStart >= 2000) {
+      val seconds = (nowMs - windowStart) / 1000.0
+      notify {
+        callbacks.onFeedStats(
+          (framesInWindow / seconds).toInt(),
+          ((bytesInWindow * 8) / seconds / 1000).toInt(),
+          longestGapMs,
+        )
+      }
+      framesInWindow = 0
+      bytesInWindow = 0L
+      longestGapMs = 0L
+      windowStart = nowMs
+    }
+  }
+
+  /** True only when the frame was actually queued into the decoder
+   *  (and its output side survived the drain): the connected claim
+   *  in handleFrame rides on this, not on the frame's arrival. */
+  private fun queueFrame(nal: ByteArray) = synchronized(decoderLock) {
+    val codec = decoder ?: return@synchronized false
+    val nalType = CameraFeedWire.nalType(nal)
+    // Cleared only once the IDR is actually queued below: an IDR
+    // dropped for want of an input buffer must not open the gate
+    // for the P-frames behind it.
+    if (decoderNeedsKeyframe && nalType != 5) return@synchronized false
     try {
       val inIndex = codec.dequeueInputBuffer(10_000)
-      if (inIndex < 0) return
-      val buffer = codec.getInputBuffer(inIndex) ?: return
+      if (inIndex < 0) return@synchronized false
+      val buffer = codec.getInputBuffer(inIndex)
+      if (buffer == null) {
+        // Return the dequeued buffer or the decoder runs out of input
+        // buffers and the second-angle feed freezes for good.
+        try { codec.queueInputBuffer(inIndex, 0, 0, 0L, 0) } catch (_: Exception) {}
+        return@synchronized false
+      }
       buffer.clear()
-      if (buffer.remaining() < nal.size) return
+      if (buffer.remaining() < nal.size + 4) {
+        try { codec.queueInputBuffer(inIndex, 0, 0, 0L, 0) } catch (_: Exception) {}
+        return@synchronized false
+      }
+      // Restore the Annex-B start code the wire stripped.
+      buffer.put(byteArrayOf(0, 0, 0, 1))
       buffer.put(nal)
       val nowUs = System.nanoTime() / 1000
       val pts = maxOf(nowUs, lastPtsUs + 1000)
       lastPtsUs = pts
-      codec.queueInputBuffer(inIndex, 0, nal.size, pts, 0)
-      drainOutput(codec)
+      codec.queueInputBuffer(inIndex, 0, nal.size + 4, pts, 0)
+      if (nalType == 5) decoderNeedsKeyframe = false
+      if (!drainOutput(codec)) {
+        // Output-side death was swallowed inside drainOutput while
+        // decoderConfigured stayed true: frames kept arriving (the
+        // watchdog read health) over a frozen picture forever.
+        decoderConfigured = false
+        releaseDecoder()
+        return@synchronized false
+      }
+      true
     } catch (_: Exception) {
       // A bad frame must not kill the feed: the next keyframe recovers it.
       try {
@@ -356,24 +621,35 @@ class CameraFeedReceiver(
         releaseDecoder()
       } catch (_: Exception) {
       }
+      false
     }
   }
 
-  private fun drainOutput(codec: MediaCodec) {
+  /** False when the decoder's output side threw: the caller resets it. */
+  private fun drainOutput(codec: MediaCodec): Boolean {
     val info = MediaCodec.BufferInfo()
-    while (true) {
+    // Bounded: a codec answering format-changed (or handing back
+    // buffers) forever spun here holding decoderLock, so stop()'s
+    // releaseDecoder blocked behind it and the feed never tore down.
+    var drained = 0
+    while (drained++ < 64) {
       val outIndex = try {
         codec.dequeueOutputBuffer(info, 0)
       } catch (_: Exception) {
-        return
+        return false
       }
-      if (outIndex < 0) return
+      // A format change is not the end of the drain: returning here
+      // left the rendered frame behind it unshown until the next
+      // input frame — and forever if the sender then paused.
+      if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) continue
+      if (outIndex < 0) return true
       try {
         codec.releaseOutputBuffer(outIndex, true)
       } catch (_: Exception) {
-        return
+        return false
       }
     }
+    return true
   }
 
   companion object {

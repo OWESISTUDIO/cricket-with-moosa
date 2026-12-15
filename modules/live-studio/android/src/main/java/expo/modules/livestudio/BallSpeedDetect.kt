@@ -2,6 +2,7 @@ package expo.modules.livestudio
 
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.util.Log
@@ -52,7 +53,9 @@ object BallSpeedDetect {
     require(File(path).exists()) { "replay clip not found" }
     val frames = decodeFrames(path, windowMs)
     if (frames.isEmpty()) return JSONObject().put("samples", JSONArray()).toString()
-    val startUs = frames.first().ptsUs
+    // Clamped: a pts near Long.MAX_VALUE overflowed endUs/nextSampleUs
+    // negative and the sample loop below never ended.
+    val startUs = frames.first().ptsUs.coerceIn(0L, Long.MAX_VALUE / 4)
     val samples = JSONArray()
     // Each sample compares the first frame at/after the sample time against the
     // last frame before it, so samples are one diff per step, never duplicated
@@ -115,115 +118,199 @@ object BallSpeedDetect {
   /** Decodes the video track over the last [windowMs] into coarse luminance grids. */
   private fun decodeFrames(path: String, windowMs: Long): List<Frame> {
     val extractor = MediaExtractor()
+    var codec: MediaCodec? = null
     try {
-      extractor.setDataSource(path)
-    } catch (e: Exception) {
-      extractor.release()
-      throw IllegalArgumentException("cannot open replay clip", e)
-    }
-    var track = -1
-    var format: MediaFormat? = null
-    var durationUs = 0L
-    for (i in 0 until extractor.trackCount) {
-      val f = extractor.getTrackFormat(i)
-      val mime = f.getString(MediaFormat.KEY_MIME) ?: continue
-      if (mime.startsWith("video/")) {
-        track = i
+      try {
+        extractor.setDataSource(path)
+      } catch (e: Exception) {
+        throw IllegalArgumentException("cannot open replay clip", e)
+      }
+      // The track scan and format reads below used to sit outside
+      // any finally: a getTrackFormat/getLong/getInteger throw
+      // (a track storing duration or size as another numeric type)
+      // leaked the extractor — only setDataSource, no-track and
+      // codec-create failures released it.
+      // Every video track, first DECODABLE first (the FileAudioFeed
+      // rule): a file whose first video track is a codec this phone
+      // lacks (or stores its size as another numeric type) measured
+      // nothing even when a later track was readable AVC.
+      val candidates = ArrayList<Triple<Int, MediaFormat, String>>()
+      for (i in 0 until extractor.trackCount) {
+        // Per-track guard: one track whose format/mime read throws
+        // rejected the whole measurement instead of skipping it.
+        val f = try { extractor.getTrackFormat(i) } catch (_: Exception) { continue }
+        val mime = try { f.getString(MediaFormat.KEY_MIME) } catch (_: Exception) { null } ?: continue
+        if (mime.startsWith("video/")) candidates.add(Triple(i, f, mime))
+      }
+      val ordered = candidates.sortedByDescending { (_, f, _) ->
+        try {
+          MediaCodecList(MediaCodecList.REGULAR_CODECS).findDecoderForFormat(f) != null
+        } catch (_: Exception) {
+          false
+        }
+      }
+      var track = -1
+      var format: MediaFormat? = null
+      var width = 0
+      var height = 0
+      var mime = ""
+      var durationUs = 0L
+      var decoder: MediaCodec? = null
+      for ((index, f, candidateMime) in ordered) {
+        // Stored as another numeric type, getInteger threw out of
+        // sampleMotion and rejected the whole measurement instead
+        // of skipping to the next track.
+        val w = try { f.getInteger(MediaFormat.KEY_WIDTH) } catch (_: Exception) { continue }
+        val h = try { f.getInteger(MediaFormat.KEY_HEIGHT) } catch (_: Exception) { continue }
+        if (w <= 0 || h <= 0) continue
+        val created = try {
+          MediaCodec.createDecoderByType(candidateMime)
+        } catch (e: Exception) {
+          Log.w(TAG, "no video decoder for $candidateMime", e)
+          continue
+        }
+        track = index
         format = f
-        durationUs = if (f.containsKey(MediaFormat.KEY_DURATION)) f.getLong(MediaFormat.KEY_DURATION) else 0L
+        width = w
+        height = h
+        mime = candidateMime
+        durationUs = try {
+          if (f.containsKey(MediaFormat.KEY_DURATION)) f.getLong(MediaFormat.KEY_DURATION) else 0L
+        } catch (_: Exception) {
+          0L
+        }
+        decoder = created
         break
       }
-    }
-    if (track < 0 || format == null) {
-      extractor.release()
-      return emptyList()
-    }
-    val width = format.getInteger(MediaFormat.KEY_WIDTH)
-    val height = format.getInteger(MediaFormat.KEY_HEIGHT)
-    val mime = format.getString(MediaFormat.KEY_MIME)
-    if (mime == null) {
-      extractor.release()
-      return emptyList()
-    }
-    val fromUs = maxOf(0L, durationUs - windowMs * 1000)
-    val codec = try {
-      MediaCodec.createDecoderByType(mime)
-    } catch (e: Exception) {
-      extractor.release()
-      Log.w(TAG, "no video decoder for $mime", e)
-      return emptyList()
-    }
-    val out = ArrayList<Frame>()
-    // The decoder reports its output layout (row stride, colour format) when it
-    // settles; YUV420 is what this app's encoder produces, anything else cannot
-    // be measured and its frames are skipped.
-    var stride = width
-    var colorFormat = -1
-    try {
-      extractor.selectTrack(track)
-      extractor.seekTo(fromUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-      codec.configure(format, null, null, 0)
-      codec.start()
-      val info = MediaCodec.BufferInfo()
-      var inputDone = false
-      var outputDone = false
-      var guard = 0
-      while (!outputDone && guard < 600) {
-        guard++
-        if (!inputDone) {
-          val inIndex = codec.dequeueInputBuffer(10_000)
-          if (inIndex >= 0) {
-            val buffer = codec.getInputBuffer(inIndex)
-            if (buffer == null) {
-              codec.queueInputBuffer(inIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-              inputDone = true
-            } else {
-              val sampleSize = extractor.readSampleData(buffer, 0)
-              if (sampleSize < 0) {
-                codec.queueInputBuffer(inIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+      if (track < 0 || format == null || decoder == null) return emptyList()
+      // A malformed duration near Long.MAX_VALUE seeked past the
+      // file and measured nothing; a week bounds any real clip.
+      val boundedDurationUs = durationUs.coerceIn(0L, 7L * 24 * 60 * 60 * 1000 * 1000)
+      val fromUs = maxOf(0L, boundedDurationUs - windowMs * 1000)
+      codec = decoder
+      val out = ArrayList<Frame>()
+      // The decoder reports its output layout (row stride, colour format) when it
+      // settles; YUV420 is what this app's encoder produces, anything else cannot
+      // be measured and its frames are skipped.
+      var stride = width
+      var colorFormat = -1
+      try {
+        extractor.selectTrack(track)
+        extractor.seekTo(fromUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+        decoder.configure(format, null, null, 0)
+        decoder.start()
+        val info = MediaCodec.BufferInfo()
+        var inputDone = false
+        var inputExhausted = false
+        var outputDone = false
+        var guard = 0
+        while (!outputDone && guard < 600) {
+          guard++
+          if (!inputDone) {
+            val inIndex = decoder.dequeueInputBuffer(10_000)
+            if (inIndex >= 0) {
+              val buffer = decoder.getInputBuffer(inIndex)
+              if (buffer == null) {
+                decoder.queueInputBuffer(inIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                 inputDone = true
               } else {
-                codec.queueInputBuffer(inIndex, 0, sampleSize, extractor.sampleTime, 0)
-                extractor.advance()
-              }
-            }
-          }
-        }
-        val outIndex = codec.dequeueOutputBuffer(info, 10_000)
-        when {
-          outIndex >= 0 -> {
-            if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputDone = true
-            if (info.size > 0) {
-              val buffer = codec.getOutputBuffer(outIndex)
-              if (buffer != null) {
-                gridOf(buffer, info, width, height, stride, colorFormat)?.let { grid ->
-                  if (info.presentationTimeUs >= fromUs) out.add(Frame(info.presentationTimeUs, grid))
+                // advance() said no next sample: queue EOS next
+                // instead of trusting readSampleData to start
+                // returning -1 — an extractor staying on its last
+                // sample re-queued that frame until the guard ran
+                // out, duplicating its grid through the series
+                // (the FileAudioFeed twin of this trap).
+                // A sample bigger than the decoder's input buffer
+                // threw out of readSampleData and truncated the
+                // series at the frames already gathered: skip it.
+                var skippedOversize = false
+                val sampleSize = if (inputExhausted) -1
+                  else if (extractor.sampleSize > buffer.capacity()) {
+                    if (!extractor.advance()) inputExhausted = true
+                    skippedOversize = true
+                    0
+                  } else try {
+                    extractor.readSampleData(buffer, 0)
+                  } catch (_: java.nio.BufferOverflowException) {
+                    // Declared size fit, real sample did not (the
+                    // FileAudioFeed twin): skip it, do not truncate
+                    // the series.
+                    if (!extractor.advance()) inputExhausted = true
+                    skippedOversize = true
+                    0
+                  }
+                if (sampleSize < 0) {
+                  decoder.queueInputBuffer(inIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                  inputDone = true
+                } else if (sampleSize == 0) {
+                  // The skipped oversize sample above (advance already
+                  // ran, so sampleTime is the NEXT sample's): return
+                  // the buffer empty rather than queueing it at a
+                  // borrowed timestamp. A genuine zero-size sample
+                  // read as 0 too, but advance had NOT run for it:
+                  // the same empty sample was re-read until the guard
+                  // ran out, truncating the series at that point.
+                  if (!skippedOversize && !extractor.advance()) inputExhausted = true
+                  decoder.queueInputBuffer(inIndex, 0, 0, 0, 0)
+                } else {
+                  decoder.queueInputBuffer(inIndex, 0, sampleSize, extractor.sampleTime, 0)
+                  if (!extractor.advance()) inputExhausted = true
                 }
               }
             }
-            codec.releaseOutputBuffer(outIndex, false)
           }
-          outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-            val outFormat = codec.outputFormat
-            stride = if (outFormat.containsKey(MediaFormat.KEY_STRIDE)) outFormat.getInteger(MediaFormat.KEY_STRIDE) else width
-            colorFormat = if (outFormat.containsKey(MediaFormat.KEY_COLOR_FORMAT)) outFormat.getInteger(MediaFormat.KEY_COLOR_FORMAT) else -1
-          }
-          outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
-            if (inputDone) outputDone = true
+          val outIndex = decoder.dequeueOutputBuffer(info, 10_000)
+          when {
+            outIndex >= 0 -> {
+              if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputDone = true
+              if (info.size > 0) {
+                val buffer = decoder.getOutputBuffer(outIndex)
+                if (buffer != null) {
+                  gridOf(buffer, info, width, height, stride, colorFormat)?.let { grid ->
+                    if (info.presentationTimeUs >= fromUs) out.add(Frame(info.presentationTimeUs, grid))
+                  }
+                }
+              }
+              // Guarded like the sender/receiver buffer returns: a throw
+              // ended sampling here, silently truncating the series at
+              // the frames already gathered instead of skipping on.
+              try { decoder.releaseOutputBuffer(outIndex, false) } catch (_: Exception) {}
+            }
+            outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+              // Stored as another numeric type, these threw and
+              // truncated the series (the width/height shape, one
+              // format later): keep the previous values.
+              try {
+                val outFormat = decoder.outputFormat
+                // Both read before either lands: a colour format
+                // stored as another type threw after the new
+                // stride was already in, pairing it with the old
+                // colour format in gridOf's row walk.
+                // Absent keys keep the known layout: resetting to
+                // width/-1 on a later format change re-read padded
+                // rows as tight and assumed YUV420 over a layout
+                // already known to be something else.
+                val newStride = if (outFormat.containsKey(MediaFormat.KEY_STRIDE)) outFormat.getInteger(MediaFormat.KEY_STRIDE) else stride
+                val newColor = if (outFormat.containsKey(MediaFormat.KEY_COLOR_FORMAT)) outFormat.getInteger(MediaFormat.KEY_COLOR_FORMAT) else colorFormat
+                stride = newStride
+                colorFormat = newColor
+              } catch (_: Exception) {
+              }
+            }
+            outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+              if (inputDone) outputDone = true
+            }
           }
         }
+      } catch (e: Exception) {
+        Log.w(TAG, "frame sampling failed", e)
       }
-    } catch (e: Exception) {
-      Log.w(TAG, "frame sampling failed", e)
+      return out
     } finally {
-      try {
-        codec.stop()
-      } catch (_: Exception) {
-      }
-      codec.release()
-      extractor.release()
+      try { codec?.stop() } catch (_: Exception) {}
+      try { codec?.release() } catch (_: Exception) {}
+      try { extractor.release() } catch (_: Exception) {}
     }
-    return out
   }
 
   /**
@@ -237,8 +324,15 @@ object BallSpeedDetect {
       colorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible ||
       colorFormat == -1 // Not reported yet: the first frames of this app's own recordings are YUV420.
     if (!yuv420) return null
-    val ySize = stride * height
-    if (info.size < ySize || info.offset < 0) return null
+    // A stride narrower than the picture (cropped output) or a zero
+    // size made the row walk read past its buffer and throw, truncating
+    // the whole sample series instead of skipping this frame.
+    if (width <= 0 || height <= 0 || stride < width) return null
+    // Long maths: stride*height overflowed Int on a malformed format
+    // and the limit below then threw, truncating the whole series.
+    val ySizeLong = stride.toLong() * height.toLong()
+    if (ySizeLong > info.size || info.offset < 0 || info.offset.toLong() + ySizeLong > buffer.capacity()) return null
+    val ySize = ySizeLong.toInt()
     val grid = FloatArray(GRID_W * GRID_H)
     val src = buffer.duplicate()
     src.position(info.offset)

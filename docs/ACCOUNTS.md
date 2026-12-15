@@ -38,6 +38,7 @@ App kya karegi: login → `liveBroadcasts.insert` (title: "Team A vs Team B") �
 2. **Facebook Login for Business** add karein.
 3. Permissions (Live Video API ke liye — Meta inhein waqt ke saath badalta hai, setup ke waqt check karein):
    - Page par live: `pages_show_list`, `pages_read_engagement`, `pages_manage_posts`
+   - Camera phone par Facebook comments (FB Chat panel, stream mein NAHI jata): `pages_read_user_content` (comment likhne walon ke naam), `pages_manage_engagement` (Page ki taraf se reply). Yeh dono Login-for-Business configuration mein bhi add karne hain, phir Facebook reconnect karna hai — warna naam nahi aayenge aur reply refuse hoga (panel saaf bata dega).
    - Profile par live ka API Meta ne mehdood kar diya hai — **Page par live** hi pakka raasta hai.
 4. **Roles → Testers**: apna Facebook account daalein.
 5. Mujhe dein: **App ID** (secret nahi). App Secret kabhi app mein nahi jata.
@@ -58,7 +59,7 @@ password ya secret app ke code mein nahi hoga.
 
 - Google Cloud project "cricket-with-moosa" and Meta app "Cricket with Moosa" (App ID 1442839851358172) are set up, both in **testing** mode. Public IDs live in `src/accounts/config.ts`.
 - In the app: camera, then **Jagah**. For each of YouTube and Facebook choose *Band*, *Account se* (connect once, no stream key) or *Stream key* (with a link to where the key is).
-- Facebook Login for Business: create a configuration (User access token; publish_video, pages_manage_posts, pages_read_engagement, pages_show_list, public_profile) and put its ID in `META.configId`. Until then the classic scope list is sent.
+- Facebook Login for Business: create a configuration (User access token; publish_video, pages_manage_posts, pages_manage_engagement, pages_read_engagement, pages_read_user_content, pages_show_list, public_profile) and put its ID in `META.configId`. Until then the classic scope list is sent.
 - Redirect for Facebook: `fb1442839851358172://authorize` (registered as an app scheme).
 - Next APK needs `npx expo prebuild` first (new native modules: Google sign-in, secure store).
 - Open for everyone needs the website + privacy policy, then Google verification and Meta business verification + App Review (about 1 to 6 weeks).
