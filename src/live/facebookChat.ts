@@ -97,12 +97,20 @@ export function mergeFbMessages(existing: readonly FbChatMessage[], incoming: re
   // Dedupe within each side too, not just across: a page (or relay
   // snapshot) carrying the same id twice rendered the line twice, and
   // an all-duplicates page returned an over-cap list uncapped.
-  const seen = new Set<string>();
+  const seen = new Map<string, FbChatMessage>();
   const merged: FbChatMessage[] = [];
   for (const m of [...existing, ...incoming]) {
-    if (seen.has(m.id)) continue;
-    seen.add(m.id);
-    merged.push(m);
+    const kept = seen.get(m.id);
+    if (kept) {
+      // A line first read while Facebook hid its author ("Facebook viewer")
+      // must take the real name when a later page carries it — first-copy-
+      // wins kept the placeholder forever (FAISAL, 2026-12-15).
+      if (kept.author === 'Facebook viewer' && m.author !== 'Facebook viewer') kept.author = m.author;
+      continue;
+    }
+    const copy = { ...m };
+    seen.set(m.id, copy);
+    merged.push(copy);
   }
   // A comment missed by one poll (busy live, full page) can surface in a later
   // one older than lines already shown; when every line carries its time, the
@@ -308,7 +316,18 @@ export class FacebookChat {
       // A successful read means comments are open, even when nobody has written yet.
       this.otherStreak = 0;
       this.pollsSinceStatus += 1;
-      this.setStatus('live', null);
+      // Comments arriving with every author hidden means Facebook is not
+      // giving names (pages_read_user_content missing from the Meta login
+      // configuration, or a profile live): say so plainly instead of a
+      // panel full of "Facebook viewer" (FAISAL, 2026-12-15).
+      const viewers = this.messages.filter((m) => !m.mine);
+      const namesHidden = viewers.length > 0 && viewers.every((m) => m.author === 'Facebook viewer');
+      this.setStatus(
+        'live',
+        namesHidden
+          ? 'Facebook is hiding commenter names. Add pages_read_user_content in the Meta app login configuration, then disconnect and reconnect Facebook.'
+          : null,
+      );
       return FB_POLL_MS;
     } catch (e) {
       if (gen !== this.generation) return 0;

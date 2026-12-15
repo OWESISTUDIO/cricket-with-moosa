@@ -168,7 +168,7 @@ export function RemoteDesk({ helper, match, openSecond }: { helper: Helper; matc
 
             </>:null}
             {sheet==='Settings'?<>
-              {([['graphicSounds','Graphic sounds'],['endOfOver','End-of-over graphic'],['breakHighlights','Break highlights'],['tickerScores','Tournament scores in ticker']] as const).map(([key,label])=>
+              {([['graphicSounds','Broadcast sounds'],['endOfOver','End-of-over graphic'],['breakHighlights','Break highlights'],['tickerScores','Tournament scores in ticker']] as const).map(([key,label])=>
                 <View key={key} style={row}><Text style={{flex:1,color:navy,fontWeight:'700'}}>{label}</Text>
                 <Toggle value={!!cam?.[key]} onChange={next=>void send({[key]:next})}/></View>)}
               <Text style={{fontWeight:'800',color:navy}}>Ticker</Text>

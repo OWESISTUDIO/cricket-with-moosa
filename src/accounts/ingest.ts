@@ -31,3 +31,22 @@ export const ingestLabel: Record<Ingest,string> = {
   checking: 'YT checking', live: 'YT LIVE', waiting: 'YT starting',
   inactive: 'YT no input', bad: 'YT poor feed', ended: 'YT ended', unknown: 'YT unverified',
 };
+
+// Long matches can outlive the Google session. Only retry authentication,
+// never a quota failure, and never revive an abandoned transport.
+export async function probeYouTube(
+  id: string, getToken: (forceRefresh?: boolean) => Promise<string>,
+  signal: AbortSignal, request = fetch,
+): Promise<Ingest> {
+  for (const force of [false, true]) {
+    if (signal.aborted) return 'unknown';
+    try {
+      const token = await getToken(force);
+      if (signal.aborted) return 'unknown';
+      return await checkIngest(id, token, signal, request);
+    } catch (error) {
+      if (force || !(error instanceof Error) || error.message !== 'YouTube status 401') return 'unknown';
+    }
+  }
+  return 'unknown';
+}
