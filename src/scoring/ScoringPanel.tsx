@@ -497,6 +497,7 @@ export function ScoringPanel({ match, state, compact, actions, allowEndInnings, 
         }}
         onExtra={(extra) => setSheet({ kind: 'extra', extra })}
         onWicket={() => setSheet({ kind: 'wicket' })}
+        settleBottom={!!floatPickers}
       />
     );
   }
@@ -512,7 +513,7 @@ export function ScoringPanel({ match, state, compact, actions, allowEndInnings, 
   const inlineMain = !overlayMain && (state.result !== null || inn.needs !== null);
 
   return (
-    <View style={split && !inlineMain ? { flex: 1, gap: space(2) } : { gap: space(3) }}>
+    <View style={split && !inlineMain ? { flex: 1, minHeight: 0, gap: space(2) } : { gap: space(3) }}>
       {/* Ball speed belongs to the camera (FAISAL, 2026-12-08): the panel shows
           only where the studio passes cameraOpen — its scoring sheet, with the
           camera measuring. On the plain scoring screen and on a remote scorer's
@@ -578,18 +579,18 @@ export function ScoringPanel({ match, state, compact, actions, allowEndInnings, 
           <Button
             title="↶ Undo"
             tone="secondary"
-            style={{ flex: 1, minHeight: 42, paddingHorizontal: 4 }}
+            style={{ flex: 1, minHeight: 38, paddingHorizontal: 4 }}
             disabled={match.events.length === 0}
             onPress={() => void undoOnce()}
           />
           {!state.result && inn.striker && inn.nonStriker ? (
-            <Button title="⇄ Strike" tone="secondary" style={{ flex: 1, minHeight: 42, paddingHorizontal: 4 }} onPress={() => { if (Date.now() - layoutShiftAt.current >= 400) void send({ type: 'swap' }); }} />
+            <Button title="⇄ Strike" tone="secondary" style={{ flex: 1, minHeight: 38, paddingHorizontal: 4 }} onPress={() => { if (Date.now() - layoutShiftAt.current >= 400) void send({ type: 'swap' }); }} />
           ) : null}
           {!state.result && allowEndInnings && inn.order.length > 0 ? (
             <Button
               title="End innings"
               tone="ghost"
-              style={{ flex: 1, minHeight: 42, paddingHorizontal: 4 }}
+              style={{ flex: 1, minHeight: 38, paddingHorizontal: 4 }}
               onPress={askEndInnings}
             />
           ) : null}
@@ -673,8 +674,11 @@ function Key({ label, sub, onPress, bg, fg, big, strong, fill, wide }: { label: 
       }}
       style={({ pressed }) => ({
         flexGrow: wide ? 1.7 : 1,
+        flexShrink: fill ? 1 : 0,
+        minHeight: fill ? 0 : undefined,
         flexBasis: fill ? '0%' : '22%',
-        ...(fill ? {} : { height: big ? 70 : 54 }),
+        // FAISAL, 2026-12-15: scoring buttons at 70% of their old height.
+        ...(fill ? {} : { height: big ? 49 : 38 }),
         borderRadius: 20,
         backgroundColor: bg,
         alignItems: 'center',
@@ -690,10 +694,23 @@ function Key({ label, sub, onPress, bg, fg, big, strong, fill, wide }: { label: 
     >
       {/* In the split the rows share a short landscape pane: label + sub must
           fit by construction (FAISAL, 2026-12-14 — 0 DOT / 4 FOUR clipped). */}
-      <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6} style={{ color: fg, fontSize: fill ? (big ? 24 : 15) : big ? 28 : 16, lineHeight: fill ? (big ? 27 : 18) : undefined, fontWeight: '800', paddingHorizontal: 4 }}>
+      {/* The number sits dead centre (FAISAL, 2026-12-15): the sub-label
+          (DOT/FOUR/SIX) is pinned to the bottom edge instead of pushing
+          the number up off centre. */}
+      <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6} style={{ color: fg, fontSize: fill ? (big ? 20 : 14) : big ? 26 : 16, lineHeight: fill ? (big ? 22 : 16) : undefined, fontWeight: '800', paddingHorizontal: 4, textAlign: 'center' }}>
         {label}
       </Text>
-      {sub ? <Text numberOfLines={1} style={{ color: fg, fontSize: 10, lineHeight: 12, fontWeight: '700', opacity: 0.85, letterSpacing: 1 }}>{sub}</Text> : null}
+      {sub ? (
+        fill ? (
+          // Split rows are short (landscape pane): the sub-label sits
+          // UNDER the number in normal flow, never pinned over it —
+          // DOT/FOUR/SIX overlapped the numbers when rows squashed
+          // (FAISAL screenshot, 2026-12-15). 22 + 10 fits any row.
+          <Text numberOfLines={1} style={{ textAlign: 'center', color: fg, fontSize: 8, lineHeight: 10, fontWeight: '700', opacity: 0.85, letterSpacing: 1 }}>{sub}</Text>
+        ) : (
+          <Text numberOfLines={1} style={{ position: 'absolute', bottom: 4, left: 0, right: 0, textAlign: 'center', color: fg, fontSize: 9, lineHeight: 11, fontWeight: '700', opacity: 0.85, letterSpacing: 1 }}>{sub}</Text>
+        )
+      ) : null}
     </Pressable>
   );
 }
@@ -706,10 +723,12 @@ function Keypad({
   onRuns,
   onExtra,
   onWicket,
+  settleBottom: _settleBottom,
 }: {
   c: Colors;
   compact?: boolean | undefined;
   fill?: boolean | undefined;
+  settleBottom?: boolean | undefined;
   onMore: () => void;
   onRuns: (runs: number) => void;
   onExtra: (e: Extra) => void;
@@ -717,9 +736,11 @@ function Keypad({
 }) {
   // In fill mode (the camera split) the three rows share the pane height evenly, so the
   // whole pad is always on screen at once — no fixed key heights, nothing to scroll.
-  const row: ViewStyle = fill ? { flexDirection: 'row', gap: 8, flex: 1 } : { flexDirection: 'row', gap: 8 };
+  const row: ViewStyle = fill ? { flexDirection: 'row', gap: 8, flex: 1, minHeight: 0 } : { flexDirection: 'row', gap: 8 };
   return (
-    <View style={fill ? { flex: 1, gap: 8 } : { gap: 8 }}>
+    // Fill: the pad takes the whole pane height — no empty gap above
+    // the buttons (FAISAL, 2026-12-15) and rows never squash.
+    <View style={fill ? { flex: 1, minHeight: 0, gap: 8 } : { gap: 8 }}>
       {/* Design 1 demo exactly (FAISAL 2026-12-12/13): same rounded shape as
           the "4" button for every key — 0-3 white with navy numbers, 4 blue,
           6 purple, OUT red, extras light. */}

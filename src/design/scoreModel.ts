@@ -90,6 +90,11 @@ export interface ScoreModel {
    * replaced by a derived alternate FOR THE GRAPHICS (item 72) — the teams'
    * own colours are untouched; the UI says the away colour was adjusted. */
   clashAdjusted: boolean;
+  /** The app-drawn board's measured box in stream units, filled in by the
+   * camera screen from the capture (zero box in the plain model): the native
+   * lane rides this box over the picture so the truck drives on the
+   * board actually drawn, every design (2026-12-15 recheck). */
+  boardBox: { x: number; y: number; w: number; h: number };
 }
 
 export interface StripItem {
@@ -213,6 +218,7 @@ export function scoreModel(state: MatchState, designId: string, teamColours: [st
     thriller: isThriller(state),
     freeHit: !!inn.freeHit && !state.result,
     clashAdjusted: clash.adjusted,
+    boardBox: { x: 0, y: 0, w: 0, h: 0 },
     bugStrip: bugStripFor(state, strip),
     banner: r
       ? r.kind === 'won'

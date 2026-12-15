@@ -41,6 +41,7 @@ export interface LiveSnapshot {
   v: 1;
   setup: MatchSetup;
   events: MatchEvent[];
+  scoreRevision?: string;
   designId: string;
   teamColours: [string, string];
   updatedAt: number;

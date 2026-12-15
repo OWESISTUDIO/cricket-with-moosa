@@ -6,7 +6,7 @@ import { Platform } from 'react-native';
 import { useSyncExternalStore } from 'react';
 import { PRO_PUBLIC_KEY } from './publicConfig';
 import { canonicalCode, canonicalId, canonicalUpper } from '@/live/inputLimits';
-import { loadCachedTrial, syncTrial, trialActiveAt, trialUntil } from './trial';
+import { loadCachedTrial, syncTrial, trialNow, trialActiveAt, trialUntil } from './trial';
 
 /*
  * Pro, and why it cannot be had for free:
@@ -109,6 +109,8 @@ export function checkCode(code: string, device: string, publicKey = PRO_PUBLIC_K
 
 let state: ProState = { active: false, until: null, device: '' };
 let latestSeen = 0;
+let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+let refreshQueue = Promise.resolve();
 const listeners = new Set<() => void>();
 const emit = () => {
   for (const l of listeners) l();
@@ -122,7 +124,13 @@ async function checkedTime(): Promise<number> {
 }
 
 /** Reads the saved code and decides; call at start and after activating. */
-export async function refreshPro(): Promise<ProState> {
+export function refreshPro(): Promise<ProState> {
+  const result = refreshQueue.then(readEntitlement);
+  refreshQueue = result.then(() => undefined, () => undefined);
+  return result;
+}
+
+async function readEntitlement(): Promise<ProState> {
   const device = await deviceCode();
   const code = (await AsyncStorage.getItem(KEY)) ?? '';
   // The latest time ever seen: a clock set back does not bring an old code back to life.
@@ -136,7 +144,13 @@ export async function refreshPro(): Promise<ProState> {
   // and no further; the background sync recovers the original start
   // after a reinstall and re-checks against the relays.
   const trialRecord = paid || revoked ? null : await loadCachedTrial(device);
-  const trial = trialActiveAt(trialRecord, now);
+  const trialClock = trialRecord ? await trialNow(now) : now;
+  const trial = trialActiveAt(trialRecord, trialClock);
+  clearTimeout(expiryTimer);
+  if (trial && trialRecord) {
+    expiryTimer = setTimeout(() => { void refreshPro().catch(() => undefined); },
+      Math.max(1, trialUntil(trialRecord.startedAt) - trialClock + 1));
+  }
   state = {
     active: paid || trial,
     paid,
@@ -150,7 +164,7 @@ export async function refreshPro(): Promise<ProState> {
   if (!paid && !revoked) {
     void syncTrial(device)
       .then((changed) => {
-        if (changed) void refreshPro();
+        if (changed) void refreshPro().catch(() => undefined);
       })
       .catch(() => undefined);
   }

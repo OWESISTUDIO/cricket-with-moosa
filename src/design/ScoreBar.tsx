@@ -88,6 +88,7 @@ export function ScoreBar({
   still,
   stillFlip,
   venue,
+  onBoardBox,
 }: {
   state: MatchState;
   designId: string;
@@ -102,9 +103,26 @@ export function ScoreBar({
   stillFlip?: boolean;
   /** Where the match is played, for the designs that carry it (Grand Broadcast). */
   venue?: string | null;
+  /** The measured board box in this bar's layout units: x/w/h of the body
+   * (not the strip under it) and the total height with the strip. The
+   * stream lane rides this box over the captured picture, so the truck
+   * drives on the board that is actually in the picture — content-width
+   * and tall designs included (2026-12-15 recheck). */
+  onBoardBox?: (box: { x: number; w: number; bodyH: number; totalH: number }) => void;
 }) {
   const m = scoreModel(state, designId, teamColours, venue);
   const [width, setWidth] = useState(0);
+  const [bodyBox, setBodyBox] = useState<{ x: number; w: number; h: number } | null>(null);
+  const [totalH, setTotalH] = useState(0);
+  const boardBoxRef = useRef('');
+  useEffect(() => {
+    if (!onBoardBox || !bodyBox || totalH <= 0) return;
+    const box = { x: bodyBox.x, w: bodyBox.w, bodyH: bodyBox.h, totalH };
+    const key = `${m.layout}|${box.x}|${box.w}|${box.bodyH}|${box.totalH}`;
+    if (key === boardBoxRef.current) return;
+    boardBoxRef.current = key;
+    onBoardBox(box);
+  }, [onBoardBox, bodyBox, totalH, m.layout]);
   const narrow = width > 0 && width < 620;
   const events = useBarEvents(state, m, !still);
   const flipShown = stillFlip && m.event ? { ...m.event, n: 0 } : events.flip;
@@ -243,7 +261,13 @@ export function ScoreBar({
       <Wide m={m} />
     );
   return (
-    <View style={{ width: '100%', maxWidth: 1100, alignSelf: 'center' }} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
+    <View
+      style={{ width: '100%', maxWidth: 1100, alignSelf: 'center' }}
+      onLayout={(e) => {
+        setWidth(e.nativeEvent.layout.width);
+        setTotalH(e.nativeEvent.layout.height);
+      }}
+    >
       <MotionCtx.Provider value={!still}>
         {/* A thriller chase frames the whole bar in red, whichever design is
             showing — the distinct visual state of item 43. A free hit frames
@@ -261,10 +285,28 @@ export function ScoreBar({
               geometry stay exactly the resting bar's; only the score zone
               flips to the word and back. */}
           <FlipCtx.Provider value={flipShown}>
-            <View style={{ position: 'relative' }}>
+            <View
+              style={{
+                position: 'relative',
+                // Content-width boards shrink-wrap so the measured box IS
+                // the board (the lane parks on it, not beside it); the bug
+                // stays centred. Full-width designs stretch as before.
+                alignSelf:
+                  m.layout === 'bug'
+                    ? 'center'
+                    : ['corner', 'stack', 'minimal', 'probug', 'blocks'].includes(m.layout)
+                      ? 'flex-start'
+                      : 'stretch',
+                maxWidth: '100%',
+              }}
+              onLayout={(e) => {
+                const { x, width: w, height: h } = e.nativeEvent.layout;
+                setBodyBox((prev) => (prev && Math.abs(prev.x - x) < 1 && Math.abs(prev.w - w) < 1 && Math.abs(prev.h - h) < 1 ? prev : { x, w, h }));
+              }}
+            >
               {body}
-              {events.truck ? <TruckCrossing width={width} runs={events.truck.runs} name={events.truck.name} run={events.truck.n} onDone={events.clearTruck} /> : null}
-              {events.duck ? <DuckCrossing width={width} name={events.duck.name} run={events.duck.n} onDone={events.clearDuck} /> : null}
+              {events.truck ? <TruckCrossing width={width} layout={m.layout} runs={events.truck.runs} name={events.truck.name} run={events.truck.n} onDone={events.clearTruck} box={bodyBox ? { ...bodyBox, x: 0 } : null} /> : null}
+              {events.duck ? <DuckCrossing width={width} layout={m.layout} name={events.duck.name} run={events.duck.n} onDone={events.clearDuck} box={bodyBox ? { ...bodyBox, x: 0 } : null} /> : null}
             </View>
           </FlipCtx.Provider>
           {NO_STRIP.has(m.layout) ? null : <Strip m={m} />}

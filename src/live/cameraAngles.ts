@@ -170,12 +170,16 @@ export function clearLiveAngle(matchId: string): void {
  * sheet all say the same thing about the network and the range.
  * ------------------------------------------------------------------------------------------- */
 
+/** Shown on Camera 2 itself when the main phone cannot be reached. */
+export const CAMERA2_SAME_NETWORK =
+  'Camera 2 connect nahi ho raha — dono phone par internet check karen, ya dono ko same WiFi / ek phone ke hotspot par le ayen.';
+
 /** Short version, for the camera screen and the switch buttons. */
 export const TWO_CAMERAS_SHORT =
-  'Both camera phones must be on the same WiFi or hotspot — on different networks the second angle cannot reach the main phone.';
+  'Camera 2 works on the same WiFi/hotspot and on different internets too — same network is faster and uses no mobile data.';
 
 /** Full version, for the Second phone sheet and the cameras section. */
 export const TWO_CAMERAS_HELP =
-  'Two angles need both camera phones on the same WiFi, or one phone’s hotspot with the other connected to it — on different networks the second angle cannot reach the main phone at all. ' +
-  'On a ground the link works up to about 20–30 m with a clear line of sight; walls, stands and crowds shorten it. ' +
-  'Keep both phones up high with a clear view of each other. If the link gets weak the second picture goes soft instead of freezing, and if it drops the stream falls back to Camera 1 by itself.';
+  'Two angles work both ways: both camera phones on the same WiFi (or one phone’s hotspot), or on completely different internets, even kilometres apart. ' +
+  'Same network is best on a ground — faster, no mobile data, and the link works up to about 20–30 m with a clear line of sight; walls, stands and crowds shorten it. ' +
+  'On different internets Camera 2 uses mobile data and the picture adjusts to the connection. If the link gets weak the second picture goes soft instead of freezing, and if it drops the stream falls back to Camera 1 by itself.';

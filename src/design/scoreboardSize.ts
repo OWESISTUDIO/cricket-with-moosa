@@ -219,8 +219,8 @@ export const BAR_BOUNDS: Readonly<Record<string, BarBounds>> = {
   corner: { x0: 40, y0: 422, x1: 444, y1: 692 },
   glass: { x0: 40, y0: 576, x1: 1240, y1: 692 },
   split: { x0: 40, y0: 558, x1: 1240, y1: 692 },
-  stack: { x0: 40, y0: 454, x1: 460, y1: 692 },
-  minimal: { x0: 40, y0: 626, x1: 760, y1: 692 },
+  stack: { x0: 40, y0: 444, x1: 460, y1: 692 },
+  minimal: { x0: 40, y0: 626, x1: 692, y1: 692 },
   tab: { x0: 40, y0: 528, x1: 1240, y1: 692 },
   ribbon: { x0: 40, y0: 528, x1: 1240, y1: 692 },
   neonline: { x0: 40, y0: 576, x1: 1240, y1: 692 },
@@ -229,10 +229,10 @@ export const BAR_BOUNDS: Readonly<Record<string, BarBounds>> = {
   bug: { x0: 366, y0: 588, x1: 914, y1: 692 },
   lowerthird: { x0: 40, y0: 540, x1: 1240, y1: 692 },
   gradient: { x0: 40, y0: 576, x1: 1240, y1: 692 },
-  probug: { x0: 36, y0: 570, x1: 1244, y1: 700 },
+  probug: { x0: 36, y0: 592, x1: 1244, y1: 708 },
   glassleague: { x0: 28, y0: 529, x1: 1252, y1: 688 },
-  grand: { x0: 28, y0: 545, x1: 1252, y1: 720 },
-  psl: { x0: 40, y0: 536, x1: 1240, y1: 688 },
+  grand: { x0: 28, y0: 573, x1: 1252, y1: 720 },
+  psl: { x0: 40, y0: 548, x1: 1240, y1: 688 },
   depth3d: { x0: 42, y0: 571, x1: 1238, y1: 696 },
   glassstack: { x0: 28, y0: 558, x1: 1252, y1: 700 },
   metalshield: { x0: 58, y0: 573, x1: 1222, y1: 700 },
@@ -272,11 +272,141 @@ export const BAR_BOUNDS: Readonly<Record<string, BarBounds>> = {
   retrobroadcast: { x0: 46, y0: 532, x1: 1234, y1: 700 },
   modernbroadcast: { x0: 46, y0: 532, x1: 1234, y1: 700 },
   led: { x0: 46, y0: 532, x1: 1234, y1: 700 },
-  arrow: { x0: 14, y0: 556, x1: 1270, y1: 700 },
+  arrow: { x0: 14, y0: 544, x1: 1270, y1: 700 },
 };
 
 export function barBounds(layout: string): BarBounds {
   return BAR_BOUNDS[layout] ?? FULL;
+}
+
+/**
+ * The lane each design's truck (50/100) and duck (0) actually drive on
+ * (FAISAL, 2026-12-15: "har scoreboard ke hisab se set karo — ayse lage ke
+ * scoreboard ke ooper truck chal raha hai, scoreboard ka hissa hai, jese
+ * SIX wali animation"). One entry per layout, in the painters' natural
+ * 1280x720 coordinates: `left`/`right` are the running surface's ends (the
+ * board's own top edge, inset past its corners/badges/points — corner,
+ * stack, minimal and bug are narrow boards, so the lane is narrow too and
+ * the truck parks on the board, never in the air beside it); `drop` is how
+ * far below the layout's topmost point that surface sits (tab/ribbon/clay
+ * carry a raised piece above the main top the wheels roll on; angled and
+ * waves slant/curve, so the wheels ride the middle of the slant); `scale`
+ * sizes the characters to the board's height. Mirrored in LanePainter.kt.
+ */
+export interface LaneSurface { left: number; right: number; drop: number; scale: number }
+export const LANE_SURFACE: Readonly<Record<string, LaneSurface>> = {
+  bar: { left: 50, right: 1230, drop: 0, scale: 1.15 },
+  tvbug: { left: 50, right: 1230, drop: 0, scale: 1.15 },
+  pills: { left: 46, right: 1234, drop: 0, scale: 1.15 },
+  ticker: { left: 50, right: 1230, drop: 0, scale: 1.15 },
+  angled: { left: 66, right: 1206, drop: 0, scale: 1.15 },
+  corner: { left: 48, right: 436, drop: 0, scale: 1.05 },
+  glass: { left: 50, right: 1230, drop: 0, scale: 1.15 },
+  split: { left: 50, right: 1230, drop: 0, scale: 1.05 },
+  stack: { left: 48, right: 452, drop: 0, scale: 1.05 },
+  minimal: { left: 66, right: 682, drop: 0, scale: 0.95 },
+  tab: { left: 50, right: 1230, drop: 54, scale: 1.1 },
+  ribbon: { left: 50, right: 1230, drop: 50, scale: 1.1 },
+  neonline: { left: 52, right: 1228, drop: 0, scale: 1.15 },
+  blocks: { left: 50, right: 1230, drop: 0, scale: 1.0 },
+  badge: { left: 70, right: 1210, drop: 24, scale: 1.1 },
+  bug: { left: 486, right: 794, drop: 0, scale: 1.0 },
+  lowerthird: { left: 50, right: 1230, drop: 38, scale: 1.1 },
+  gradient: { left: 50, right: 1230, drop: 0, scale: 1.15 },
+  probug: { left: 60, right: 1004, drop: 0, scale: 1.1 },
+  glassleague: { left: 44, right: 1236, drop: 1, scale: 1.1 },
+  grand: { left: 42, right: 1238, drop: 0, scale: 1.15 },
+  psl: { left: 52, right: 1228, drop: 16, scale: 1.1 },
+  depth3d: { left: 58, right: 1222, drop: 7, scale: 1.05 },
+  glassstack: { left: 44, right: 1236, drop: 3, scale: 1.1 },
+  metalshield: { left: 92, right: 1188, drop: 11, scale: 1.15 },
+  clay: { left: 64, right: 1216, drop: 22, scale: 1.15 },
+  anglesteps: { left: 66, right: 1216, drop: 0, scale: 1.15 },
+  waves: { left: 70, right: 1210, drop: 0, scale: 1.05 },
+  versus: { left: 70, right: 1210, drop: 0, scale: 1.05 },
+  cardstack: { left: 50, right: 1230, drop: 0, scale: 1.15 },
+  equation: { left: 60, right: 1220, drop: 0, scale: 1.05 },
+  proud: { left: 60, right: 1220, drop: 10, scale: 1.1 },
+  neumorph: { left: 53, right: 1227, drop: 0, scale: 1.1 },
+  glassmorph: { left: 60, right: 1220, drop: 0, scale: 1.18 },
+  skeuo: { left: 60, right: 1220, drop: 0, scale: 1.18 },
+  brutal: { left: 60, right: 1227, drop: 0, scale: 1.18 },
+  slim: { left: 58, right: 1222, drop: 0, scale: 0.95 },
+  maximal: { left: 60, right: 1232, drop: 0, scale: 1.15 },
+  bento: { left: 52, right: 1228, drop: 0, scale: 1.15 },
+  y2k: { left: 54, right: 1226, drop: 0, scale: 1.18 },
+  retrofuture: { left: 54, right: 1226, drop: 0, scale: 1.18 },
+  swiss: { left: 60, right: 1226, drop: 0, scale: 1.18 },
+  memphis: { left: 60, right: 1220, drop: 0, scale: 1.18 },
+  cyberpunk: { left: 60, right: 1220, drop: 0, scale: 1.18 },
+  flat3d: { left: 60, right: 1168, drop: 0, scale: 1.18 },
+  isometric: { left: 60, right: 1168, drop: 0, scale: 1.18 },
+  liquid: { left: 60, right: 1220, drop: 0, scale: 1.18 },
+  organic: { left: 60, right: 1220, drop: 0, scale: 1.18 },
+  holographic: { left: 60, right: 1220, drop: 0, scale: 1.18 },
+  metallic3d: { left: 60, right: 1220, drop: 0, scale: 1.18 },
+  hud: { left: 60, right: 1220, drop: 0, scale: 1.18 },
+  material: { left: 60, right: 1220, drop: 0, scale: 1.18 },
+  artdeco: { left: 60, right: 1220, drop: 4, scale: 1.18 },
+  vaporwave: { left: 60, right: 1220, drop: 0, scale: 1.18 },
+  synthwave: { left: 60, right: 1220, drop: 0, scale: 1.18 },
+  neobrutal: { left: 60, right: 1220, drop: 0, scale: 1.18 },
+  glassneon: { left: 60, right: 1220, drop: 0, scale: 1.18 },
+  editorial: { left: 60, right: 1220, drop: 0, scale: 1.18 },
+  retrobroadcast: { left: 60, right: 1220, drop: 0, scale: 1.18 },
+  modernbroadcast: { left: 60, right: 1220, drop: 0, scale: 1.18 },
+  led: { left: 60, right: 1220, drop: 0, scale: 1.18 },
+  arrow: { left: 84, right: 1200, drop: 26, scale: 1.2 },
+};
+
+export function laneSurface(layout: string): LaneSurface {
+  return LANE_SURFACE[layout] ?? { left: 50, right: 1230, drop: 0, scale: 1.15 };
+}
+
+/** The app-drawn board's measured box in stream units (1280x720 wide,
+ * 720x1280 upright): where the RN scoreboard actually landed in the
+ * captured picture. The lane rides THIS box over the picture — the
+ * painter's natural bounds are a different drawing (taller, wider,
+ * full-width even for the corner/stack/minimal/bug boards), and using
+ * them floated the truck above those boards and parked it beside them
+ * (FAISAL, 2026-12-15 recheck of all 65 designs). */
+export interface BoardBox { x: number; y: number; w: number; h: number }
+
+/** Designs whose RN raised piece is a bigger share of the body than the
+ * painter's (tab/ribbon/lower-third tags): the drop as a fraction of the
+ * measured body height, so the wheels land on the RN plate, not the tag. */
+export const LANE_RN_DROP_FRAC: Readonly<Record<string, number>> = {
+  tab: 0.45,
+  ribbon: 0.46,
+  lowerthird: 0.37,
+};
+
+/** One design's lane as fractions of its board box: where the running
+ * surface starts/ends across the board, how far below the board's top
+ * it sits, and the character scale. Derived from LANE_SURFACE against
+ * BAR_BOUNDS, so the measured-box lane and the painter lane agree. */
+export function laneFractions(layout: string): { leftFrac: number; rightFrac: number; dropFrac: number; scale: number } {
+  const surf = laneSurface(layout);
+  const b = barBounds(layout);
+  const w = Math.max(1, b.x1 - b.x0);
+  const h = Math.max(1, b.y1 - b.y0);
+  return {
+    leftFrac: (surf.left - b.x0) / w,
+    rightFrac: (surf.right - b.x0) / w,
+    dropFrac: LANE_RN_DROP_FRAC[layout] ?? surf.drop / h,
+    scale: surf.scale,
+  };
+}
+
+/** The lane on a measured board box, in the box's own coordinates. */
+export function laneOnBoard(layout: string, box: BoardBox): { left: number; right: number; floor: number; scale: number } {
+  const f = laneFractions(layout);
+  return {
+    left: box.x + f.leftFrac * box.w,
+    right: box.x + f.rightFrac * box.w,
+    floor: box.y + f.dropFrac * box.h,
+    scale: f.scale,
+  };
 }
 
 /** The frame colour for the bar's special state, or null: a thriller
