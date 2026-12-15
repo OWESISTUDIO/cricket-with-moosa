@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Matrix
 import android.util.Base64
 import java.io.File
 import java.io.FileOutputStream
@@ -28,14 +29,19 @@ object LogoBg {
   private const val MAX_SIDE = 512
 
   fun removeBackground(uri: String, context: Context): String? {
+    var decoded: Bitmap? = null
+    var bitmap: Bitmap? = null
+    var cleaned: Bitmap? = null
+    var outFile: File? = null
     return try {
-      val decoded = decode(uri, context) ?: return null
-      val bitmap = if (decoded.config == Bitmap.Config.ARGB_8888) decoded else decoded.copy(Bitmap.Config.ARGB_8888, true)
-      val w = bitmap.width
-      val h = bitmap.height
+      decoded = decode(uri, context) ?: return null
+      bitmap = if (decoded.config == Bitmap.Config.ARGB_8888) decoded else decoded.copy(Bitmap.Config.ARGB_8888, true)
+      val source = bitmap ?: return null
+      val w = source.width
+      val h = source.height
       if (w < 3 || h < 3) return null
       val pixels = IntArray(w * h)
-      bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+      source.getPixels(pixels, 0, w, 0, 0, w, h)
       // 1. Detect: the border's most common colour, or nothing when no one
       // colour owns the border (a photo-like background).
       val bg = detectBackground(pixels, w, h) ?: return null
@@ -92,13 +98,34 @@ object LogoBg {
           }
         }
       }
-      val cleaned = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-      cleaned.setPixels(outPixels, 0, w, 0, 0, w, h)
-      val out = File(context.cacheDir, "logo-clean-${System.currentTimeMillis()}.png")
-      FileOutputStream(out).use { stream -> cleaned.compress(Bitmap.CompressFormat.PNG, 100, stream) }
+      val cleanedBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+      cleaned = cleanedBitmap
+      cleanedBitmap.setPixels(outPixels, 0, w, 0, 0, w, h)
+      // nanoTime too: two cleans in the same millisecond shared one
+      // cache name and overwrote each other's PNG before the caller
+      // moved it into the team's folder.
+      val out = File(context.cacheDir, "logo-clean-${System.currentTimeMillis()}-${System.nanoTime()}.png")
+      outFile = out
+      val written = FileOutputStream(out).use { stream -> cleanedBitmap.compress(Bitmap.CompressFormat.PNG, 100, stream) }
+      if (!written) {
+        // A failed compress left a truncated PNG in the cache on
+        // every attempt, and the caller was handed null over it.
+        try { out.delete() } catch (_: Exception) {}
+        outFile = null
+        return null
+      }
+      outFile = null
       "file://${out.absolutePath}"
     } catch (_: Exception) {
+      try { outFile?.delete() } catch (_: Exception) {}
       null
+    } finally {
+      // None of these bitmaps outlives the call: the copy's source,
+      // the working bitmap on every early return, and the cleaned
+      // bitmap after compress all sat in native memory until GC.
+      try { cleaned?.recycle() } catch (_: Exception) {}
+      try { if (bitmap !== decoded) bitmap?.recycle() } catch (_: Exception) {}
+      try { decoded?.recycle() } catch (_: Exception) {}
     }
   }
 
@@ -152,21 +179,72 @@ object LogoBg {
       inSampleSize = sample
       inPreferredConfig = Bitmap.Config.ARGB_8888
     }
-    return decodeWith(uri, context) { stream -> BitmapFactory.decodeStream(stream, null, opts) }
+    val decoded = decodeWith(uri, context) { stream -> BitmapFactory.decodeStream(stream, null, opts) }
+    // A decoder ignoring inSampleSize handed back the full-size
+    // bitmap and the pixel arrays below OOMed (an Error, uncaught).
+    if (decoded != null && maxOf(decoded.width, decoded.height) > MAX_SIDE * 2) {
+      try { decoded.recycle() } catch (_: Exception) {}
+      return null
+    }
+    if (decoded == null) return null
+    // EXIF orientation: BitmapFactory ignores it, so a camera JPEG
+    // logo cleaned sideways while the app showed the original
+    // upright — the cleaned PNG then replaced it turned.
+    val orientation = try {
+      decodeWith(uri, context) { stream ->
+        android.media.ExifInterface(stream).getAttributeInt(
+          android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL)
+      } ?: android.media.ExifInterface.ORIENTATION_NORMAL
+    } catch (_: Exception) { android.media.ExifInterface.ORIENTATION_NORMAL }
+    val matrix = Matrix()
+    when (orientation) {
+      android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+      android.media.ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+      android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+      android.media.ExifInterface.ORIENTATION_TRANSPOSE -> { matrix.postRotate(90f); matrix.postScale(-1f, 1f) }
+      android.media.ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+      android.media.ExifInterface.ORIENTATION_TRANSVERSE -> { matrix.postRotate(270f); matrix.postScale(-1f, 1f) }
+      android.media.ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+      else -> return decoded
+    }
+    return try {
+      val turned = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+      if (turned !== decoded) try { decoded.recycle() } catch (_: Exception) {}
+      turned
+    } catch (_: Exception) {
+      decoded
+    }
   }
 
   private fun <T> decodeWith(uri: String, context: Context, read: (InputStream) -> T?): T? {
-    return when {
+    val stream = when {
       uri.startsWith("file://") -> {
-        val file = File(uri.removePrefix("file://"))
-        if (!file.exists()) null else file.inputStream().use(read)
+        // Uri.path decodes %20 etc.: the raw remainder kept the
+        // escapes and a logo in a folder with a space never opened.
+        val path = android.net.Uri.parse(uri).path
+        val file = if (path.isNullOrEmpty()) null else File(path)
+        if (file == null || !file.exists()) null else file.inputStream()
       }
-      uri.startsWith("content://") -> context.contentResolver.openInputStream(android.net.Uri.parse(uri))?.use(read)
+      uri.startsWith("content://") -> context.contentResolver.openInputStream(android.net.Uri.parse(uri))
       uri.startsWith("data:image/") -> {
         val base64 = uri.substringAfter(",", "")
-        if (base64.isEmpty()) null else Base64.decode(base64, Base64.DEFAULT).inputStream().use(read)
+        // Bounded before decoding: an unbounded data URI allocated
+        // its whole payload at once and an OOM there is an Error the
+        // caller's catch (Exception) cannot turn into a null.
+        if (base64.isEmpty() || base64.length > 24 * 1024 * 1024) null
+        else Base64.decode(base64, Base64.DEFAULT).inputStream()
       }
       else -> null
+    } ?: return null
+    // Close guarded apart from the read: .use let a close throw replace
+    // the decoded bitmap, and removeBackground's catch then returned
+    // null — the logo kept its background over a stream already read.
+    // (The output stream in removeBackground keeps .use: a close/flush
+    // failure there can mean a truncated PNG, so null is the safe side.)
+    try {
+      return read(stream)
+    } finally {
+      try { stream.close() } catch (_: Exception) {}
     }
   }
 }

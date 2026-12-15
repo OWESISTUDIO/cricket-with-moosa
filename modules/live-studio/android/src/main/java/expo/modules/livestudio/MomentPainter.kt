@@ -137,9 +137,14 @@ class MomentPainter(private val W: Float, private val H: Float) {
   }
 
   private fun bigText(c: Canvas, txt: String, x: Float, y: Float, size: Float, colour: Int, stroke: Int?, scale: Float = 1f, alpha: Float = 1f, slanted: Boolean = true) {
-    if (alpha <= 0f || scale <= 0f) return
+    if (!alpha.isFinite() || !scale.isFinite() || alpha <= 0f || scale <= 0f) return
+    val alpha = alpha.coerceIn(0f, 1f)
     c.save(); c.translate(x, y); c.scale(scale, scale)
     p.reset(); p.isAntiAlias = true; p.textAlign = Paint.Align.CENTER; p.typeface = if (slanted) italic else bold; p.textSize = size * s
+    // A long name (the sub line) ran off both edges at full size:
+    // shrink to the frame instead of clipping it.
+    val textWidth = p.measureText(txt) * scale
+    if (textWidth > W * 0.94f && textWidth > 0f) p.textSize *= (W * 0.94f) / textWidth
     val base = p.textSize * 0.36f
     if (stroke != null) {
       p.style = Paint.Style.STROKE; p.strokeWidth = p.textSize * 0.08f; p.strokeJoin = Paint.Join.ROUND; p.color = stroke; p.alpha = (alpha * 255).toInt()
@@ -522,6 +527,10 @@ class MomentPainter(private val W: Float, private val H: Float) {
   }
 
   fun draw(c: Canvas, f: MomentFrame) {
+    // Zero/NaN frame size or progress: gradients with radius <= 0
+    // throw, NaN t drew NaN geometry. Skip / clamp.
+    if (!W.isFinite() || !H.isFinite() || W <= 0f || H <= 0f) return
+    val f = f.copy(t = if (f.t.isFinite()) f.t.coerceAtLeast(0f) else 0f, sub = f.sub.take(80))
     when (f.kind) {
       "six" -> if (f.out) sixOut(c, f.t, f.colour) else sixIn(c, f.t, f.colour, f.sub)
       "wicket", "caught", "lbw", "runout", "stumped", "hitwicket" -> if (f.out) wicketOut(c, f.t, f.colour) else wicketIn(c, f.t, f.colour, f.sub, f.kind)

@@ -89,14 +89,69 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
   private fun badgeBitmap(path: String?, resolved: Bitmap?): Bitmap? = resolved ?: logoBitmap(path)
 
   private fun logoBitmap(path: String?): Bitmap? {
-    if (path.isNullOrBlank()) return null
+    if (path.isNullOrBlank() || path.length > 4096) return null
     if (!logoCache.containsKey(path)) {
       logoCache[path] = try {
-        val file = path.removePrefix("file://")
+        // Uri.path decodes %20 etc.: a logo in a folder with a space
+        // never opened here (the view's decode already handled it).
+        val file = if (path.startsWith("file://")) {
+          try { android.net.Uri.parse(path).path } catch (_: Exception) { null } ?: path.removePrefix("file://")
+        } else path
         if (file.startsWith("http") || file.startsWith("content://") || file.startsWith("blob:") || file.startsWith("data:")) null
-        else BitmapFactory.decodeFile(file)
+        else {
+          // Bounded like every other logo decode in the view: a
+          // full-size gallery file decoded here at native size
+          // (a 6000x4000 logo is ~96 MB) and cached forever.
+          val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+          BitmapFactory.decodeFile(file, bounds)
+          if (bounds.outWidth <= 0 || bounds.outHeight <= 0) null
+          else {
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 512) sample *= 2
+            val decoded = BitmapFactory.decodeFile(file, BitmapFactory.Options().apply { inSampleSize = sample })
+            // A decoder ignoring inSampleSize cached full size forever.
+            if (decoded != null && maxOf(decoded.width, decoded.height) > 2048) {
+              try { decoded.recycle() } catch (_: Exception) {}
+              null
+            } else if (decoded == null) null else {
+              // EXIF orientation (BitmapFactory ignores it): a camera
+              // JPEG badge drew sideways in the painter's own bar.
+              val orientation = try {
+                android.media.ExifInterface(file).getAttributeInt(
+                  android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL)
+              } catch (_: Exception) { android.media.ExifInterface.ORIENTATION_NORMAL }
+              val matrix = android.graphics.Matrix()
+              when (orientation) {
+                android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+                android.media.ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+                android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+                android.media.ExifInterface.ORIENTATION_TRANSPOSE -> { matrix.postRotate(90f); matrix.postScale(-1f, 1f) }
+                android.media.ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+                android.media.ExifInterface.ORIENTATION_TRANSVERSE -> { matrix.postRotate(270f); matrix.postScale(-1f, 1f) }
+                android.media.ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+                else -> null
+              }
+              if (orientation == android.media.ExifInterface.ORIENTATION_NORMAL ||
+                orientation == android.media.ExifInterface.ORIENTATION_UNDEFINED) decoded
+              else try {
+                val turned = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+                if (turned !== decoded) try { decoded.recycle() } catch (_: Exception) {}
+                turned
+              } catch (_: Exception) { decoded }
+            }
+          }
+        }
       } catch (_: Exception) {
         null
+      }
+      // Capped: every distinct logo path a long match/tournament
+      // showed stayed cached for the painter's life. Eldest goes
+      // first (insertion order); the two badges on screen are the
+      // most recent, and a dropped bitmap is GC-reclaimed, never
+      // recycled under a draw that may still be uploading it.
+      while (logoCache.size > 8) {
+        val eldest = logoCache.keys.firstOrNull { it != path } ?: break
+        logoCache.remove(eldest)
       }
     }
     return logoCache[path]
@@ -142,8 +197,29 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     paint.color = c
   }
 
+  /**
+   * Fit `s` into `maxWidth` by SHRINKING the current text size first
+   * (FAISAL, 2026-12-13: long names must fit, not cut to "MOHAMMAD
+   * AMIRU…"). Callers set the size for this text and draw it right
+   * after, so scaling paint.textSize here fixes every layout at once.
+   * Ellipsis only below a readable floor (38% of the size, min 7).
+   * Mirrors fitText in drawScore.ts.
+   */
   private fun fit(s: String, maxWidth: Float): String {
-    if (paint.measureText(s) <= maxWidth) return s
+    // NaN maxWidth slipped every comparison and returned the whole
+    // string; a huge string made the dropLast loop quadratic on the
+    // repaint path — cap before measuring.
+    if (!maxWidth.isFinite() || maxWidth <= 0f) return ""
+    val s = if (s.length > 200) s.take(200) else s
+    val w = paint.measureText(s)
+    if (w <= maxWidth) return s
+    val size = paint.textSize
+    val floor = max(7f, size * 0.38f)
+    val shrunk = max(floor, size * maxWidth / w)
+    if (shrunk < size) {
+      paint.textSize = shrunk
+      if (paint.measureText(s) <= maxWidth) return s
+    }
     var t = s
     while (t.length > 1 && paint.measureText("$t…") > maxWidth) t = t.dropLast(1)
     return "$t…"
@@ -166,11 +242,16 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     this.bowlerT = bowlerT
     this.flipT = flipT
     canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+    // Restored to this count in finally: a draw throw (malformed
+    // model arrays) left the save unbalanced, repaint caught it and
+    // reused this painter — every later frame saved/scaled again on
+    // top, distorting the scoreboard for the rest of the session.
+    val saveCount = canvas.saveCount
     canvas.save()
+    try {
     canvas.scale(k, k)
     if (connectionBreak) {
       drawConnectionBreak()
-      canvas.restore()
       return
     }
     if (image != null) {
@@ -178,20 +259,67 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       paint.isAntiAlias = true
       paint.isFilterBitmap = true
       canvas.drawBitmap(image, null, RectF(0f, 0f, W.toFloat(), H.toFloat()), paint)
+      // FAISAL, 2026-12-15: the 50-truck / duck lane rides ABOVE this same
+      // app-drawn scoreboard. It used to drop the picture and draw the
+      // painter's own bar instead — a second, differently-sized scoreboard
+      // swapping in for the animation ("double scoreboard, broken"). One
+      // bar only: the resting picture stays, the lane crosses over it.
+      if (lane != null && model != null) {
+        val bounds = barBounds(model.optString("layout"))
+        LanePainter.draw(canvas, lane, W.toFloat(), if (tall) H - 190f else bounds[1])
+      }
+      // FAISAL, 2026-12-14 evening: the FOUR/SIX/WICKET word is IN this
+      // picture, standing in the score's own slot (the app re-captures
+      // the bar with the word where the score was, holds it, then the
+      // score returns). Nothing is measured onto the picture here —
+      // that separate zone is exactly what landed SIX below the score,
+      // overlapping the names, however carefully it was mapped.
     } else if (model != null) {
-      // The bar at the chosen size (item 85): scaled about the bottom-centre
-      // of the frame, so it grows/shrinks in place like the app-drawn bar.
-      val barTop = if (barScale != 1f) {
+      // The bar at the chosen size (item 85), fit-scaled about the
+      // bottom-centre of the frame. This painter's widest design (Arrow,
+      // tips at x=14 and x=1270) spans 1256 of the 1280 frame — far wider
+      // than the app-drawn bar (max 1100) it replaces while a flip runs,
+      // so the scoreboard visibly GREW and clipped its badges the moment
+      // a FOUR landed, and Bara's raw 1.2 scale pushed it clean out of
+      // the frame (FAISAL, 2026-12-11). The fit scale normalises Normal
+      // to the app bar's 1100 span, moves Chhota/Bara from there, and
+      // caps every size at a safe 1224 span (28 a side). Upright, the
+      // tall bar already spans W-40, so only the cap applies (16 a
+      // side). Mirrors painterBarFitScale in scoreboardSize.ts.
+      val fitScale = if (tall) {
+        min(barScale, (W - 32f) / (W - 40f))
+      } else {
+        min(barScale * 1100f / 1256f, 1224f / 1256f)
+      }
+      // This flip bar's geometry is the one the resting RN bar now adopts
+      // exactly (FAISAL, 2026-12-11: "jitna animation ke waqt hota hai,
+      // wohi kar do") — span, height and bottom edge. Most layouts end
+      // 28 above the frame's bottom; the few drawn with a different
+      // bottom margin are translated onto that shared line so the
+      // bottom edge never jumps. Mirrors painterBottomMargin in
+      // scoreboardSize.ts.
+      val dyNatural = if (tall) 0f else 28f - when (model.optString("layout")) {
+        "arrow" -> 16f
+        "psl" -> 40f
+        "grand" -> 0f
+        "probug" -> 12f
+        "glassleague" -> 30f
+        else -> 28f
+      }
+      val barTop = if (fitScale != 1f || dyNatural != 0f) {
         canvas.save()
         canvas.translate(W / 2f, H.toFloat())
-        canvas.scale(barScale, barScale)
-        canvas.translate(-W / 2f, -H.toFloat())
+        canvas.scale(fitScale, fitScale)
+        canvas.translate(-W / 2f, -H.toFloat() + dyNatural)
         val t = drawBar(model)
+        drawBarFrame(model)
         canvas.restore()
         // drawBar's top, mapped back out of the scaled space about the bottom edge.
-        H - (H - t) * barScale
+        H - (H - t) * fitScale + dyNatural * fitScale
       } else {
-        drawBar(model)
+        val t = drawBar(model)
+        drawBarFrame(model)
+        t
       }
       // The lane rides above the native bar. The app's own picture is a still
       // and never carries the truck / duck — while a flip or a lane run is
@@ -205,7 +333,9 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     if (celebration != null) drawCelebration(celebration)
     if (stinger != null) drawStinger(stinger)
     if (moment != null) moments.draw(canvas, moment)
-    canvas.restore()
+    } finally {
+      canvas.restoreToCount(saveCount)
+    }
   }
 
   /** The persistent sponsor logo: a fixed, tasteful height in one top corner, aspect kept, like a TV channel bug. */
@@ -270,13 +400,108 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     val cx = x + band / 2 - slant / 2
     val ink = readableOn(colour)
     text(if (tall) 150f else 190f, heavyItalic, ink, Paint.Align.CENTER)
-    canvas.drawText(s.label, cx, h / 2 + (if (tall) 40f else 50f), paint)
+    canvas.drawText(fit(s.label, w * 0.94f), cx, h / 2 + (if (tall) 40f else 50f), paint)
     if (s.sub.isNotBlank()) {
       text(if (tall) 40f else 46f, heavy, accent, Paint.Align.CENTER)
       paint.letterSpacing = 0.3f
-      canvas.drawText(s.sub, cx, h / 2 + (if (tall) 110f else 130f), paint)
+      canvas.drawText(fit(s.sub, w * 0.94f), cx, h / 2 + (if (tall) 110f else 130f), paint)
       paint.letterSpacing = 0f
     }
+  }
+
+
+  /**
+   * The free-hit gold frame / thriller red frame around the bar's own
+   * bounds (BAR_BOUNDS in scoreboardSize.ts, measured 2026-12-13),
+   * stroked only while the model flag stands — in this renderer too,
+   * so on the stream the frame can never vanish for a flip and come
+   * back, or linger past the delivery that clears it (FAISAL,
+   * 2026-12-13: the yellow box stuck until the next boundary).
+   * Wide frame only; the upright bar's geometry differs.
+   */
+
+  /** Each layout's outer bounds in natural 1280x720 coords (mirrors BAR_BOUNDS). */
+  private fun barBounds(layout: String): FloatArray =
+    when (layout) {
+      "bar" -> floatArrayOf(40f, 578f, 1240f, 692f)
+      "tvbug" -> floatArrayOf(40f, 578f, 1240f, 692f)
+      "pills" -> floatArrayOf(40f, 584f, 1240f, 692f)
+      "ticker" -> floatArrayOf(40f, 567f, 1240f, 692f)
+      "angled" -> floatArrayOf(40f, 565f, 1232f, 692f)
+      "corner" -> floatArrayOf(40f, 422f, 444f, 692f)
+      "glass" -> floatArrayOf(40f, 576f, 1240f, 692f)
+      "split" -> floatArrayOf(40f, 558f, 1240f, 692f)
+      "stack" -> floatArrayOf(40f, 454f, 460f, 692f)
+      "minimal" -> floatArrayOf(40f, 626f, 760f, 692f)
+      "tab" -> floatArrayOf(40f, 528f, 1240f, 692f)
+      "ribbon" -> floatArrayOf(40f, 528f, 1240f, 692f)
+      "neonline" -> floatArrayOf(40f, 576f, 1240f, 692f)
+      "blocks" -> floatArrayOf(40f, 612f, 1240f, 692f)
+      "badge" -> floatArrayOf(40f, 584f, 1240f, 700f)
+      "bug" -> floatArrayOf(366f, 588f, 914f, 692f)
+      "lowerthird" -> floatArrayOf(40f, 540f, 1240f, 692f)
+      "gradient" -> floatArrayOf(40f, 576f, 1240f, 692f)
+      "probug" -> floatArrayOf(36f, 570f, 1244f, 700f)
+      "glassleague" -> floatArrayOf(28f, 529f, 1252f, 688f)
+      "grand" -> floatArrayOf(28f, 545f, 1252f, 720f)
+      "psl" -> floatArrayOf(40f, 536f, 1240f, 688f)
+      "depth3d" -> floatArrayOf(42f, 571f, 1238f, 696f)
+      "glassstack" -> floatArrayOf(28f, 558f, 1252f, 700f)
+      "metalshield" -> floatArrayOf(58f, 573f, 1222f, 700f)
+      "clay" -> floatArrayOf(46f, 518f, 1234f, 702f)
+      "anglesteps" -> floatArrayOf(40f, 566f, 1242f, 702f)
+      "waves" -> floatArrayOf(40f, 560f, 1240f, 648f)
+      "versus" -> floatArrayOf(40f, 556f, 1240f, 648f)
+      "cardstack" -> floatArrayOf(40f, 462f, 1240f, 670f)
+      "equation" -> floatArrayOf(40f, 560f, 1240f, 648f)
+      "proud" -> floatArrayOf(40f, 550f, 1240f, 658f)
+      "neumorph" -> floatArrayOf(39f, 533f, 1241f, 696f)
+      "glassmorph" -> floatArrayOf(46f, 542f, 1234f, 688f)
+      "skeuo" -> floatArrayOf(46f, 536f, 1234f, 694f)
+      "brutal" -> floatArrayOf(46f, 536f, 1241f, 706f)
+      "slim" -> floatArrayOf(46f, 590f, 1234f, 682f)
+      "maximal" -> floatArrayOf(46f, 520f, 1246f, 668f)
+      "bento" -> floatArrayOf(40f, 524f, 1240f, 700f)
+      "y2k" -> floatArrayOf(40f, 530f, 1240f, 681f)
+      "retrofuture" -> floatArrayOf(40f, 536f, 1240f, 694f)
+      "swiss" -> floatArrayOf(46f, 542f, 1240f, 700f)
+      "memphis" -> floatArrayOf(46f, 532f, 1234f, 700f)
+      "cyberpunk" -> floatArrayOf(46f, 532f, 1234f, 700f)
+      "flat3d" -> floatArrayOf(46f, 540f, 1234f, 700f)
+      "isometric" -> floatArrayOf(46f, 535f, 1234f, 700f)
+      "liquid" -> floatArrayOf(46f, 532f, 1234f, 700f)
+      "organic" -> floatArrayOf(46f, 532f, 1234f, 700f)
+      "holographic" -> floatArrayOf(46f, 532f, 1234f, 700f)
+      "metallic3d" -> floatArrayOf(46f, 532f, 1234f, 700f)
+      "hud" -> floatArrayOf(46f, 532f, 1234f, 700f)
+      "material" -> floatArrayOf(46f, 532f, 1234f, 700f)
+      "artdeco" -> floatArrayOf(46f, 528f, 1234f, 700f)
+      "vaporwave" -> floatArrayOf(46f, 532f, 1234f, 700f)
+      "synthwave" -> floatArrayOf(46f, 532f, 1234f, 700f)
+      "neobrutal" -> floatArrayOf(46f, 532f, 1234f, 700f)
+      "glassneon" -> floatArrayOf(46f, 532f, 1234f, 700f)
+      "editorial" -> floatArrayOf(46f, 532f, 1234f, 700f)
+      "retrobroadcast" -> floatArrayOf(46f, 532f, 1234f, 700f)
+      "modernbroadcast" -> floatArrayOf(46f, 532f, 1234f, 700f)
+      "led" -> floatArrayOf(46f, 532f, 1234f, 700f)
+      "arrow" -> floatArrayOf(14f, 556f, 1270f, 700f)
+      else -> floatArrayOf(40f, 540f, 1240f, 692f)
+    }
+
+  private fun drawBarFrame(m: JSONObject) {
+    if (tall) return
+    val colour = when {
+      m.optBoolean("thriller") -> Color.rgb(225, 29, 46)
+      m.optBoolean("freeHit") -> Color.rgb(255, 201, 60)
+      else -> return
+    }
+    val b = barBounds(m.optString("layout"))
+    paint.reset()
+    paint.isAntiAlias = true
+    paint.style = Paint.Style.STROKE
+    paint.strokeWidth = 4f
+    paint.color = colour
+    canvas.drawRoundRect(RectF(b[0] - 5f, b[1] - 5f, b[2] + 5f, b[3] + 5f), 14f, 14f, paint)
   }
 
   /** Draws the bar for the model's layout; returns the bar's top edge, so the lane
@@ -436,6 +661,8 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
    * event's colour and the word (FOUR / SIX / WICKET) rides the flip's full
    * motion. The strips and blocks around the zone stay exactly as they were. */
   private fun flipWord(zone: RectF, ev: JSONObject) {
+    canvas.save()
+    canvas.clipRect(zone)
     val colour = color(ev.optString("colour"), Color.rgb(215, 38, 61))
     val pose = flipPose()
     fill(colour)
@@ -448,7 +675,9 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     val size = min(byHeight, byWidth) * pose.scale
     text(size, heavyItalic, readableOn(colour), Paint.Align.CENTER)
     paint.alpha = (pose.opacity * 255).toInt().coerceIn(0, 255)
-    canvas.drawText(label, zone.centerX() + pose.dx * zone.width(), zone.centerY() + size * 0.36f, paint)
+    val fm = paint.fontMetrics
+    canvas.drawText(label, zone.centerX() + pose.dx * zone.width(), zone.centerY() - (fm.ascent + fm.descent) / 2f, paint)
+    canvas.restore()
   }
 
   /** A model string that may be JSON null (venue, the rates): null and "" both read as absent. */
@@ -504,8 +733,9 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       paint.color = Color.argb(140, 255, 255, 255)
       canvas.drawCircle(cx, cy, r - 1f, paint)
     }
-    text(r * 0.92f, heavy, if (kind == "extra") readableOn(bgc) else Color.WHITE, Paint.Align.CENTER)
-    canvas.drawText(c.optString("label"), cx, cy + r * 0.33f, paint)
+    text(max(7f, r * 0.92f), heavy, if (kind == "extra") readableOn(bgc) else Color.WHITE, Paint.Align.CENTER)
+    // The label lives inside its disc ("Nb+2" bled over neighbours).
+    canvas.drawText(fit(c.optString("label"), r * 1.72f), cx, cy + r * 0.33f, paint)
   }
 
   /**
@@ -827,7 +1057,13 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       if (t.isEmpty()) continue
       val w = factW(t, size)
       if (fx > x && fx + w > limitX) break
-      drawFact(t, fx, baseline, size, labelC, valueC)
+      // Even the first fact must end by limitX (the bar's edge): a long toss
+      // line is fitted inside instead of running past the bar.
+      val shown = if (fx + w > limitX) {
+        text(size, heavy, valueC)
+        fit(t, (limitX - fx).coerceAtLeast(0f))
+      } else t
+      drawFact(shown, fx, baseline, size, labelC, valueC)
       fx += w + 20f
     }
   }
@@ -1739,17 +1975,26 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     gradRoundRect(plate, 14f, Color.rgb(31, 47, 80), Color.rgb(22, 35, 63), Color.rgb(13, 21, 40))
     strokeRoundRect(plate, 14f, Color.argb(64, 255, 255, 255), 1f)
     chromeLine(70f, 220f, 559f)
+    disc3d(70f, 592f, 21f, teamColour, team?.optString("short") ?: "", team?.optString("logo"), logoTeamBmp)
     val ev = flipEvent(m)
     if (ev != null) {
-      val zone = RectF(36f, 566f, 254f, 670f)
+      // Only the score line flips; logo + name chip stay (all-designs audit).
+      val teamFitted = fit((team?.optString("name") ?: "").uppercase(), 132f)
+      text(17.5f, heavy, Color.WHITE)
+      paint.letterSpacing = 0.1f
+      val teamNameW = paint.measureText(teamFitted)
+      val teamChipC = broadcast(teamColour)
+      fill(teamChipC)
+      canvas.drawRoundRect(RectF(96f, 578f, 96f + teamNameW + 18f, 604f), 13f, 13f, paint)
+      text(17.5f, heavy, readableOn(teamChipC))
+      paint.letterSpacing = 0.1f
+      canvas.drawText(teamFitted, 105f, 600f, paint)
+      val zone = RectF(36f, 612f, 254f, 670f)
       canvas.save()
-      canvas.clipPath(Path().apply { addRoundRect(zone, 12f, 12f, Path.Direction.CW) })
+      canvas.clipPath(Path().apply { addRoundRect(RectF(36f, 566f, 254f, 670f), 12f, 12f, Path.Direction.CW) })
       flipWord(zone, ev)
       canvas.restore()
-      strokeRoundRect(zone, 12f, Color.argb(64, 255, 255, 255), 1f)
-      chromeLine(70f, 220f, 567f)
     } else {
-      disc3d(70f, 592f, 21f, teamColour, team?.optString("short") ?: "", team?.optString("logo"), logoTeamBmp)
       // The batting side's name on a chip in its own colour, bold — the
       // plate's anchor (FAISAL, 2026-12-09). The score beside/below it keeps
       // its designed size.
@@ -2873,6 +3118,8 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     if (ev != null) {
       flipWord(RectF(56f, 556f, 330f, 648f), ev)
     } else {
+      fill(Color.WHITE)
+      canvas.drawRect(RectF(136f, 560f, 352f, 648f), paint)
       val overs = m.optString("overs").substringBefore(" / ")
       val shortText = (team?.optString("short") ?: "").uppercase()
       val scoreText = m.optString("score").replace('-', '/')
@@ -3175,36 +3422,20 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     val muted = Color.rgb(93, 102, 117)
 
     val ev = flipEvent(m)
-    // A four or a six scrolls its band UNDERNEATH the card, peeking out at the
-    // card's edges and above and below it; a wicket never takes the band — it
-    // flips the plate instead. Drawn first so the bar covers it. The band
-    // scrolls left to right across the flip window; mid-scroll the word starts
-    // around x 250, part of it hiding behind the bar.
-    if (ev != null && ev.optString("kind") != "wicket") {
-      val colour = color(ev.optString("colour"), Color.rgb(215, 38, 61))
-      fill(colour)
-      canvas.drawRect(RectF(-50f, 552f, 1330f, 656f), paint)
-      val word = buildString {
-        repeat(6) { append(ev.optString("label")); append("  ") }
-      }.trimEnd()
-      text(54f, heavyItalic, readableOn(colour))
-      val wordW = paint.measureText(word)
-      val bx = -wordW + flipT * (1380f + wordW)
-      canvas.drawText(word, bx, 623f, paint)
-    }
-
-    // The bar: the light plate, the batters, the TARGET block, the bowler.
-    fill(Color.WHITE)
-    canvas.drawRect(RectF(136f, 560f, 352f, 648f), paint)
+    // FAISAL, 2026-12-14 (all-designs audit): no band beyond the bar —
+    // the animation must not grow the scoreboard. Every event flips
+    // the score plate below, inside the resting bar's exact bounds.
+    // The bar: batting colour, bowling block right, TARGET block middle.
     fill(bat)
-    canvas.drawRect(RectF(352f, 560f, 700f, 648f), paint)
-    fill(bg)
-    canvas.drawRect(RectF(700f, 560f, 828f, 648f), paint)
+    paint.setShadowLayer(22f, 0f, 4f, Color.argb(115, 0, 0, 0))
+    canvas.drawRoundRect(RectF(40f, 560f, 1240f, 648f), 8f, 8f, paint)
+    paint.clearShadowLayer()
     fill(shade(bowl, -0.05f))
     canvas.drawRect(RectF(828f, 560f, 1144f, 648f), paint)
-
-    // The plate — or, on a wicket, the event word filling it.
-    if (ev != null && ev.optString("kind") == "wicket") {
+    fill(bg)
+    canvas.drawRect(RectF(700f, 560f, 828f, 648f), paint)
+    // The plate — or the event word filling it.
+    if (ev != null) {
       flipWord(RectF(136f, 560f, 352f, 648f), ev)
     } else {
       val overs = m.optString("overs").substringBefore(" / ")
@@ -3683,11 +3914,13 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     val ink = readableOn(colour)
     val hasSub = c.sub.isNotBlank()
     text(if (tall) 84f else 104f, heavyItalic, ink, Paint.Align.CENTER)
-    canvas.drawText(c.label, offset + w / 2, cy + 36f - (if (hasSub) 14f else 0f), paint)
+    // A long label/sub ran off both edges (the moment sub-line's
+    // shape, one painter over): shrink to the frame.
+    canvas.drawText(fit(c.label, w * 0.94f), offset + w / 2, cy + 36f - (if (hasSub) 14f else 0f), paint)
     if (hasSub) {
       text(if (tall) 22f else 26f, heavy, ink, Paint.Align.CENTER)
       paint.alpha = 235
-      canvas.drawText(c.sub, offset + w / 2, cy + 59f, paint)
+      canvas.drawText(fit(c.sub, w * 0.94f), offset + w / 2, cy + 59f, paint)
     }
   }
   /** A neumorphic badge, mirroring NeuDisc in ScoreBar.tsx: a disc of the bar's
@@ -3934,20 +4167,20 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
 
     // The score pane; the flip fills it, the glass rim stays.
     val pane = RectF(62f, 554f, 348f, 638f)
+    fill(Color.argb(33, 255, 255, 255))
+    canvas.drawRoundRect(pane, 14f, 14f, paint)
+    strokeRoundRect(pane, 14f, Color.argb(82, 255, 255, 255), 1f)
+    disc3d(102f, 596f, 27f, teamColour, team?.optString("short") ?: "", team?.optString("logo"), logoTeamBmp)
+    text(12.5f, heavy, Color.WHITE)
+    canvas.drawText(fit((team?.optString("name") ?: "").uppercase(), 190f), 142f, 584f, paint)
     val ev = flipEvent(m)
     if (ev != null) {
+      // Only the score line flips; logo + name stay (all-designs audit).
       canvas.save()
       canvas.clipPath(Path().apply { addRoundRect(pane, 14f, 14f, Path.Direction.CW) })
-      flipWord(pane, ev)
+      flipWord(RectF(134f, 588f, 340f, 632f), ev)
       canvas.restore()
-      strokeRoundRect(pane, 14f, Color.argb(82, 255, 255, 255), 1f)
     } else {
-      fill(Color.argb(33, 255, 255, 255))
-      canvas.drawRoundRect(pane, 14f, 14f, paint)
-      strokeRoundRect(pane, 14f, Color.argb(82, 255, 255, 255), 1f)
-      disc3d(102f, 596f, 27f, teamColour, team?.optString("short") ?: "", team?.optString("logo"), logoTeamBmp)
-      text(12.5f, heavy, Color.WHITE)
-      canvas.drawText(fit((team?.optString("name") ?: "").uppercase(), 190f), 142f, 584f, paint)
       val scoreText = m.optString("score").replace('-', '/')
       text(40f, heavy, Color.WHITE)
       canvas.drawText(scoreText, 140f, 624f, paint)
@@ -7980,7 +8213,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     }
     // Gold dividers.
     fill(Color.argb(102, 227, 179, 65))
-    for (dx in floatArrayOf(344f, 608f, 892f, 1012f, 1068f)) {
+    for (dx in floatArrayOf(344f, 608f, 868f, 1012f, 1068f)) {
       canvas.drawRect(RectF(dx, 586f, dx + 1f, 662f), paint)
     }
     // The batters.
@@ -7999,7 +8232,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       }
       text(17f, heavy, white)
       val nm = b.optString("name").uppercase()
-      canvas.drawText(fit(nm, 150f), 374f, y, paint)
+      canvas.drawText(fit(nm, 168f), 374f, y, paint)
       text(12.5f, heavy, muted, Paint.Align.RIGHT)
       canvas.drawText("(${b.optInt("balls")})", 600f, y, paint)
       val bw = paint.measureText("(${b.optInt("balls")})")
@@ -8021,22 +8254,25 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     canvas.drawText("THIS OVER", 750f, 566f, paint)
     val chips = m.optJSONArray("chips")
     val nChips = chips?.length() ?: 0
-    val shown = min(nChips, 6)
-    if (shown > 0) {
-      var ccx = 750f - (shown - 1) * 18.5f
-      for (i in max(0, nChips - shown) until nChips) {
-        ballDisc(chips!!.getJSONObject(i), ccx, 628f, 16f, i == nChips - 1, Color.argb(41, 0, 0, 0), p)
-        ccx += 37f
+    if (nChips > 0) {
+      // Every ball of the over (wides included), one row inside the zone:
+      // spacing and disc shrink as the over stretches.
+      val spacing = if (nChips > 1) min(37f, 208f / (nChips - 1)) else 37f
+      val radius = min(16f, spacing / 2f - 2f).coerceAtLeast(9f)
+      var ccx = 750f - (nChips - 1) * spacing / 2f
+      for (i in 0 until nChips) {
+        ballDisc(chips!!.getJSONObject(i), ccx, 628f, radius, i == nChips - 1, Color.argb(41, 0, 0, 0), p)
+        ccx += spacing
       }
     }
     // The bowler block.
     val bowler = m.optJSONObject("bowler")
-    disc3d(916f, 600f, 10f, oc, m.optString("opponent"), optStr(m, "opponentLogo"), logoOppBmp)
-    text(14.5f, heavy, white)
-    canvas.drawText(fit((bowler?.optString("name") ?: optStr(m, "opponentName") ?: "").uppercase(), 72f), 934f, 608f, paint)
+    disc3d(892f, 600f, 10f, oc, m.optString("opponent"), optStr(m, "opponentLogo"), logoOppBmp)
+    text(15.5f, heavy, white)
+    canvas.drawText(fit((bowler?.optString("name") ?: optStr(m, "opponentName") ?: "").uppercase(), 94f), 910f, 608f, paint)
     if (bowler != null) {
       text(15f, heavy, white)
-      canvas.drawText(bowler.optString("figures"), 904f, 646f, paint)
+      canvas.drawText(bowler.optString("figures"), 880f, 646f, paint)
     }
     // CRR + RRR cells.
     text(10f, heavy, muted, Paint.Align.CENTER)
@@ -8047,12 +8283,18 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     canvas.drawText(rrrLabel, 1094f, 604f, paint)
     text(17f, heavy, white, Paint.Align.CENTER)
     canvas.drawText(fit(rrrValue, 40f), 1094f, 634f, paint)
-    // The hanging Target tab.
+    // The hanging Target tab. It grows with its text (a long toss line) but
+    // never past the bar's span, and the text shrinks to fit inside it
+    // instead of spilling out of both sides (FAISAL, 2026-12-11).
+    text(16f, heavy, gold, Paint.Align.CENTER)
+    val hangTextW = paint.measureText(hangText)
+    val hangW = (hangTextW + 44f).coerceIn(164f, 700f)
+    val hangX = 750f - hangW / 2f
     val hang = Path()
-    hang.moveTo(668f, 678f)
-    hang.lineTo(832f, 678f)
-    hang.lineTo(814f, 704f)
-    hang.lineTo(686f, 704f)
+    hang.moveTo(hangX, 678f)
+    hang.lineTo(hangX + hangW, 678f)
+    hang.lineTo(hangX + hangW - 18f, 704f)
+    hang.lineTo(hangX + 18f, 704f)
     hang.close()
     fill(Color.rgb(10, 15, 22))
     canvas.drawPath(hang, paint)
@@ -8061,8 +8303,10 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     paint.color = gold
     canvas.drawPath(hang, paint)
     paint.style = Paint.Style.FILL
-    text(16f, heavy, gold, Paint.Align.CENTER)
-    canvas.drawText(fit(hangText, 150f), 750f, 698f, paint)
+    if (hangTextW > hangW - 44f && hangTextW > 0f) {
+      text(16f * (hangW - 44f) / hangTextW, heavy, gold, Paint.Align.CENTER)
+    }
+    canvas.drawText(fit(hangText, hangW - 40f), 750f, 698f, paint)
     return 532f
   }
 
@@ -9055,16 +9299,24 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
   /** The RN bowler line: the name, the figures in the accent. Returns the end x. */
   private fun bowlerLineLegacy(
     m: JSONObject, x: Float, baseline: Float, size: Float = 18f,
-    ink: Int? = null, accent: Int? = null, italic: Boolean = false,
+    ink: Int? = null, accent: Int? = null, italic: Boolean = false, maxW: Float = 0f,
   ): Float {
     val p = m.getJSONObject("palette")
     val inkC = ink ?: colorCss(p.optString("text"), Color.WHITE)
     val accC = accent ?: colorCss(p.optString("accent"), Color.rgb(255, 193, 7))
     val bowler = if (m.isNull("bowler")) null else m.optJSONObject("bowler")
     val name = (bowler?.optString("name") ?: m.optString("opponent")).uppercase()
+    // With a width budget the name shrinks to end before the figures
+    // instead of running under the balls (mirrors bowlerLineLegacyC).
+    var figW = 0f
+    if (maxW > 0f && bowler != null) {
+      text(size, if (italic) heavyItalic else heavy, accC)
+      figW = paint.measureText(" " + bowler.optString("figures"))
+    }
     text(size, if (italic) heavyItalic else Typeface.DEFAULT_BOLD, inkC)
-    canvas.drawText(name, x, baseline, paint)
-    var end = x + paint.measureText(name)
+    val shown = if (maxW > 0f) fit(name, max(30f, maxW - figW)) else name
+    canvas.drawText(shown, x, baseline, paint)
+    var end = x + paint.measureText(shown)
     if (bowler != null) {
       val fig = " " + bowler.optString("figures")
       text(size, if (italic) heavyItalic else heavy, accC)
@@ -9075,14 +9327,23 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
   }
 
   /** This over's chips right-aligned to end at rightX (top edge y). */
-  private fun chipsRightLegacy(m: JSONObject, rightX: Float, y: Float, size: Float = 26f) {
-    val chips = m.optJSONArray("chips") ?: return
-    if (chips.length() == 0) return
+  private fun chipsWidthLegacy(m: JSONObject, size: Float): Float {
+    val chips = m.optJSONArray("chips") ?: return 0f
+    if (chips.length() == 0) return 0f
     var total = 0f
     for (i in 0 until chips.length()) total += chipWidth(chips.getJSONObject(i), size) + 5f
-    total -= 5f
-    var cx = rightX - total
-    for (i in 0 until chips.length()) cx += chip(chips.getJSONObject(i), cx, y, size) + 5f
+    return total - 5f
+  }
+
+  private fun chipsRightLegacy(m: JSONObject, rightX: Float, y: Float, size: Float = 26f, minX: Float = 0f) {
+    val chips = m.optJSONArray("chips") ?: return
+    if (chips.length() == 0) return
+    // The row shrinks to its budget instead of marching left over the
+    // bowler's name when an over stretches with extras.
+    var eff = size
+    while (eff > 14f && minX > 0f && chipsWidthLegacy(m, eff) > rightX - minX) eff -= 2f
+    var cx = rightX - chipsWidthLegacy(m, eff)
+    for (i in 0 until chips.length()) cx += chip(chips.getJSONObject(i), cx, y + (size - eff) / 2f, eff) + 5f
   }
 
   /** The information strip under a legacy bar: the rotating facts three at a time
@@ -9125,15 +9386,16 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     canvas.drawRoundRect(RectF(40f, y0, 40f + cap1W, y0 + capH), capH / 2, capH / 2, paint)
     paint.clearShadowLayer()
     strokeRoundRect(RectF(40f, y0, 40f + cap1W, y0 + capH), capH / 2, panel, 1.5f)
+    legacyDisc(40f + 12f + 27f, y0 + capH / 2, 27f, tc, team.optString("short"), logoTeamBmp)
     val ev = flipEvent(m)
     if (ev != null) {
+      // Only the score+overs area flips; the logo disc stays (all-designs audit).
       canvas.save()
       canvas.clipPath(Path().apply { addRoundRect(RectF(40f, y0, 40f + cap1W, y0 + capH), capH / 2, capH / 2, Path.Direction.CW) })
-      flipWord(RectF(40f, y0, 40f + cap1W, y0 + capH), ev)
+      flipWord(RectF(112f, y0 + 8f, 32f + cap1W, y0 + capH - 8f), ev)
       paint.alpha = 255
       canvas.restore()
     } else {
-      legacyDisc(40f + 12f + 27f, y0 + capH / 2, 27f, tc, team.optString("short"), logoTeamBmp)
       text(38f, heavy, ink)
       canvas.drawText(m.optString("score"), 40f + 12f + 54f + 12f, y0 + 52f, paint)
       text(17f, Typeface.DEFAULT_BOLD, muted)
@@ -9156,8 +9418,10 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     canvas.drawRoundRect(RectF(cap3X, y0, cap3X + cap3W, y0 + capH), capH / 2, capH / 2, paint)
     paint.clearShadowLayer()
     strokeRoundRect(RectF(cap3X, y0, cap3X + cap3W, y0 + capH), capH / 2, panel, 1.5f)
-    bowlerLineLegacy(m, cap3X + 22f, y0 + 48f, 18f)
-    chipsRightLegacy(m, 1224f, y0 + capH / 2 - 14f, 28f)
+    var pillsChipSize = 28f
+    while (pillsChipSize > 18f && chipsWidthLegacy(m, pillsChipSize) > cap3W - 250f) pillsChipSize -= 2f
+    bowlerLineLegacy(m, cap3X + 22f, y0 + 48f, 18f, maxW = 1224f - chipsWidthLegacy(m, pillsChipSize) - 14f - (cap3X + 22f))
+    chipsRightLegacy(m, 1224f, y0 + capH / 2 - 14f, pillsChipSize, cap3X + 22f)
 
     if (hasStrip) stripLegacy(m, 40f, y0 + capH + 6f, 1200f)
     return y0
@@ -9492,7 +9756,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     battersLegacy(m, 368f, 470f, y0 + 35f)
     fill(panel)
     canvas.drawRect(862f, y0 + 10f, 863.5f, y0 + barH - 10f, paint)
-    bowlerLineLegacy(m, 890f, y0 + 36f, 17f)
+    bowlerLineLegacy(m, 890f, y0 + 36f, 17f, maxW = 1224f - 890f)
     chipsRightLegacy(m, 1224f, y0 + 50f, 26f)
 
     if (hasStrip) stripLegacy(m, 40f, y0 + barH + 6f, 1200f)
@@ -9529,8 +9793,15 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     }, paint)
     canvas.restore()
 
+    if (logoTeamBmp != null) legacyDisc(40f + 20f + 24f, y0 + 26f, 24f, tc, team.optString("short"), logoTeamBmp)
+    val onTc = readableOn(tc)
+    text(16f, Typeface.DEFAULT_BOLD, onTc)
+    paint.alpha = 235
+    canvas.drawText(team.optString("short").uppercase(), 62f, y0 + 68f, paint)
+    paint.alpha = 255
     val ev = flipEvent(m)
     if (ev != null) {
+      // Only the score line flips; logo + short stay (all-designs audit).
       canvas.save()
       canvas.clipPath(Path().apply {
         moveTo(40f, y0)
@@ -9539,16 +9810,10 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
         lineTo(40f, y0 + barH)
         close()
       })
-      flipWord(RectF(40f, y0, 40f + leftW, y0 + barH), ev)
+      flipWord(RectF(54f, y0 + 56f, 24f + leftW, y0 + barH - 6f), ev)
       paint.alpha = 255
       canvas.restore()
     } else {
-      if (logoTeamBmp != null) legacyDisc(40f + 20f + 24f, y0 + 26f, 24f, tc, team.optString("short"), logoTeamBmp)
-      val onTc = readableOn(tc)
-      text(16f, Typeface.DEFAULT_BOLD, onTc)
-      paint.alpha = 235
-      canvas.drawText(team.optString("short").uppercase(), 62f, y0 + 68f, paint)
-      paint.alpha = 255
       text(40f, heavy, onTc)
       canvas.drawText(m.optString("score"), 62f, y0 + 98f, paint)
     }
@@ -9770,7 +10035,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     fill(bg)
     canvas.drawRect(40f, y0 + tagH, 52f, y0 + tagH + 12f, paint)
     battersLegacy(m, 60f, 700f, y0 + tagH + 33f)
-    bowlerLineLegacy(m, 800f, y0 + tagH + 30f, 17f)
+    bowlerLineLegacy(m, 800f, y0 + tagH + 30f, 17f, maxW = 1224f - 800f)
     chipsRightLegacy(m, 1224f, y0 + tagH + 44f, 26f)
 
     // The tag, its top edge in the team colour.
@@ -9825,7 +10090,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     fill(accent)
     canvas.drawRect(40f, y0 + banH - 8f + plateH - 4f, 1240f, y0 + banH - 8f + plateH, paint)
     battersLegacy(m, 60f, 700f, y0 + banH - 8f + 40f)
-    bowlerLineLegacy(m, 800f, y0 + banH - 8f + 36f, 17f)
+    bowlerLineLegacy(m, 800f, y0 + banH - 8f + 36f, 17f, maxW = 1224f - 800f)
     chipsRightLegacy(m, 1224f, y0 + banH - 8f + 50f, 26f)
 
     val scoreW = measureLegacy(m.optString("score"), 37f, heavy)
@@ -9926,7 +10191,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     }
     tx += scoreW + 110f
     battersLegacy(m, tx, 400f, y0 + 35f)
-    bowlerLineLegacy(m, 880f, y0 + 33f, 17f)
+    bowlerLineLegacy(m, 880f, y0 + 33f, 17f, maxW = 1224f - 880f)
     chipsRightLegacy(m, 1224f, y0 + 48f, 26f)
 
     if (hasStrip) stripLegacy(m, 40f, y0 + barH + 6f, 1200f)
@@ -10029,7 +10294,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     canvas.drawRoundRect(RectF(barX, barY, 1240f, barY + barH), barH / 2, barH / 2, paint)
     paint.clearShadowLayer()
     battersLegacy(m, barX + 56f, 620f, barY + 34f)
-    bowlerLineLegacy(m, 900f, barY + 32f, 17f)
+    bowlerLineLegacy(m, 900f, barY + 32f, 17f, maxW = 1224f - 900f)
     chipsRightLegacy(m, 1224f, barY + 46f, 24f)
 
     fill(tc)
@@ -10042,21 +10307,22 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     paint.strokeWidth = 5f
     paint.color = accent
     canvas.drawCircle(discCx, discCy, discR, paint)
+    val onTc = readableOn(tc)
+    if (logoTeamBmp != null) {
+      legacyDisc(discCx, discCy - 24f, 30f, tc, team.optString("short"), logoTeamBmp)
+    } else {
+      text(17f, heavy, onTc, Paint.Align.CENTER)
+      canvas.drawText(team.optString("short").uppercase(), discCx, discCy - 16f, paint)
+    }
     val ev = flipEvent(m)
     if (ev != null) {
+      // Only the score+overs half flips; the logo stays (all-designs audit).
       canvas.save()
       canvas.clipPath(Path().apply { addCircle(discCx, discCy, discR - 4f, Path.Direction.CW) })
-      flipWord(RectF(discCx - discR, discCy - 24f, discCx + discR, discCy + 24f), ev)
+      flipWord(RectF(discCx - 54f, discCy + 4f, discCx + 54f, discCy + 48f), ev)
       paint.alpha = 255
       canvas.restore()
     } else {
-      val onTc = readableOn(tc)
-      if (logoTeamBmp != null) {
-        legacyDisc(discCx, discCy - 24f, 30f, tc, team.optString("short"), logoTeamBmp)
-      } else {
-        text(17f, heavy, onTc, Paint.Align.CENTER)
-        canvas.drawText(team.optString("short").uppercase(), discCx, discCy - 16f, paint)
-      }
       text(34f, heavy, onTc, Paint.Align.CENTER)
       canvas.drawText(m.optString("score"), discCx, discCy + 24f, paint)
       text(15f, Typeface.DEFAULT_BOLD, onTc, Paint.Align.CENTER)
@@ -10202,7 +10468,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       canvas.drawText(m.optString("overs") + " OV", 68f + scoreW + 10f, y0 + tagH + 54f, paint)
     }
     battersLegacy(m, 68f + scoreW + 130f, 380f, y0 + tagH + 35f)
-    bowlerLineLegacy(m, 900f, y0 + tagH + 33f, 17f)
+    bowlerLineLegacy(m, 900f, y0 + tagH + 33f, 17f, maxW = 1224f - 900f)
     chipsRightLegacy(m, 1224f, y0 + tagH + 48f, 26f)
 
     val tagText = "LIVE · " + team.optString("short").uppercase() + " v " + m.optString("opponent").uppercase()
@@ -10284,7 +10550,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     }
     canvas.restore()
     battersLegacy(m, sx + scoreW + 170f, 380f, y0 + 35f)
-    bowlerLineLegacy(m, 920f, y0 + 33f, 17f)
+    bowlerLineLegacy(m, 920f, y0 + 33f, 17f, maxW = 1224f - 920f)
     chipsRightLegacy(m, 1224f, y0 + 48f, 26f)
 
     if (hasStrip) stripLegacy(m, 40f, y0 + barH + 6f, 1200f)

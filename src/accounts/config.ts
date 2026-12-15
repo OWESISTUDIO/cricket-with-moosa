@@ -20,7 +20,12 @@ export const META = {
    * empty, the classic scope list is sent instead.
    */
   configId: '1699376455041152',
-  scopes: ['public_profile', 'publish_video', 'pages_show_list', 'pages_read_engagement', 'pages_manage_posts'],
+  // pages_read_user_content: comment author names on the camera screen's Facebook chat
+  // panel. pages_manage_engagement: replying to those comments as the Page. NOTE: while
+  // configId is set, Meta takes permissions from that saved Login-for-Business
+  // configuration, not this list — the same two must be added there in the Meta
+  // dashboard, then Facebook reconnected, or names/replies will be refused.
+  scopes: ['public_profile', 'publish_video', 'pages_show_list', 'pages_read_engagement', 'pages_read_user_content', 'pages_manage_posts', 'pages_manage_engagement'],
   graph: `https://graph.facebook.com/${META_GRAPH_VERSION}`,
   /** Facebook login dialog, versioned the same way as the Graph API. */
   dialog: `https://www.facebook.com/${META_GRAPH_VERSION}/dialog/oauth`,

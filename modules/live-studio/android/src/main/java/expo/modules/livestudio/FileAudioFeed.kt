@@ -5,6 +5,7 @@ import android.content.res.AssetManager
 import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
+import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.util.Log
 import com.pedro.encoder.input.audio.CustomAudioEffect
@@ -104,16 +105,50 @@ class FileAudioFeed {
           }
           var track = -1
           var mime: String? = null
+          val audioTracks = ArrayList<Pair<Int, String>>()
           for (i in 0 until opened.trackCount) {
-            val candidate = opened.getTrackFormat(i).getString(MediaFormat.KEY_MIME) ?: continue
-            if (candidate.startsWith("audio/")) {
-              track = i
-              mime = candidate
-              break
-            }
+            // Per-track guard (the BallSpeed twin): one track whose
+            // format/mime read throws failed the whole clip instead
+            // of skipping to the audio track.
+            val candidate = try {
+              opened.getTrackFormat(i).getString(MediaFormat.KEY_MIME)
+            } catch (_: Exception) {
+              null
+            } ?: continue
+            if (candidate.startsWith("audio/")) audioTracks.add(Pair(i, candidate))
           }
-          require(track >= 0 && mime != null) { "No readable audio track" }
-          if (isCurrentWorker()) {
+          // First track this phone can actually decode: a file whose
+          // first audio track is a codec the phone lacks (TrueHD/DTS
+          // ahead of the AAC track) reported no-audio instead of
+          // playing the track it could read.
+          val chosen = audioTracks.firstOrNull { (index, _) ->
+            try {
+              MediaCodecList(MediaCodecList.REGULAR_CODECS)
+                .findDecoderForFormat(opened.getTrackFormat(index)) != null
+            } catch (_: Exception) {
+              false
+            }
+          } ?: audioTracks.firstOrNull()
+          if (chosen != null) {
+            track = chosen.first
+            mime = chosen.second
+          }
+          if (track < 0) {
+            // No audio track at all is a silent file, not a failure:
+            // reporting onFailed here told the scorer a video-only
+            // sponsor ad was "playing without its sound — this phone
+            // could not read the ad's audio" on every showing, when
+            // there was never any sound to read. Hand the mic back
+            // through the ended path; a track that exists but cannot
+            // be decoded still reports onFailed below.
+            synchronized(lock) {
+              if (isCurrentWorker()) {
+                isActive = false
+                try { onEnded?.invoke() } catch (_: Exception) {}
+              }
+            }
+          } else if (isCurrentWorker()) {
+            require(mime != null) { "No readable audio track" }
             handedToDecoder = true
             decodeLoop(opened, track, requireNotNull(mime), afd, onEnded, onFailed)
           }
@@ -140,7 +175,19 @@ class FileAudioFeed {
     try {
       thread.start()
     } catch (e: Exception) {
-      stop()
+      // Only retire our own claim: a newer launch may already have
+      // replaced decodeThread, and stop() would kill its sound.
+      synchronized(lock) {
+        if (decodeThread === thread) {
+          decodeThread = null
+          isActive = false
+          queue.clear()
+          queuedBytes = 0
+          leftover = null
+          leftoverPos = 0
+          lock.notifyAll()
+        }
+      }
       return false
     }
     return true
@@ -161,19 +208,40 @@ class FileAudioFeed {
     }
   }
 
-  private fun offer(bytes: ByteArray) {
-    if (bytes.isEmpty()) return
+  /** False when the PCM was abandoned: this worker was retired, or the
+   *  queue stayed full with nobody draining it (see below). */
+  private fun offer(bytes: ByteArray): Boolean {
+    if (bytes.isEmpty()) return true
     synchronized(lock) {
       // A retired decoder may finish a buffer after a new file has started.
-      if (!isCurrentWorker()) return
+      if (!isCurrentWorker()) return false
       // Decode ahead only up to the buffer budget. Dropping the oldest PCM
       // skips the beginning of long clips when decoding outruns playback.
+      // The wait is bounded by drain progress, like the decode loop and
+      // the drain after it: if the consumer goes away mid-clip (the live
+      // ends under a long ad, whose teardown nobody runs), the queue
+      // never empties and this wait never ended — isActive stayed true,
+      // the mic stayed replaced, the clean recorder dropped all its
+      // audio, and the stale queued sound drained into the NEXT live.
+      // A live consumer drains in real time, so the queue shrinking is
+      // progress; ten seconds of no shrink is nobody listening.
+      var lastQueuedBytes = queuedBytes
+      var lastOfferProgressAt = System.currentTimeMillis()
       while (isCurrentWorker() && queuedBytes > 0 && queuedBytes.toLong() + bytes.size > MAX_QUEUED_BYTES) {
-        try { lock.wait(100) } catch (_: InterruptedException) { return }
+        try { lock.wait(100) } catch (_: InterruptedException) { return false }
+        val now = System.currentTimeMillis()
+        if (queuedBytes < lastQueuedBytes) {
+          lastQueuedBytes = queuedBytes
+          lastOfferProgressAt = now
+        } else if (now - lastOfferProgressAt > 10_000L) {
+          Log.i(TAG, "audio queue not draining; handing the mic back")
+          return false
+        }
       }
-      if (!isCurrentWorker()) return
+      if (!isCurrentWorker()) return false
       queue.addLast(bytes)
       queuedBytes += bytes.size
+      return true
     }
   }
 
@@ -215,6 +283,7 @@ class FileAudioFeed {
     }
     val converter = PcmConverter()
     var outputEos = false
+    var decodeStalled = false
     // How much sound actually reached the queue: a feed that ends (or dies)
     // having produced nothing is a failure the caller should hear about.
     var offeredBytes = 0L
@@ -222,49 +291,148 @@ class FileAudioFeed {
       converter.setFormat(extractor.getTrackFormat(audioTrack))
       val info = MediaCodec.BufferInfo()
       var inputEos = false
+      // A codec that wedges without an error or EOS (heat) looped here
+      // forever: isActive stayed true, the mic stayed replaced by
+      // silence, every later whoosh/horn was skipped as "feed busy" and
+      // the clean recorder dropped ALL its audio — the drain bound
+      // below never got a chance to run because decoding never ended.
+      // The ownerless sting has no teardown to rescue it. No input
+      // taken and no output produced for a few seconds is a hung
+      // decoder, not a slow one (a live consumer keeps offer()
+      // returning, which also counts as progress below).
+      var lastDecodeProgressAt = System.currentTimeMillis()
+      var inputExhausted = false
       while (isCurrentWorker() && !outputEos) {
+        var progressed = false
+        var offerAbandoned = false
         if (!inputEos) {
           val inIndex = decoder.dequeueInputBuffer(10_000)
           if (inIndex >= 0) {
-            val inBuf = decoder.getInputBuffer(inIndex)!!
-            val sampleSize = extractor.readSampleData(inBuf, 0)
+            val inBuf = decoder.getInputBuffer(inIndex)
+            if (inBuf == null) {
+              // A null input buffer NPEd out of the decode loop: the
+              // clip truncated and (once some PCM had offered) reported
+              // as ended. Return the slot empty and let the stall
+              // bound judge a codec that keeps doing it.
+              try { decoder.queueInputBuffer(inIndex, 0, 0, 0, 0) } catch (_: Exception) {}
+            } else {
+            // advance() said there is no next sample: queue EOS next
+            // instead of trusting readSampleData to start returning -1.
+            // A corrupt file whose extractor stays on one sample was
+            // re-queued forever — genuine input/output progress the
+            // stall bound below can never catch, the same clip looping
+            // into the stream with the mic never handed back.
+            // A sample bigger than the decoder's input buffer threw
+            // out of readSampleData and truncated the clip (the
+            // BallSpeedDetect twin): skip it, queue the slot empty.
+            var skippedOversize = false
+            val sampleSize = if (inputExhausted) -1
+              else if (extractor.sampleSize > inBuf.capacity()) {
+                if (!extractor.advance()) inputExhausted = true
+                skippedOversize = true
+                0
+              } else try {
+                extractor.readSampleData(inBuf, 0)
+              } catch (_: java.nio.BufferOverflowException) {
+                // Declared size fit, real sample did not: the
+                // oversize skip above, one lie later — unguarded
+                // it truncated the clip instead of skipping one
+                // sample.
+                if (!extractor.advance()) inputExhausted = true
+                skippedOversize = true
+                0
+              }
             if (sampleSize < 0) {
               decoder.queueInputBuffer(inIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
               inputEos = true
+              progressed = true
+            } else if (sampleSize == 0) {
+              // The skipped oversize sample above: return the buffer
+              // empty (advance already ran; sampleTime is the next
+              // sample's, not this one's). A genuine zero-size sample
+              // read as 0 too, but advance had NOT run for it: the
+              // same empty sample was re-read until the stall bound
+              // killed the clip and handed the mic back mid-ad.
+              if (!skippedOversize && !extractor.advance()) inputExhausted = true
+              try { decoder.queueInputBuffer(inIndex, 0, 0, 0, 0) } catch (_: Exception) {}
             } else {
               decoder.queueInputBuffer(inIndex, 0, sampleSize, extractor.sampleTime, 0)
-              extractor.advance()
+              if (!extractor.advance()) inputExhausted = true
+              // An empty sample is not progress either (the input twin
+              // of the empty output buffer below): a corrupt file
+              // handing back 0-size samples while advance() keeps
+              // saying yes fed the decoder nothing forever, resetting
+              // the stall bound on every empty feed.
+              if (sampleSize > 0) progressed = true
+            }
             }
           }
         }
         val outIndex = decoder.dequeueOutputBuffer(info, 10_000)
         when {
           outIndex >= 0 -> {
-            val outBuf = decoder.getOutputBuffer(outIndex)!!
-            if (info.size > 0) {
+            val outBuf = decoder.getOutputBuffer(outIndex)
+            var producedPcm = false
+            // A null buffer or malformed offset/size threw out of the
+            // loop and truncated the clip (reported ended once some
+            // PCM had offered): skip the bad buffer, release below.
+            if (outBuf != null && info.size > 0 && info.offset >= 0 &&
+              info.offset.toLong() + info.size.toLong() <= outBuf.capacity()
+            ) {
               val bytes = ByteArray(info.size)
               outBuf.position(info.offset)
               outBuf.limit(info.offset + info.size)
               outBuf.get(bytes)
               val pcm = converter.convert(bytes)
               if (pcm.isNotEmpty()) {
-                offeredBytes += pcm.size
-                offer(pcm)
+                producedPcm = true
+                if (offer(pcm)) offeredBytes += pcm.size else offerAbandoned = true
               }
             }
             if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputEos = true
-            decoder.releaseOutputBuffer(outIndex, false)
+            // Guarded: a throw ended the decode mid-clip (the tail flush
+            // skipped, the sound truncated) instead of releasing on.
+            try { decoder.releaseOutputBuffer(outIndex, false) } catch (_: Exception) {}
+            // An empty output buffer is not progress: a wedged codec
+            // handing back empty buffers (no EOS, no sound) reset the
+            // stall bound forever, so the pass-27 bound never fired
+            // and the mic stayed replaced by silence. Sound that
+            // actually reached the queue (or the EOS itself) is
+            // progress — a non-empty buffer converting to no PCM at
+            // all (codec-config, sub-frame scraps) rides on the real
+            // input/output progress around it, like the empty buffer.
+            if (producedPcm || outputEos) progressed = true
           }
           outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+            // Not progress on its own: a wedged codec alternating
+            // format changes reset the stall bound forever with no
+            // sound ever produced. A real format change is followed
+            // by real input/output, which counts.
             converter.setFormat(decoder.outputFormat)
           }
           // INFO_TRY_AGAIN_LATER: loop again.
         }
+        if (offerAbandoned) {
+          // Nobody is draining the queue (see offer): stop decoding and
+          // hand the mic back through the drain/report path below,
+          // instead of decoding a whole ad into a queue nobody hears.
+          decodeStalled = true
+          break
+        }
+        if (progressed) {
+          lastDecodeProgressAt = System.currentTimeMillis()
+        } else if (System.currentTimeMillis() - lastDecodeProgressAt > 10_000L) {
+          Log.i(TAG, "audio decode stalled; handing the mic back")
+          decodeStalled = true
+          break
+        }
       }
-      val tail = converter.flush()
-      if (tail.isNotEmpty()) {
+      // A stalled decoder's converter tail is a few frames at most;
+      // offering it could block on a full queue nobody is draining,
+      // re-wedging the feed the stall break just freed.
+      val tail = if (decodeStalled) ByteArray(0) else converter.flush()
+      if (tail.isNotEmpty() && offer(tail)) {
         offeredBytes += tail.size
-        offer(tail)
       }
     } catch (e: Exception) {
       Log.i(TAG, "audio decode stopped: ${e.message}")
@@ -289,23 +457,51 @@ class FileAudioFeed {
     // The clip played out on its own (not stopped, not failed): tell the caller, so a
     // one-shot sound (the horn) can hand the mic back instead of holding silence.
     // Decoding may finish well before the mic consumes the queued PCM. Do not
-    // report completion (or return to microphone audio) until it has drained.
-    while (isCurrentWorker() && offeredBytes > 0L && synchronized(lock) { queue.isNotEmpty() || leftover != null }) {
+    // report completion (or return to microphone audio) until it has drained —
+    // but only while it IS draining. If the consumer goes away mid-clip (the
+    // live ends under a graphic whoosh, which has no player teardown to stop
+    // this feed), the queue never empties: isActive stayed true for the rest
+    // of the match, every later whoosh/horn was skipped as "feed busy", and
+    // the clean recorder dropped ALL its audio (dropAudio reads isActive),
+    // so every replay cut afterwards was silent. No consumption for a few
+    // seconds means nobody is listening: hand the mic back.
+    var lastRemaining = Long.MAX_VALUE
+    var lastProgressAt = System.currentTimeMillis()
+    while (isCurrentWorker() && offeredBytes > 0L) {
+      val remaining = synchronized(lock) {
+        queuedBytes.toLong() + (leftover?.let { it.size - leftoverPos } ?: 0)
+      }
+      if (remaining <= 0L) break
+      val now = System.currentTimeMillis()
+      if (remaining < lastRemaining) {
+        lastRemaining = remaining
+        lastProgressAt = now
+      } else if (now - lastProgressAt > 3_000L) {
+        break
+      }
       try { Thread.sleep(20) } catch (_: InterruptedException) { break }
     }
     synchronized(lock) {
     if (!isCurrentWorker()) return
     isActive = false
-    if (outputEos || offeredBytes > 0L) {
+    // Discard any undrained remainder (the no-consumer break above): it
+    // must not surface if a later clip re-activates the feed.
+    queue.clear()
+    queuedBytes = 0
+    leftover = null
+    leftoverPos = 0
+    if (offeredBytes > 0L) {
       try {
         onEnded?.invoke()
       } catch (_: Exception) {
       }
-    } else if (offeredBytes == 0L) {
+    } else {
       // The track existed but not one frame of sound came out of it (the decode
-      // died on the way, or every sample was unreadable): the caller is told,
-      // where before the stream just stayed silent and nobody knew why.
-      isActive = false
+      // died on the way, every sample was unreadable, or the track was
+      // empty and simply reached EOS): the caller is told, where before
+      // an EOS with no PCM reported "ended" and a sponsor ad whose audio
+      // track held nothing played silently with no word to the scorer —
+      // the silent-file case is the no-track branch in launch(), not this.
       try {
         onFailed?.invoke()
       } catch (_: Exception) {
@@ -323,7 +519,11 @@ class FileAudioFeed {
   private class PcmConverter {
     private var inRate = OUT_SAMPLE_RATE
     private var inChannels = 2
+    private var inEncoding = AudioFormat.ENCODING_PCM_16BIT
     private var floatPcm = false
+    private var eightBitPcm = false
+    private var thirtyTwoBitPcm = false
+    private var twentyFourBitPcm = false
 
     // Leftover stereo frames (interleaved L,R) not yet consumed by the resampler.
     private var carry = ShortArray(0)
@@ -331,14 +531,55 @@ class FileAudioFeed {
     private var readPos = 0.0
 
     fun setFormat(format: MediaFormat) {
-      if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-        inRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(1)
+      // A value stored as another numeric type threw out of
+      // getInteger — at decode start that failed the whole clip, at
+      // a format change it truncated it. Keep the previous values.
+      try { setFormatInner(format) } catch (_: Exception) {}
+    }
+
+    private fun setFormatInner(format: MediaFormat) {
+      // Read every value before assigning any: a later value stored
+      // as another numeric type threw after the rate had already
+      // landed, leaving the new rate paired with the old channel
+      // count/encoding — resampled at one format, framed as
+      // another, for the rest of the clip. The catch in setFormat
+      // keeps the previous format whole instead.
+      // Bounded to real audio rates: a malformed huge rate made
+      // the resampler's drop jump past the carry buffer and
+      // throw mid-clip, truncating the sound (and a rate under
+      // any real file only stretches it).
+      val rate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+        format.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceIn(4_000, 192_000)
+      } else {
+        inRate
       }
-      if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-        inChannels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+      // Bounded likewise: an absurd channel count made every
+      // chunk convert to zero frames — the whole clip decoded
+      // in silence and only then reported failed.
+      val channels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+        format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 8)
+      } else {
+        inChannels
       }
-      floatPcm = format.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
-        format.getInteger(MediaFormat.KEY_PCM_ENCODING) == AudioFormat.ENCODING_PCM_FLOAT
+      // Absent keeps the previous encoding, like rate/channels
+      // above: a format change omitting the key reset a float
+      // clip to 16-bit mid-stream — noise at double speed.
+      val encoding = if (format.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+        format.getInteger(MediaFormat.KEY_PCM_ENCODING)
+      } else {
+        inEncoding
+      }
+      inRate = rate
+      inChannels = channels
+      inEncoding = encoding
+      // Anything but 16-bit was read AS 16-bit: an 8-bit clip played
+      // at double speed as noise, a 32-bit one at half speed.
+      floatPcm = encoding == AudioFormat.ENCODING_PCM_FLOAT
+      eightBitPcm = encoding == AudioFormat.ENCODING_PCM_8BIT
+      thirtyTwoBitPcm = encoding == AudioFormat.ENCODING_PCM_32BIT
+      // 24-bit packed (API 31+) read as 16-bit was the same noise at
+      // 1.5x speed. Constant value, not the API-31 field, for minSdk.
+      twentyFourBitPcm = encoding == 21 // AudioFormat.ENCODING_PCM_24BIT_PACKED
     }
 
     /** Converts one decoded chunk; returns 44.1 kHz stereo 16-bit PCM (possibly empty). */
@@ -361,11 +602,41 @@ class FileAudioFeed {
     }
 
     private fun toStereoFrames(bytes: ByteArray): ShortArray {
-      val perSample = if (floatPcm) 4 else 2
+      val perSample = when {
+        floatPcm || thirtyTwoBitPcm -> 4
+        twentyFourBitPcm -> 3
+        eightBitPcm -> 1
+        else -> 2
+      }
       val framesIn = bytes.size / perSample / inChannels
       val out = ShortArray(framesIn * 2)
       val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-      if (floatPcm) {
+      if (twentyFourBitPcm) {
+        // 24-bit little-endian packed, top 16 bits are the sample.
+        fun sample24(at: Int): Short {
+          val i = at * 3
+          val v = (bytes[i].toInt() and 0xFF) or ((bytes[i + 1].toInt() and 0xFF) shl 8) or (bytes[i + 2].toInt() shl 16)
+          return (v shr 8).toShort()
+        }
+        for (f in 0 until framesIn) {
+          out[f * 2] = sample24(f * inChannels)
+          out[f * 2 + 1] = if (inChannels > 1) sample24(f * inChannels + 1) else out[f * 2]
+        }
+      } else if (eightBitPcm) {
+        // 8-bit PCM is unsigned, centred on 128.
+        for (f in 0 until framesIn) {
+          val l = ((bytes[f * inChannels].toInt() and 0xFF) - 128) * 256
+          val r = if (inChannels > 1) ((bytes[f * inChannels + 1].toInt() and 0xFF) - 128) * 256 else l
+          out[f * 2] = l.coerceIn(-32768, 32767).toShort()
+          out[f * 2 + 1] = r.coerceIn(-32768, 32767).toShort()
+        }
+      } else if (thirtyTwoBitPcm) {
+        val ints = buf.asIntBuffer()
+        for (f in 0 until framesIn) {
+          out[f * 2] = (ints.get(f * inChannels) shr 16).toShort()
+          out[f * 2 + 1] = if (inChannels > 1) (ints.get(f * inChannels + 1) shr 16).toShort() else out[f * 2]
+        }
+      } else if (floatPcm) {
         val floats = buf.asFloatBuffer()
         for (f in 0 until framesIn) {
           val l = floats.get(f * inChannels).coerceIn(-1f, 1f)
@@ -416,7 +687,12 @@ class FileAudioFeed {
         }
         readPos += step
       }
-      val drop = readPos.toInt()
+      // At a high input rate the step jumps readPos PAST the carry
+      // end (192 kHz: step 4.35, drop 513 of 512 frames): copyInto
+      // with start past end threw mid-clip and truncated the sound.
+      // Drop only what is held; the excess readPos is the skip into
+      // the next chunk, exactly what it already meant.
+      val drop = minOf(readPos.toInt(), carryFrames)
       if (drop > 0) {
         carry.copyInto(carry, 0, drop * 2, carryFrames * 2)
         carryFrames -= drop

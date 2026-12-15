@@ -33,21 +33,67 @@ function facebookError(body: unknown, status: number): AccountError {
   const code = e?.code ?? 0;
   const msg = e?.message ?? '';
   if (code === 190 || code === 102) return new AccountError('expired', msg);
-  if (code === 368 || /eligib|not allowed to go live|followers/i.test(msg)) return new AccountError('not-enabled', msg);
+  if (/eligib|not allowed to go live|followers/i.test(msg)) return new AccountError('not-enabled', msg);
+  // 368 is Meta's temporary policy block, not the profile-live eligibility rule:
+  // telling the scorer to get 100 followers for it sends them the wrong way.
+  if (code === 368) return new AccountError('blocked', msg);
+  if (code === 4 || code === 17 || code === 32 || code === 613 || code === 80001) return new AccountError('quota', msg);
   if (code === 10 || (code >= 200 && code < 300)) return new AccountError('denied', msg);
   return new AccountError('other', msg || String(status));
 }
 
-async function graph<T>(f: Fetch, method: 'GET' | 'POST' | 'DELETE', path: string, params: Record<string, string>): Promise<T> {
+/** No Graph call may hang the go-live spinner (or the chat poller) forever on a dead network. */
+const GRAPH_TIMEOUT_MS = 20_000;
+
+async function graphFetch(f: Fetch, method: 'GET' | 'POST' | 'DELETE', path: string, params: Record<string, string>): Promise<{ ok: boolean; status: number; json: unknown }> {
   const q = new URLSearchParams(params).toString();
-  const r =
-    method === 'GET'
-      ? await f(`${META.graph}${path}?${q}`)
-      : method === 'DELETE'
-        ? await f(`${META.graph}${path}?${q}`, { method: 'DELETE' })
-        : await f(`${META.graph}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: q });
-  const json: unknown = await r.json().catch(() => null);
-  if (!r.ok || (json as { error?: unknown } | null)?.error) throw facebookError(json, r.status);
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), GRAPH_TIMEOUT_MS);
+  try {
+    const r =
+      method === 'GET'
+        ? await f(`${META.graph}${path}?${q}`, { signal: ctl.signal })
+        : method === 'DELETE'
+          ? await f(`${META.graph}${path}?${q}`, { method: 'DELETE', signal: ctl.signal })
+          : await f(`${META.graph}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: q, signal: ctl.signal });
+    const json: unknown = await r.json().catch(() => null);
+    return { ok: r.ok, status: r.status, json };
+  } catch (e) {
+    // Our own timeout reads as a network failure everywhere upstream (the plain
+    // "check your internet" line), not as an unexplained abort.
+    if (ctl.signal.aborted) throw new TypeError('Network request timed out');
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function graph<T>(f: Fetch, method: 'GET' | 'POST' | 'DELETE', path: string, params: Record<string, string>): Promise<T> {
+  const { ok, status, json } = await graphFetch(f, method, path, params);
+  if (!ok || (json as { error?: unknown } | null)?.error) throw facebookError(json, status);
+  return json as T;
+}
+
+/**
+ * A Graph failure with Meta's own code kept, for the live-chat panel: "token expired",
+ * "permission missing" and "too fast" must read differently on the camera screen, and
+ * the plain AccountError reasons above cannot tell them apart.
+ */
+export class FacebookApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: number,
+    readonly subcode: number,
+    message: string,
+  ) {
+    super(message || `Facebook error ${String(status)}${code ? ` (${String(code)})` : ''}`);
+  }
+}
+
+async function graphChat<T>(f: Fetch, method: 'GET' | 'POST', path: string, params: Record<string, string>): Promise<T> {
+  const { ok, status, json } = await graphFetch(f, method, path, params);
+  const e = (json as { error?: { code?: number; error_subcode?: number; message?: string } } | null)?.error;
+  if (!ok || e) throw new FacebookApiError(status, e?.code ?? 0, e?.error_subcode ?? 0, e?.message ?? '');
   return json as T;
 }
 
@@ -68,7 +114,10 @@ export async function facebookTargets(userToken: string, f: Fetch = fetch, userE
     return { data: [] as { id: string; name: string; access_token?: string }[] };
   });
   const list: FbTarget[] = [];
-  for (const p of pages.data ?? []) if (p.access_token) list.push({ id: p.id, name: p.name, kind: 'page', token: p.access_token });
+  // A Page token minted from a short-lived user token dies with it, so the login's
+  // expiry belongs on the Pages too — otherwise an expired Page token looked
+  // connected right up to the go-live failure.
+  for (const p of pages.data ?? []) if (p.access_token) list.push({ id: p.id, name: p.name, kind: 'page', token: p.access_token, ...(userExpiresAt ? { expiresAt: userExpiresAt } : {}) });
   list.push({ id: me.id, name: me.name, kind: 'profile', token: userToken, limited: true, ...(userExpiresAt ? { expiresAt: userExpiresAt } : {}) });
   return { targets: list, pagesError };
 }
@@ -86,7 +135,46 @@ async function facebookWatchUrl(f: Fetch, liveId: string, target: FbTarget): Pro
   } catch {
     // Fall through to the page or profile itself, where the live shows at the top.
   }
-  return `https://www.facebook.com/watch/?v=${encodeURIComponent(liveId)}`;
+  // The live-video id is not a video id, so watch/?v=<liveId> opens nothing;
+  // the Page/profile address at least lands where the live is showing.
+  return `https://www.facebook.com/${encodeURIComponent(target.id)}`;
+}
+
+/** Statuses in which a saved live can still take the stream again on the same link. */
+const RESUMABLE_STATUSES = ['LIVE', 'UNPUBLISHED'];
+/** Statuses in which the live is over for good (also the end read-back's proof). */
+const ENDED_STATUSES = ['LIVE_STOPPED', 'PROCESSING', 'VOD', 'LIVE_DELETED', 'SCHEDULED_EXPIRED', 'SCHEDULED_CANCELED'];
+
+export function facebookStatusStillLive(status: string | null | undefined): boolean {
+  return status === 'LIVE';
+}
+
+export function facebookStatusEnded(status: string | null | undefined): boolean {
+  return status == null || ENDED_STATUSES.includes(status);
+}
+
+/**
+ * The live's status on Facebook ('LIVE', 'LIVE_STOPPED', 'UNPUBLISHED', …), or
+ * null when it is gone entirely. This is the restart check: a saved session
+ * whose status is still LIVE must warn and offer the end button, exactly like
+ * a YouTube broadcast found live after an app restart. Throws on a dead token
+ * or a failed read — "could not check" must never read as "ended".
+ */
+export async function facebookLiveStatus(id: string, target: FbTarget, f: Fetch = fetch): Promise<string | null> {
+  if (isFbTargetExpired(target)) throw new AccountError('expired');
+  try {
+    const info = await graphChat<{ status?: string }>(f, 'GET', `/${encodeURIComponent(id)}`, {
+      fields: 'status',
+      access_token: target.token,
+    });
+    return typeof info.status === 'string' && info.status ? info.status : null;
+  } catch (e) {
+    if (e instanceof FacebookApiError) {
+      if (e.code === 190 || e.code === 102) throw new AccountError('expired', e.message);
+      if (e.code === 100 || e.code === 803 || e.status === 404) return null;
+    }
+    throw e;
+  }
 }
 
 export async function checkFacebookResume(id: string, target: FbTarget, f: Fetch = fetch): Promise<void> {
@@ -95,7 +183,9 @@ export async function checkFacebookResume(id: string, target: FbTarget, f: Fetch
     fields: 'status',
     access_token: target.token,
   });
-  if (!result.status || ['LIVE_STOPPED', 'PROCESSING', 'VOD', 'LIVE_DELETED'].includes(result.status)) {
+  // Allow-list, not deny-list: a scheduled/expired/unknown status used to pass
+  // as resumable and the stream went to an address nobody could watch.
+  if (!result.status || !RESUMABLE_STATUSES.includes(result.status)) {
     throw new AccountError('broadcast-ended');
   }
 }
@@ -105,17 +195,66 @@ export async function deleteFacebookLive(id: string, target: FbTarget, f: Fetch 
   await graph(f, 'DELETE', `/${encodeURIComponent(id)}`, { access_token: target.token });
 }
 
+/**
+ * Ends a Facebook live for real and proves it: the end call, then the status
+ * read back — only an ended/gone status counts. THROWS when it cannot prove
+ * the live ended, exactly like the YouTube end: callers warn loudly, keep the
+ * saved session and offer the retry. The old end swallowed every failure, so
+ * the app said "Live band ho gaya hai", cleared the save, and the Facebook
+ * live sat running with no way left to end it from here (the token expiring
+ * during a long match made this the normal case, not the rare one).
+ * A live that already ended (stream dropped long ago, ended in the Facebook
+ * app) is success, not an error — retrying it must not warn forever.
+ */
+export async function endFacebookLive(id: string, target: FbTarget, f: Fetch = fetch, delayMs = 700): Promise<void> {
+  if (isFbTargetExpired(target)) throw new AccountError('expired');
+  let lastError: unknown = new AccountError('other', 'Facebook live end was not confirmed');
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (attempt > 0 && delayMs > 0) await new Promise((r) => setTimeout(r, delayMs * attempt));
+    try {
+      await graph(f, 'POST', `/${encodeURIComponent(id)}`, { end_live_video: 'true', access_token: target.token });
+    } catch (e) {
+      lastError = e;
+      // The end call itself may refuse because the live is already over; the
+      // read-back below decides. A dead token will not heal by retrying.
+      if (e instanceof AccountError && (e.reason === 'expired' || e.reason === 'denied')) throw e;
+    }
+    try {
+      // graphChat keeps Meta's code: "gone" (100/803/404) must read differently
+      // from a dead token (190) here, and the plain AccountError cannot.
+      const info = await graphChat<{ status?: string }>(f, 'GET', `/${encodeURIComponent(id)}`, {
+        fields: 'status',
+        access_token: target.token,
+      });
+      if (info.status && ENDED_STATUSES.includes(info.status)) return;
+      lastError = new AccountError('other', `Facebook live still ${info.status ?? 'unknown'} after end`);
+    } catch (e) {
+      // Gone entirely (deleted) is ended. Anything else keeps retrying.
+      if (e instanceof FacebookApiError) {
+        if (e.code === 190 || e.code === 102) throw new AccountError('expired', e.message);
+        if (e.code === 100 || e.code === 803 || e.status === 404) return;
+      }
+      lastError = e;
+    }
+  }
+  throw lastError;
+}
+
 /** Starts a live video on the chosen profile or Page and returns its RTMPS address. */
 export async function startFacebook(target: FbTarget, title: string, f: Fetch = fetch, privacy: 'EVERYONE' | 'ALL_FRIENDS' | 'SELF' = 'EVERYONE'): Promise<LiveSession> {
   if (isFbTargetExpired(target)) throw new AccountError('expired');
+  // A Page live is always public — Meta takes no audience for it. The audience
+  // choice in Settings used to be silently dropped for a Page, so "Only me"
+  // went out public. Refuse plainly instead; the scorer picks Public or profile.
+  if (target.kind === 'page' && privacy !== 'EVERYONE') throw new AccountError('page-public');
   const params: Record<string, string> = {
     status: 'LIVE_NOW',
     title: title.trim().slice(0, 250) || 'Cricket live',
-    description: title.trim() || 'Cricket live',
+    description: title.trim().slice(0, 500) || 'Cricket live',
     access_token: target.token,
   };
   if (target.kind === 'profile') params.privacy = JSON.stringify({ value: privacy });
-  const live = await graph<{ id: string; secure_stream_url?: string; stream_url?: string }>(f, 'POST', `/${target.id}/live_videos`, params);
+  const live = await graph<{ id: string; secure_stream_url?: string; stream_url?: string }>(f, 'POST', `/${encodeURIComponent(target.id)}/live_videos`, params);
   const url = live.secure_stream_url ?? live.stream_url ?? '';
   if (!url) {
     // A live video was made but has nowhere to send video: remove it rather than leaving an
@@ -129,9 +268,7 @@ export async function startFacebook(target: FbTarget, title: string, f: Fetch = 
     targetId: target.id,
     url,
     watchUrl: await facebookWatchUrl(f, live.id, target),
-    end: async () => {
-      await graph(f, 'POST', `/${live.id}`, { end_live_video: 'true', access_token: target.token }).catch(() => undefined);
-    },
+    end: () => endFacebookLive(live.id, target, f),
   };
 }
 
@@ -143,8 +280,76 @@ export function resumeFacebook(id: string, url: string, watchUrl: string, target
     targetId: target.id,
     url,
     watchUrl,
-    end: async () => {
-      await graph(f, 'POST', `/${id}`, { end_live_video: 'true', access_token: target.token }).catch(() => undefined);
-    },
+    end: () => endFacebookLive(id, target, f),
   };
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Live comments, for the camera phone's Facebook chat panel (screen-only, never streamed).
+ *
+ * Comments hang off the VIDEO object, not the live-video object: Meta does not let apps
+ * create comments on a live_videos object, and the comments edge is read with the Page
+ * token for a Page live (a user token reads back empty there). So the panel first resolves
+ * live id -> video id, then polls /{video-id}/comments newest-first and posts replies to
+ * the same edge. Reading needs pages_read_engagement (+ pages_read_user_content for author
+ * names); posting as the Page needs pages_manage_engagement. A stream key carries none of
+ * this — no token, no video id — so key-only lives can only be found when a Facebook
+ * account is also connected (findFacebookLive below).
+ * ------------------------------------------------------------------------------------------- */
+
+/** The video behind a live, and the live's own status (so an ended live reads as ended). */
+export async function facebookLiveVideo(
+  liveId: string,
+  target: FbTarget,
+  f: Fetch = fetch,
+): Promise<{ videoId: string | null; status: string | null }> {
+  const info = await graphChat<{ status?: string; video?: { id?: string } }>(f, 'GET', `/${encodeURIComponent(liveId)}`, {
+    fields: 'status,video',
+    access_token: target.token,
+  });
+  return {
+    videoId: typeof info.video?.id === 'string' && info.video.id ? info.video.id : null,
+    status: typeof info.status === 'string' && info.status ? info.status : null,
+  };
+}
+
+/**
+ * The live currently running on this Page/profile, if any — how a stream-key live still
+ * gets its comments when the account is connected: the key cannot name the video, but the
+ * connected Page can. Newest LIVE wins when Facebook lists more than one.
+ */
+export async function findFacebookLive(
+  target: FbTarget,
+  f: Fetch = fetch,
+): Promise<{ liveId: string; videoId: string | null } | null> {
+  const list = await graphChat<{ data?: { id?: string; status?: string; video?: { id?: string }; creation_time?: string }[] }>(
+    f,
+    'GET',
+    `/${encodeURIComponent(target.id)}/live_videos`,
+    { fields: 'id,status,video,creation_time', limit: '10', access_token: target.token },
+  );
+  const live = (list.data ?? [])
+    .filter((v) => v.status === 'LIVE' && typeof v.id === 'string' && v.id)
+    .sort((a, b) => String(b.creation_time ?? '').localeCompare(String(a.creation_time ?? '')))[0];
+  if (!live?.id) return null;
+  return { liveId: live.id, videoId: typeof live.video?.id === 'string' && live.video.id ? live.video.id : null };
+}
+
+/** One page of the live's comments, raw and newest-first: the chat module parses it. */
+export async function listFacebookComments(videoId: string, target: FbTarget, f: Fetch = fetch): Promise<unknown> {
+  return graphChat(f, 'GET', `/${encodeURIComponent(videoId)}/comments`, {
+    fields: 'id,from{id,name},message,created_time',
+    order: 'reverse_chronological',
+    limit: '50',
+    access_token: target.token,
+  });
+}
+
+/** Posts one comment on the live as the Page/profile; returns the new comment's id when given. */
+export async function postFacebookComment(videoId: string, target: FbTarget, message: string, f: Fetch = fetch): Promise<string | null> {
+  const made = await graphChat<{ id?: string }>(f, 'POST', `/${encodeURIComponent(videoId)}/comments`, {
+    message,
+    access_token: target.token,
+  });
+  return typeof made.id === 'string' && made.id ? made.id : null;
 }

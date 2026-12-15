@@ -27,9 +27,9 @@ export interface LivePlan {
   fbPrivacy?: FbPrivacy;
   /** How big the scoreboard sits on the video. */
   barSize?: 'small' | 'medium';
-  /** Record the match on the phone while live (for highlights, reels and replays). */
+  /** Record the clean camera picture on the phone while live (for highlights, reels and replays; no scoreboard burned in). */
   record?: boolean;
-  /** When the camera closes, save the whole recorded match to the gallery. */
+  /** When the camera closes, save the whole clean recorded match to the gallery. */
   saveFull?: boolean;
 }
 
@@ -37,15 +37,33 @@ export type FbPrivacy = 'EVERYONE' | 'ALL_FRIENDS' | 'SELF';
 
 const PLAN = 'cwm:livePlan';
 
+/** A stored plan shaped into known fields only — a damaged record's
+ *  wrong-typed route/target used to flow into go-live and crash there. */
+export function sanitizePlan(raw: unknown): LivePlan {
+  const p = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Partial<LivePlan>;
+  const route = (v: unknown): Route => (v === 'account' || v === 'key' ? v : 'off');
+  const bool = (v: unknown): boolean | undefined => (typeof v === 'boolean' ? v : undefined);
+  return {
+    youtube: route(p.youtube),
+    facebook: route(p.facebook),
+    privacy: p.privacy === 'unlisted' ? 'unlisted' : 'public',
+    fbTargetId: typeof p.fbTargetId === 'string' ? p.fbTargetId.slice(0, 128) : '',
+    ...(p.quality === 720 || p.quality === 1080 ? { quality: p.quality } : {}),
+    ...(p.fps === 30 || p.fps === 60 ? { fps: p.fps } : {}),
+    // Portrait was removed: a plan saved before that reads back as landscape.
+    ...(p.way === 'landscape' ? { way: p.way } : {}),
+    ...(bool(p.mic) !== undefined ? { mic: bool(p.mic) } : {}),
+    ...(p.fbPrivacy === 'EVERYONE' || p.fbPrivacy === 'ALL_FRIENDS' || p.fbPrivacy === 'SELF' ? { fbPrivacy: p.fbPrivacy } : {}),
+    ...(p.barSize === 'small' || p.barSize === 'medium' ? { barSize: p.barSize } : {}),
+    ...(bool(p.record) !== undefined ? { record: bool(p.record) } : {}),
+    ...(bool(p.saveFull) !== undefined ? { saveFull: bool(p.saveFull) } : {}),
+  };
+}
+
 export async function loadPlan(hasKey: { youtube: boolean; facebook: boolean }): Promise<LivePlan> {
   try {
     const raw = await AsyncStorage.getItem(PLAN);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<LivePlan>;
-      // Portrait was removed: a plan saved before that reads back as landscape.
-      if (parsed.way !== 'landscape') delete parsed.way;
-      return { youtube: 'off', facebook: 'off', privacy: 'public', fbTargetId: '', ...parsed };
-    }
+    if (raw) return sanitizePlan(JSON.parse(raw) as unknown);
   } catch {
     // fall through to the default
   }
@@ -53,7 +71,7 @@ export async function loadPlan(hasKey: { youtube: boolean; facebook: boolean }):
 }
 
 export async function savePlan(p: LivePlan): Promise<void> {
-  await AsyncStorage.setItem(PLAN, JSON.stringify(p));
+  await AsyncStorage.setItem(PLAN, JSON.stringify(sanitizePlan(p)));
 }
 
 /** The plan's frame rate, normalised: only an explicit 60 means 60; anything else is the 30 default. */
@@ -77,6 +95,18 @@ export function planProblem(plan: LivePlan, keys: StreamKeys): string | null {
   }
   if (plan.facebook === 'key' && !keys.facebook.trim()) {
     return 'Facebook is set to use a stream key, but no key is saved. Paste the key, or switch Facebook to Account.';
+  }
+  if (plan.facebook === 'key') {
+    // Live Producer shows a server address AND a key; pasting only the address
+    // (…/rtmp/) or the Producer page link used to save fine and then stream
+    // to nowhere with a generic failure. Name the trap at save time.
+    const fb = keys.facebook.replace(/\s+/g, '');
+    if (/\/rtmp\/?$/i.test(fb)) {
+      return 'That is the Facebook server address, not the stream key. Paste the stream key from Live Producer (it starts with FB-), or the full address with the key at the end.';
+    }
+    if (!/^rtmps?:\/\//i.test(fb) && /[/:]/.test(fb)) {
+      return 'That does not look like a Facebook stream key. Paste only the key from Live Producer (it starts with FB-), not a page link.';
+    }
   }
   return null;
 }

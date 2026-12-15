@@ -1,5 +1,5 @@
 /** Why going live through a connected account did not work, said plainly to the scorer. */
-export type AccountReason = 'signin' | 'expired' | 'not-enabled' | 'denied' | 'no-target' | 'network' | 'broadcast-ended' | 'pages' | 'other';
+export type AccountReason = 'signin' | 'expired' | 'not-enabled' | 'denied' | 'no-target' | 'network' | 'broadcast-ended' | 'pages' | 'quota' | 'blocked' | 'page-public' | 'other';
 
 export class AccountError extends Error {
   constructor(
@@ -41,6 +41,12 @@ export function accountText(platform: 'YouTube' | 'Facebook', e: unknown): strin
       return `Could not reach ${platform}. Check your internet and go live again.`;
     case 'broadcast-ended':
       return `The previous ${platform} broadcast has ended or is unavailable. Start a new live when ready.`;
+    case 'quota':
+      return `${platform} is limiting this account for a while (too many requests today). Wait some time, or use a stream key.`;
+    case 'blocked':
+      return 'Facebook has temporarily blocked this account from this action. Wait a while and try again, or use a stream key.';
+    case 'page-public':
+      return 'Facebook Page live is always public. Set Facebook audience to Public, or choose your profile for Friends / Only me.';
     case 'pages':
       return 'Facebook Pages could not be loaded. Check your connection or reconnect Facebook — only your profile is shown.';
     default:

@@ -1,4 +1,5 @@
 import { requireNativeModule, requireNativeView } from 'expo';
+import { cutErrorRetryable, cutTimeoutMs, withRetries } from '../../src/engine/replayReliability';
 import type { ComponentType } from 'react';
 import type { ViewProps } from 'react-native';
 
@@ -15,6 +16,14 @@ export interface LiveStudioViewProps extends ViewProps {
   /** Hold a break slate briefly while a saved broadcast reconnects. */
   resumeBreak?: boolean;
   facing: 'back' | 'front';
+  /**
+   * JSON {back, front} of the remembered pinch zoom for each camera (see
+   * src/camera/zoom.ts). The native camera resets to 1× whenever it stops or
+   * switches, so the view restores the open camera's level from this on every
+   * start and flip; a pinch updates the native copy immediately and reports
+   * through onZoom for the app to persist.
+   */
+  zoomLevels?: string;
   /** JSON of the score model (src/design/scoreModel.ts) — drawn natively if no image is given. */
   overlay: string;
   /**
@@ -60,24 +69,26 @@ export interface LiveStudioViewProps extends ViewProps {
   recordOnly?: boolean;
   /** JSON {id, seconds, slow, endAt, label, colour, accent}: a new id replays a moment with a wipe. */
   replayAsk?: string;
-  onReplay?: (event: { nativeEvent: { state: 'preparing' | 'playing' | 'ended' | 'failed'; message?: string; path?: string } }) => void;
+  onReplay?: (event: { nativeEvent: { state: 'preparing' | 'playing' | 'ended' | 'failed' | 'noaudio'; message?: string; path?: string } }) => void;
   /** Record the match to the phone while live (default on). */
   record?: boolean;
   /**
-   * Recording started / stopped / failed, with the file path and the time (ms).
-   * `kind` says which of the two parallel recordings the event is about: 'main' (or
-   * absent) is the composited stream recording that backs "save full match video";
-   * 'clean' is the camera-only recording (no scoreboard, no ads, no second-angle
-   * feed) that replays and highlights are cut from. A clean 'failed' never stops the
-   * main recording — replays and highlights fall back to the main pieces for that span.
+   * The sole local recording started / stopped / failed, with the file path
+   * and the time (ms). It is clean camera-only video (no scoreboard, graphics
+   * or sponsor-ad picture burned in); the composited broadcast picture is
+   * streamed but never recorded on the phone. A 'failed' means that span has
+   * no local recording for replay/highlights — the stream is unaffected.
    */
-  onRecord?: (event: { nativeEvent: { state: 'started' | 'stopped' | 'failed'; path: string; at: number; message?: string; kind?: 'main' | 'clean' } }) => void;
-  /** The camera's zoom now and its most, after a pinch or a camera start. Pinch is the
-   * only way to zoom now — there is no zoom button — and it is handled natively. */
-  onZoom?: (event: { nativeEvent: { zoom: number; max: number } }) => void;
+  onRecord?: (event: { nativeEvent: { state: 'started' | 'stopped' | 'failed' | 'missing'; path: string; at: number; message?: string; recovering?: boolean } }) => void;
+  /** The camera's zoom now, its most, and which camera it is — after a pinch only
+   * (never on a start/switch, so a restored or reset zoom is never recorded as the
+   * operator's choice). Pinch is the only way to zoom — there is no zoom button —
+   * and it is handled natively; the app only remembers the result per camera. */
+  onZoom?: (event: { nativeEvent: { zoom: number; max: number; facing: 'back' | 'front' } }) => void;
   /**
-   * JSON of the Adjust panel's native grade values {brightness, exposure, contrast,
-   * saturation, temperature} (see gradeToNative in src/camera/grade.ts). The grade is
+   * JSON of the Adjust panel's native grade values {brightness, exposure, highlights,
+   * shadows, contrast, saturation, temperature} (see gradeToNative in
+   * src/camera/grade.ts). The grade is
    * applied to the camera picture in the GL chain, under the score graphics and ads.
    */
   grade?: string;
@@ -93,7 +104,7 @@ export interface LiveStudioViewProps extends ViewProps {
   focusAt?: string;
   /** JSON {id, uri} to play a sponsor video ad on stream, or "" to stop. */
   adVideo?: string;
-  onAdVideo?: (event: { nativeEvent: { state: 'playing' | 'ended' | 'failed' | 'noaudio'; message?: string } }) => void;
+  onAdVideo?: (event: { nativeEvent: { state: 'playing' | 'ended' | 'failed' | 'noaudio'; message?: string; recovering?: boolean } }) => void;
   /**
    * Two angles (main camera only): JSON {port} to listen on the LAN for the second
    * camera's feed, or "" to stop listening. The feed is drawn under the scoreboard.
@@ -106,7 +117,11 @@ export interface LiveStudioViewProps extends ViewProps {
    * frames/s, kilobits/s, longest gap), angle (the live angle changed), lost (the
    * feed died — the stream already fell back to Camera 1), failed.
    */
-  onFeed?: (event: { nativeEvent: { state: 'connected' | 'stats' | 'angle' | 'lost' | 'failed'; angle?: number; fps?: number; kbps?: number; gapMs?: number; message?: string } }) => void;
+  /** "main" | "ultrawide": which back lens opens. Ultra-wide only where the phone has one. */
+  lens?: 'main' | 'ultrawide';
+  /** Whether this phone has an ultra-wide back lens, and which lens is open. */
+  onLens?: (event: { nativeEvent: { ultrawide: boolean; lens: 'main' | 'ultrawide' } }) => void;
+  onFeed?: (event: { nativeEvent: { state: 'connected' | 'stats' | 'angle' | 'lost' | 'failed'; angle?: number; fps?: number; kbps?: number; gapMs?: number; message?: string; recovering?: boolean } }) => void;
 }
 
 export const LiveStudioView: ComponentType<LiveStudioViewProps> = requireNativeView('LiveStudio');
@@ -119,7 +134,7 @@ export interface CameraFeedViewProps extends ViewProps {
   /** Send this camera to the main phone. */
   sending: boolean;
   /** preview | connecting | sending | reconnecting | failed. */
-  onFeedStatus?: (event: { nativeEvent: { state: 'preview' | 'connecting' | 'sending' | 'reconnecting' | 'failed'; message?: string } }) => void;
+  onFeedStatus?: (event: { nativeEvent: { state: 'preview' | 'connecting' | 'sending' | 'reconnecting' | 'failed'; message?: string; recovering?: boolean } }) => void;
 }
 
 /**
@@ -146,6 +161,44 @@ export function getLanAddress(): Promise<string | null> {
 export function makeHighlightsMany(parts: { path: string; segments: [number, number][] }[], output: string): Promise<string> {
   const m = requireNativeModule<{ makeHighlightsMany: (p: { path: string; segments: [number, number][] }[], o: string) => Promise<string> }>('LiveStudio');
   return m.makeHighlightsMany(parts, output);
+}
+
+/**
+ * makeHighlightsMany with the replay-reliability discipline (FAISAL,
+ * 2026-12-14: 100%, however many times): transient failures retry with a
+ * FRESH output name from `makeOutput(attempt)` — a half-written file from
+ * a failed/killed cut can never poison the retry — and a hung native cut
+ * times out so the caller's busy flag frees instead of disabling the
+ * button forever. A missing recording fails at once, plainly.
+ */
+export function makeHighlightsReliable(
+  parts: { path: string; segments: [number, number][] }[],
+  makeOutput: (attempt: number) => string,
+  timeoutMs = 300_000,
+): Promise<string> {
+  return withRetries((attempt) => makeHighlightsMany(parts, makeOutput(attempt)), {
+    attempts: 3,
+    // The caller's timeout is a floor, grown with the footage in
+    // the plan: a whole-match join is hours of copying and a
+    // clip-sized cap timed every attempt out mid-copy.
+    timeoutMs: cutTimeoutMs(parts, timeoutMs),
+    shouldRetry: (e) => cutErrorRetryable(e),
+  });
+}
+
+/**
+ * Whether a video file can actually be read (header + a video sample).
+ * Null when the native module is not there (web/iOS) or the check itself
+ * failed — the caller then falls back to its size checks instead of
+ * treating an unknown as a dead file. Android only.
+ */
+export async function isReadableVideo(path: string): Promise<boolean | null> {
+  try {
+    const m = requireNativeModule<{ isReadableVideo: (p: string) => Promise<boolean> }>('LiveStudio');
+    return await m.isReadableVideo(path);
+  } catch {
+    return null;
+  }
 }
 
 export function makeHighlights(input: string, segments: [number, number][], output: string): Promise<string> {

@@ -52,12 +52,22 @@ export async function disconnectYouTube(): Promise<void> {
   }
 }
 
-export async function youTubeToken(): Promise<string> {
+/**
+ * A YouTube access token. With forceRefresh the cached token is thrown away
+ * first, so Google mints a new one — ending a live uses this after a 401:
+ * getTokens() alone can hand back the same dead token it cached at go-live,
+ * and a match of hours (or days) must still end on YouTube (FAISAL).
+ */
+export async function youTubeToken(forceRefresh = false): Promise<string> {
   const g = google();
   try {
     if (!g.getCurrentUser()) {
       const s = await g.signInSilently();
       if (s.type !== 'success') throw new AccountError('signin');
+    }
+    if (forceRefresh) {
+      const cached = (await g.getTokens().catch(() => null))?.accessToken;
+      if (cached) await g.clearCachedAccessToken(cached).catch(() => undefined);
     }
     return (await g.getTokens()).accessToken;
   } catch (e) {
@@ -76,7 +86,13 @@ export const FB_REDIRECT = `fb${META.appId}://authorize`;
 async function readTargets(): Promise<FbTarget[]> {
   try {
     const raw = await SecureStore.getItemAsync(FB_TARGETS);
-    const list = raw ? (JSON.parse(raw) as FbTarget[]) : [];
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    // A damaged/old save must not hand back half-targets (no token, no id)
+    // that look connected and fail only at go-live.
+    const list = (Array.isArray(parsed) ? parsed : []).filter(
+      (t): t is FbTarget =>
+        !!t && typeof t === 'object' && typeof (t as FbTarget).id === 'string' && !!(t as FbTarget).id && typeof (t as FbTarget).token === 'string' && !!(t as FbTarget).token && typeof (t as FbTarget).name === 'string',
+    );
     // Old saves were stored profile-first with no `limited` flag: same order and marking as new ones.
     return [
       ...list.filter((t) => t.kind === 'page'),

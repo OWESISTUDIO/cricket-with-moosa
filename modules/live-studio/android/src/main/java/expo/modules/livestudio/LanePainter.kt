@@ -46,6 +46,14 @@ object LanePainter {
   /** [lane] at progress t across a frame [w] wide. The truck drives ON the board:
    * its wheels rest exactly on [barTop]; the duck keeps its small gap above it. */
   fun draw(canvas: Canvas, lane: LaneFrame, w: Float, barTop: Float) {
+    // Non-finite geometry drew NaN coordinates (and a huge name made
+    // fit() quadratic): clamp progress, cap the name.
+    if (!w.isFinite() || !barTop.isFinite() || w <= 0f) return
+    val lane = lane.copy(
+      t = if (lane.t.isFinite()) lane.t.coerceIn(0f, 1f) else 0f,
+      name = lane.name.take(60),
+      main = lane.main.take(12),
+    )
     when (lane.kind) {
       "truck" -> truck(canvas, lane, w, barTop)
       "duck" -> duck(canvas, lane, w, barTop - 8f)
@@ -213,12 +221,18 @@ object LanePainter {
     // navy text, a thin pale edge.
     val label = "${lane.name.uppercase()} · 0"
     text(14f, Color.rgb(16, 27, 58))
+    // A long name made a plate wider than the frame: shrink first.
+    var labelSize = 14f
+    while (paint.measureText(label) > minOf(360f, w * 0.6f) && labelSize > 8f) {
+      labelSize -= 0.5f
+      paint.textSize = labelSize
+    }
     val tw = paint.measureText(label)
     fill(Color.argb(240, 255, 255, 255))
     canvas.drawRoundRect(RectF(x + 112f, base - 88f, x + 124f + tw, base - 64f), 7f, 7f, paint)
     stroke(Color.argb(38, 16, 27, 58), 1f)
     canvas.drawRoundRect(RectF(x + 112f, base - 88f, x + 124f + tw, base - 64f), 7f, 7f, paint)
-    text(14f, Color.rgb(16, 27, 58))
+    text(labelSize, Color.rgb(16, 27, 58))
     canvas.drawText(label, x + 118f + tw / 2, base - 71f, paint)
   }
 

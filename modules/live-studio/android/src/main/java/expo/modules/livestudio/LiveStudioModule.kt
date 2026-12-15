@@ -9,19 +9,40 @@ class LiveStudioModule : Module() {
 
     // Cuts the 4s, 6s and wickets out of a recorded match into one video (no re-encode).
     AsyncFunction("makeHighlights") { input: String, segments: List<List<Double>>, output: String ->
-      Highlights.make(input, segments.map { Pair(it[0].toLong(), it[1].toLong()) }, output)
+      // A short segment entry indexed past its end and rejected the
+      // whole cut; drop the malformed entry, keep the rest.
+      // Non-finite doubles: NaN.toLong() is 0 and Infinity is
+      // Long.MAX_VALUE — a corrupt segment cut from the file's
+      // start / to its end instead of being dropped.
+      Highlights.make(input, segments.filter { it.size >= 2 && it[0].isFinite() && it[1].isFinite() }.map { Pair(it[0].toLong(), it[1].toLong()) }, output)
     }
 
     // Several recorded pieces of a match into one video: [[path, [[startMs, endMs], ...]], ...].
     AsyncFunction("makeHighlightsMany") { parts: List<Map<String, Any?>>, output: String ->
       Highlights.makeMany(
-        parts.map { p ->
-          @Suppress("UNCHECKED_CAST")
-          val segs = (p["segments"] as? List<List<Double>>).orEmpty().map { Pair(it[0].toLong(), it[1].toLong()) }
-          Pair(p["path"] as String, segs)
+        parts.mapNotNull { p ->
+          // Nested values are unchecked-cast: a segment holding a
+          // string/int instead of doubles class-cast-threw and
+          // rejected the whole join. Read numbers, drop the rest.
+          val segs = (p["segments"] as? List<*>).orEmpty().mapNotNull { entry ->
+            val pair = entry as? List<*> ?: return@mapNotNull null
+            val start = (pair.getOrNull(0) as? Number)?.toDouble()?.takeIf { it.isFinite() }?.toLong() ?: return@mapNotNull null
+            val end = (pair.getOrNull(1) as? Number)?.toDouble()?.takeIf { it.isFinite() }?.toLong() ?: return@mapNotNull null
+            Pair(start, end)
+          }
+          // A part with no string path cast-threw and rejected the
+          // whole join over one malformed entry.
+          (p["path"] as? String)?.let { Pair(it, segs) }
         },
         output,
       )
+    }
+
+    // Whether a video file can actually be read (header + a video sample),
+    // for the Videos screen: a joined cache file left large-but-headerless
+    // by a killed join passed every size check and was reused forever.
+    AsyncFunction("isReadableVideo") { path: String ->
+      Highlights.isReadable(path)
     }
 
     // Motion samples out of the last windowMs of a replay clip, every stepMs, for
@@ -48,13 +69,34 @@ class LiveStudioModule : Module() {
         val interfaces = java.net.NetworkInterface.getNetworkInterfaces()
         while (interfaces.hasMoreElements()) {
           val nic = interfaces.nextElement()
-          if (!nic.isUp || nic.isLoopback) continue
-          for (address in nic.inetAddresses) {
-            if (address is java.net.Inet4Address && address.isSiteLocalAddress) {
-              // Prefer the WiFi interface (wlan0 / the hotspot's ap0) over others.
-              if (nic.name.startsWith("wlan") || nic.name.startsWith("ap")) return@AsyncFunction address.hostAddress
-              if (found == null) found = address.hostAddress
-            }
+          // Per-interface guard: one NIC whose isUp/addresses throw
+          // aborted the scan before the WiFi interface was reached.
+          val addresses = try {
+            // Virtual/point-to-point is a VPN tunnel: its site-local
+            // address read as the LAN address on mobile data + VPN,
+            // and Camera 2 dialled an address no local phone holds.
+            if (!nic.isUp || nic.isLoopback || nic.isVirtual || nic.isPointToPoint) continue
+            nic.inetAddresses
+          } catch (_: Exception) {
+            continue
+          }
+          for (address in addresses) {
+            // Per-address guard like the per-interface one above:
+            // a name/address read throwing here aborted the scan
+            // before the WiFi interface was reached.
+            val host = try {
+              if (address is java.net.Inet4Address && address.isSiteLocalAddress) {
+                address.hostAddress
+              } else {
+                null
+              }
+            } catch (_: Exception) {
+              null
+            } ?: continue
+            // Prefer the WiFi interface (wlan0 / the hotspot's ap0) over others.
+            val nicName = try { nic.name ?: "" } catch (_: Exception) { "" }
+            if (nicName.startsWith("wlan") || nicName.startsWith("ap")) return@AsyncFunction host
+            if (found == null) found = host
           }
         }
       } catch (_: Exception) {
@@ -63,12 +105,16 @@ class LiveStudioModule : Module() {
     }
 
     View(LiveStudioView::class) {
-      Events("onStatus", "onZoom", "onExposure", "onFocusTap", "onRecord", "onReplay", "onAdVideo", "onFeed")
+      Events("onStatus", "onZoom", "onExposure", "onFocusTap", "onRecord", "onReplay", "onAdVideo", "onFeed", "onLens")
 
       Prop("urls") { view: LiveStudioView, urls: List<String>? -> view.setUrls(urls ?: emptyList()) }
       Prop("resumeBreak") { view: LiveStudioView, on: Boolean? -> view.setResumeBreak(on == true) }
       Prop("streaming") { view: LiveStudioView, on: Boolean? -> view.setStreaming(on == true) }
       Prop("facing") { view: LiveStudioView, facing: String? -> view.setFacing(facing ?: "back") }
+      /** "main" | "ultrawide": which back lens opens (ultra-wide where the phone has one). */
+      Prop("lens") { view: LiveStudioView, lens: String? -> view.setLens(lens ?: "main") }
+      /** JSON {back, front}: remembered pinch zoom per camera, restored on start/switch. */
+      Prop("zoomLevels") { view: LiveStudioView, v: String? -> view.setZoomLevels(v ?: "") }
       Prop("overlay") { view: LiveStudioView, json: String? -> view.setOverlay(json) }
       Prop("overlayImage") { view: LiveStudioView, uri: String? -> view.setOverlayImage(uri) }
       /** The manual graphic on the stream ("" = none): a change plays its whoosh. */
@@ -97,7 +143,9 @@ class LiveStudioModule : Module() {
       /** "1|id" / "2|id": which camera angle is live (a new id applies it once). */
       Prop("angle") { view: LiveStudioView, v: String? -> view.setAngle(v ?: "") }
 
-      OnViewDestroys { view: LiveStudioView -> view.release() }
+      // Guarded: a release throw escaped the destroy callback into
+      // Expo's own view teardown.
+      OnViewDestroys { view: LiveStudioView -> try { view.release() } catch (_: Exception) {} }
     }
 
     View(CameraFeedView::class) {
@@ -107,7 +155,7 @@ class LiveStudioModule : Module() {
       Prop("port") { view: CameraFeedView, port: Int? -> view.setPort(port ?: FEED_PORT) }
       Prop("sending") { view: CameraFeedView, on: Boolean? -> view.setSending(on == true) }
 
-      OnViewDestroys { view: CameraFeedView -> view.release() }
+      OnViewDestroys { view: CameraFeedView -> try { view.release() } catch (_: Exception) {} }
     }
   }
 }

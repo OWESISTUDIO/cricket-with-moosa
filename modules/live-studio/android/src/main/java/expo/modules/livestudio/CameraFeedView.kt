@@ -29,24 +29,51 @@ class CameraFeedView(context: Context, appContext: AppContext) : ExpoView(contex
   }
   private val sender: CameraFeedSender = CameraFeedSender(context, object : CameraFeedSender.Callbacks {
     override fun onStatus(state: String, message: String?) {
-      main.post { onFeedStatus(mapOf("state" to state, "message" to message)) }
+      // Post-or-inline, each post on its own: these run on the sender's
+      // threads with sending/preview already claimed, so a post throw
+      // escaped into that thread (killing the send loop with sending
+      // still claimed) and the first throw skipped the preview tail
+      // below — wantSending stayed claimed and Camera 2 never started.
+      postMainOrInline { try { onFeedStatus(mapOf("state" to state, "message" to message)) } catch (_: Exception) {} }
       if (state == "preview") {
-        main.post {
-          // The camera is open now: the real sensor size/rotation are known, so
-          // the preview's upright transform is exact (it was a guess before).
-          if (textureView.width > 0 && textureView.height > 0) {
-            textureView.setTransform(sender.previewTransform(textureView.width, textureView.height))
+        postMainOrInline {
+          // Guarded inside the post: postMainOrInline only guards
+          // the post itself, so a transform/start throw here crashed
+          // the main thread instead of just skipping this preview.
+          try {
+            // The camera is open now: the real sensor size/rotation are known, so
+            // the preview's upright transform is exact (it was a guess before).
+            if (textureView.width > 0 && textureView.height > 0) {
+              textureView.setTransform(sender.previewTransform(textureView.width, textureView.height))
+            }
+            if (wantSending) startSendingNow()
+          } catch (_: Exception) {
           }
-          if (wantSending) startSendingNow()
         }
       }
     }
   })
 
+  private fun postMainOrInline(block: () -> Unit) {
+    // Handler.post returns false on a dead looper instead of
+    // throwing: the claimed-state callback simply never ran.
+    val posted = try { main.post(block) } catch (_: Exception) { false }
+    if (!posted) {
+      try { block() } catch (_: Exception) {}
+    }
+  }
+
   private var host = ""
   private var port = FEED_PORT
   private var wantSending = false
   private var previewReady = false
+  private var released = false
+  /** Endpoint the running send loop was started for: startSending
+   *  no-ops while a loop runs, so a changed main-phone address
+   *  (hotspot restarted, new LAN IP) was silently ignored and
+   *  Camera 2 kept dialling the old address until toggled. */
+  private var sendingHost = ""
+  private var sendingPort = 0
 
   init {
     addView(textureView)
@@ -54,17 +81,31 @@ class CameraFeedView(context: Context, appContext: AppContext) : ExpoView(contex
   }
 
   fun setHost(value: String) {
+    if (released) return
     host = value.trim()
+    // The address can arrive after sending was asked for (and failed
+    // for want of it): retry now instead of waiting for a toggle.
+    // A CHANGED address while sending restarts the loop onto it
+    // (see sendingHost); the same address is a no-op.
+    if (host.isNotEmpty() && wantSending && previewReady) startSendingNow()
   }
 
   fun setPort(value: Int) {
-    if (value > 0 && value <= 65535) port = value
+    if (released) return
+    if (value > 0 && value <= 65535) {
+      port = value
+      // Same late/changed-endpoint retry as the host.
+      if (host.isNotEmpty() && wantSending && previewReady) startSendingNow()
+    }
   }
 
   fun setSending(on: Boolean) {
+    if (released) return
     wantSending = on
     if (!on) {
-      sender.stopSending()
+      sendingHost = ""
+      sendingPort = 0
+      try { sender.stopSending() } catch (_: Exception) {}
       return
     }
     if (previewReady) startSendingNow()
@@ -72,32 +113,60 @@ class CameraFeedView(context: Context, appContext: AppContext) : ExpoView(contex
   }
 
   private fun startSendingNow() {
+    if (released) return
     if (host.isEmpty()) {
-      onFeedStatus(mapOf("state" to "failed", "message" to "The main camera's address is missing"))
+      // Guarded: wantSending is already claimed, so a dispatcher throw
+      // escaped setSending / the preview post and the failure was lost.
+      try { onFeedStatus(mapOf("state" to "failed", "message" to "The main camera's address is missing")) } catch (_: Exception) {}
       return
     }
+    if (sendingHost.isNotEmpty() && (sendingHost != host || sendingPort != port)) {
+      // Endpoint changed under a running loop: stop it first, or
+      // startSending no-ops and the old address keeps being dialled.
+      try { sender.stopSending() } catch (_: Exception) {}
+    }
+    sendingHost = host
+    sendingPort = port
     sender.startSending(host, port)
   }
 
   override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
-    textureView.setTransform(sender.previewTransform(width, height))
+    // The TextureView still owns this texture (destroyed hands it
+    // over); just never reopen the camera on a released view.
+    if (released) return
+    // Guarded like the preview callback's post: a transform/start
+    // throw here crashed main instead of skipping this surface.
+    try { textureView.setTransform(sender.previewTransform(width, height)) } catch (_: Exception) {}
     previewReady = true
-    sender.startPreview(texture)
+    try { sender.startPreview(texture) } catch (_: Exception) {}
   }
 
   override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) {
-    textureView.setTransform(sender.previewTransform(width, height))
+    try { textureView.setTransform(sender.previewTransform(width, height)) } catch (_: Exception) {}
   }
 
   override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
     previewReady = false
+    // Returning true transfers the texture to us: the sender closes
+    // the session drawing into it and releases it. Before, nobody
+    // released it and the camera kept repeating into a dead texture.
+    try { sender.detachPreview(texture) } catch (_: Exception) {
+      try { texture.release() } catch (_: Exception) {}
+    }
     return true
   }
 
   override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {}
 
   fun release() {
+    // Terminal like the sender's own stop: a prop or surface landing
+    // after destroy must not reopen the camera or restart sending
+    // on a view nobody will ever release again.
+    released = true
     wantSending = false
-    sender.stop()
+    previewReady = false
+    sendingHost = ""
+    sendingPort = 0
+    try { sender.stop() } catch (_: Exception) {}
   }
 }

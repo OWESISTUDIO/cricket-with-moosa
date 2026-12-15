@@ -18,7 +18,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * The clean recording's eye on the camera picture.
+ * The sole local recording's eye on the camera picture.
  *
  * This filter sits FIRST in the GL chain — under the second camera's feed, the
  * grade filters, the replay, the sponsor ads and the scoreboard — so its input is
@@ -26,8 +26,8 @@ import java.nio.ByteOrder
  * Its own output is a plain pass-through of that input, so the stream chain below
  * it sees exactly the picture it saw before this filter existed.
  *
- * As a side channel, on every output-pass frame (RenderMode.OUTPUT keeps it out
- * of the preview pass) it runs the app's grade filters over its input on their
+ * On every output-pass frame (RenderMode.OUTPUT keeps it out of the preview
+ * pass) it runs the app's grade filters over its input on their
  * own — the same graded picture the stream gets, before any feed, ad or graphic
  * is laid over it — and draws the result into the CleanRecorder's encoder through
  * an EGL window surface on that encoder. The grade filters are borrowed and put
@@ -35,7 +35,7 @@ import java.nio.ByteOrder
  * and the main chain re-draws all of them later in the same pass anyway.
  *
  * Everything here is guarded: any failure is reported to the CleanRecorder as a
- * clean-recording failure and the tap goes quiet. It must never take the stream's
+ * recording failure and the tap goes quiet. It must never take the stream's
  * GL thread down with it.
  */
 class CleanTapFilter : BaseFilterRender() {
@@ -67,12 +67,19 @@ class CleanTapFilter : BaseFilterRender() {
   var portraitFrame = false
 
   private var screenRender: ScreenRender? = null
+  /** GL context the program/screenRender were created on. */
+  private var initContext: EGLContext? = null
   private var eglConfig: EGLConfig? = null
   private var windowSurface: EGLSurface? = null
   private var boundSurface: Surface? = null
+  private var boundContext: EGLContext? = null
   /** Consecutive frames the encoder draw could not run at all; a long run means the
-   *  clean piece is collecting sound with no picture, so it is failed honestly. */
+   *  piece is collecting sound with no picture, so it is failed honestly. */
   private var missedFrames = 0
+  /** The encoder the missed count belongs to: a fresh piece's encoder starts
+   *  with a clean count, instead of inheriting the previous piece's tail of
+   *  misses and failing on its first hiccup. */
+  private var missedEncoder: com.pedro.encoder.video.VideoEncoder? = null
 
   init {
     squareVertex = ByteBuffer.allocateDirect(squareVertexDataFilter.size * FLOAT_SIZE_BYTES)
@@ -86,14 +93,49 @@ class CleanTapFilter : BaseFilterRender() {
   }
 
   override fun initGlFilter(context: Context) {
-    program = GlUtil.createProgram(VERTEX_SHADER, FRAGMENT_SHADER)
-    aPositionHandle = GLES20.glGetAttribLocation(program, "aPosition")
-    aTextureHandle = GLES20.glGetAttribLocation(program, "aTextureCoord")
-    uMVPMatrixHandle = GLES20.glGetUniformLocation(program, "uMVPMatrix")
-    uSTMatrixHandle = GLES20.glGetUniformLocation(program, "uSTMatrix")
-    uSamplerHandle = GLES20.glGetUniformLocation(program, "uSampler")
-    if (screenRender == null) {
-      screenRender = ScreenRender().also { it.initGl(context) }
+    // A re-init on the SAME context (filter re-added to the chain)
+    // overwrote the program and ScreenRender without releasing
+    // either — a GL program and render leaked per re-add. On a
+    // NEW context the old ids belong to the dead context and must
+    // only be dropped, never deleted (the id may be reused here).
+    val currentContext = try { EGL14.eglGetCurrentContext() } catch (_: Exception) { null }
+    if (initContext != null && initContext === currentContext) {
+      try { screenRender?.release() } catch (_: Exception) {}
+      if (program != -1) try { GLES20.glDeleteProgram(program) } catch (_: Exception) {}
+    }
+    screenRender = null
+    program = -1
+    initContext = currentContext
+    // Guarded like the ScreenRender init below: a createProgram throw
+    // escaped into Pedro's GL thread and took the chain's init (and the
+    // recording tap's) with it. Program -1 draws nothing pass-through,
+    // but the screen render below still inits, so the clean recording
+    // keeps collecting the camera picture.
+    try {
+      program = GlUtil.createProgram(VERTEX_SHADER, FRAGMENT_SHADER)
+      aPositionHandle = GLES20.glGetAttribLocation(program, "aPosition")
+      aTextureHandle = GLES20.glGetAttribLocation(program, "aTextureCoord")
+      uMVPMatrixHandle = GLES20.glGetUniformLocation(program, "uMVPMatrix")
+      uSTMatrixHandle = GLES20.glGetUniformLocation(program, "uSTMatrix")
+      uSamplerHandle = GLES20.glGetUniformLocation(program, "uSampler")
+    } catch (_: Exception) {
+      program = -1
+    }
+    // Fresh every init, like the program above: initGlFilter runs again
+    // on a new GL context (view replaced going to/from the background),
+    // and a ScreenRender kept from the old context holds that context's
+    // program/texture ids — every encoder draw then failed, the missed
+    // count failed the piece, and its successor inherited the same dead
+    // render. The window surface/config already key on the context
+    // (see drawIntoEncoder); the render was the neighbour they missed.
+    // Guarded: an init throw here escaped into Pedro's GL thread and
+    // took the stream chain's init with it. Null instead — drawIntoEncoder
+    // reports missed frames and the piece fails honestly, while this
+    // filter's pass-through keeps the stream picture flowing.
+    screenRender = try {
+      ScreenRender().also { it.initGl(context) }
+    } catch (_: Exception) {
+      null
     }
   }
 
@@ -103,7 +145,13 @@ class CleanTapFilter : BaseFilterRender() {
     // (the grade filters unbind to it, and the encoder draw switches surfaces).
     val binding = IntArray(1)
     GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, binding, 0)
-    encodeClean()
+    // Guarded here, not only inside encodeClean: its missed-frame
+    // failure report (and the grades-empty path before its own try)
+    // could throw out of encodeClean, skipping the framebuffer
+    // restore and this filter's pass-through draw — the stream chain
+    // below then drew into the wrong target that frame. The tap must
+    // never take the stream's GL thread down with it (see class doc).
+    try { encodeClean() } catch (_: Exception) {}
     GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, binding[0])
     GLES20.glViewport(0, 0, getWidth(), getHeight())
 
@@ -132,7 +180,9 @@ class CleanTapFilter : BaseFilterRender() {
   }
 
   override fun disableResources() {
-    GlUtil.disableResources(aTextureHandle, aPositionHandle)
+    // Guarded: a throw escaped into Pedro's release chain and skipped
+    // the filters after this one.
+    try { GlUtil.disableResources(aTextureHandle, aPositionHandle) } catch (_: Exception) {}
   }
 
   override fun release() {
@@ -141,26 +191,76 @@ class CleanTapFilter : BaseFilterRender() {
       if (display != null && display !== EGL14.EGL_NO_DISPLAY) destroyWindowSurface(display)
     } catch (_: Exception) {
     }
-    try {
-      screenRender?.release()
-    } catch (_: Exception) {
+    // Same-context only, like the program below: ScreenRender.release
+    // deletes ITS program id, which on a new context may name a live
+    // program of that context.
+    val releaseContext = try { EGL14.eglGetCurrentContext() } catch (_: Exception) { null }
+    if (initContext != null && initContext === releaseContext) {
+      try { screenRender?.release() } catch (_: Exception) {}
     }
     screenRender = null
-    if (program != -1) {
-      GLES20.glDeleteProgram(program)
-      program = -1
+    // Same-context only, like GradeFilterRender.release: on a new
+    // context this id may name a live program of that context.
+    val currentContext = try { EGL14.eglGetCurrentContext() } catch (_: Exception) { null }
+    if (program != -1 && initContext != null && initContext === currentContext) {
+      try { GLES20.glDeleteProgram(program) } catch (_: Exception) {}
+    }
+    program = -1
+    initContext = null
+  }
+
+  /** A frame that could not be encoded at all. A long run fails the piece
+   *  honestly instead of leaving an audio-only file the replay cutter then
+   *  silently skips — every silent return below used to hide exactly that. */
+  private fun missed(rec: CleanRecorder, reason: String) {
+    // ~4-8 s of frames: long enough for the GL surface to be rebuilt after the
+    // app comes back from the background (FAISAL, 2026-12-11: he popped over to
+    // YouTube mid-live and the recording died on return), short enough that a
+    // truly dead encoder still fails the piece honestly instead of writing
+    // minutes of sound with no picture. The view restarts a fresh piece after
+    // a failure, so this only bounds the gap.
+    if (++missedFrames >= 240) {
+      missedFrames = 0
+      // Only the piece whose encoder missed these frames may be failed:
+      // if it already closed (replay) and a successor is recording on a
+      // fresh encoder, this stale run must not fail the successor. The
+      // encoder check and the piece naming are one atomic step in the
+      // recorder — reading currentPath() after a separate encoder check
+      // could name the successor that started in between.
+      val encoder = missedEncoder ?: return
+      rec.failPieceIfEncoder(encoder, reason)
     }
   }
 
-  /** One frame of the graded camera picture into the clean encoder, if it is running. */
+  /** One frame of the graded camera picture into the recording encoder, if it is running. */
   private fun encodeClean() {
     val rec = recorder ?: return
     if (!rec.tapArmed) return
-    val encoder = rec.activeEncoder ?: return
+    val encoder = rec.activeEncoder
+    if (encoder == null) {
+      // Armed with no encoder is only the race window between pieces
+      // (the encoder is set before arming and cleared after disarming),
+      // never a persistent state: counting it let misses from a closing
+      // piece accumulate against its successor.
+      missedFrames = 0
+      missedEncoder = null
+      return
+    }
+    if (encoder !== missedEncoder) {
+      missedEncoder = encoder
+      missedFrames = 0
+    }
     val grades = gradeFilters
-    if (grades.isEmpty()) return
+    if (grades.isEmpty()) {
+      missed(rec, "recording stopped: the grade filters were not attached")
+      return
+    }
     try {
-      val surface = encoder.inputSurface ?: return
+      val surface = encoder.inputSurface
+      if (surface == null) {
+        missed(rec, "recording stopped: the recording encoder gave no input surface")
+        return
+      }
       // Grade the camera picture on its own. In the main chain the first grade
       // filter reads the feed (or this filter's pass-through); here it must read
       // the raw camera texture. The rest of the grade chain is already linked
@@ -168,20 +268,33 @@ class CleanTapFilter : BaseFilterRender() {
       val first = grades[0]
       val saved = first.previousTexId
       first.previousTexId = previousTexId
-      for (g in grades) g.draw()
-      first.previousTexId = saved
+      try {
+        for (g in grades) g.draw()
+      } finally {
+        // Restored even when a grade draw throws: leaving the raw camera
+        // texture as the grade's input stuck the MAIN chain on it too
+        // (the second-angle feed vanished from the stream until the
+        // filters were rebuilt), because every later frame saved and
+        // restored the wrong pointer.
+        first.previousTexId = saved
+      }
       if (drawIntoEncoder(surface, grades[grades.size - 1].texId, encoder.width, encoder.height)) {
         missedFrames = 0
-      } else if (++missedFrames >= 90) {
-        missedFrames = 0
-        rec.failPiece("clean recording stopped: the second encoder could not be drawn to")
+      } else {
+        missed(rec, "recording stopped: the recording encoder could not be drawn to")
       }
     } catch (e: Exception) {
-      rec.failPiece("clean recording stopped: ${e.message ?: "gl tap failed"}")
+      // One bad frame (surface being rebuilt, context swap) must not kill the
+      // piece: count it like any other missed frame and let a long run fail.
+      dropWindowSurface()
+      missed(rec, "recording stopped: ${e.message?.takeIf { it.isNotBlank() } ?: "gl tap failed"}")
     } finally {
       // The detour must not leak GL errors into the main chain's own checks.
       try {
-        while (GLES20.glGetError() != GLES20.GL_NO_ERROR) {
+        // Bounded: a context answering an error forever spun the
+        // GL thread here and froze stream and preview together.
+        var drained = 0
+        while (drained++ < 32 && GLES20.glGetError() != GLES20.GL_NO_ERROR) {
           // drained
         }
       } catch (_: Exception) {
@@ -197,6 +310,14 @@ class CleanTapFilter : BaseFilterRender() {
     if (display == null || display === EGL14.EGL_NO_DISPLAY) return false
     val context: EGLContext = EGL14.eglGetCurrentContext() ?: return false
     if (context === EGL14.EGL_NO_CONTEXT) return false
+    // A new GL context (the view was replaced going to/from the background)
+    // invalidates the cached config and window surface: both belong to the
+    // old context, and drawing through them fails every frame from then on.
+    if (boundContext !== context) {
+      destroyWindowSurface(display)
+      eglConfig = null
+      boundContext = context
+    }
     if (boundSurface !== surface || windowSurface == null) {
       destroyWindowSurface(display)
       val config = configFor(display, context) ?: return false
@@ -208,15 +329,39 @@ class CleanTapFilter : BaseFilterRender() {
     val win = windowSurface ?: return false
     val prevDraw = EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW)
     val prevRead = EGL14.eglGetCurrentSurface(EGL14.EGL_READ)
-    if (!EGL14.eglMakeCurrent(display, win, win, context)) return false
+    if (!EGL14.eglMakeCurrent(display, win, win, context)) {
+      // Self-heal: drop the window surface so the next frame builds a fresh
+      // one on the encoder. Caching a dead surface here is what turned a
+      // transient background/return hiccup into a dead recording.
+      destroyWindowSurface(display)
+      return false
+    }
     try {
       render.setTexId(texId)
       render.drawEncoder(width, height, portraitFrame, 0, false, false, null)
       EGLExt.eglPresentationTimeANDROID(display, win, System.nanoTime())
-      return EGL14.eglSwapBuffers(display, win)
+      val swapped = EGL14.eglSwapBuffers(display, win)
+      if (!swapped) destroyWindowSurface(display)
+      return swapped
     } finally {
-      EGL14.eglMakeCurrent(display, prevDraw, prevRead, context)
+      // Guarded: a restore throw replaced the swapped result (or the
+      // draw's own exception), and encodeClean then counted a frame
+      // that had in fact landed as missed and dropped the surface.
+      try { EGL14.eglMakeCurrent(display, prevDraw, prevRead, context) } catch (_: Exception) {}
     }
+  }
+
+  /** Drops the cached encoder window surface (best effort, any thread state). */
+  private fun dropWindowSurface() {
+    try {
+      val display = EGL14.eglGetCurrentDisplay()
+      if (display != null && display !== EGL14.EGL_NO_DISPLAY) destroyWindowSurface(display)
+    } catch (_: Exception) {
+    }
+    windowSurface = null
+    boundSurface = null
+    boundContext = null
+    eglConfig = null
   }
 
   /** The EGL config of the stream's own context, so the window surface can share it. */
