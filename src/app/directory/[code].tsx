@@ -1,3 +1,4 @@
+import { Button , Card, Empty, LiveBadge, Screen, Section } from '@/ui/kit';
 import { Ionicons } from '@expo/vector-icons';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
@@ -7,7 +8,6 @@ import { Text } from '@/ui/Text';
 import { useMinuteNow } from '@/live/staleness';
 import { pageLiveCodes, watchTournamentPage, type TournamentPage } from '@/live/tournamentPage';
 import { setFollowTournament, useRole, useViewerPrefs } from '@/store/role';
-import { Card, Empty, LiveBadge, Screen, Section } from '@/ui/kit';
 import { radius, space, useColors } from '@/ui/tokens';
 
 /**
@@ -55,10 +55,11 @@ function DirectoryTournament() {
     }
   };
 
+  const [retry,setRetry]=useState(0);
   useEffect(() => {
     if (!code) return;
     return watchTournamentPage(code, setPage, setConnected);
-  }, [code]);
+  }, [code,retry]);
 
   return (
     <Screen>
@@ -75,7 +76,7 @@ function DirectoryTournament() {
       {!page ? (
         <Empty
           emoji="🏆"
-          title={connected ? 'Tournament not found' : 'Connecting…'}
+          action={<Button title="Retry" onPress={()=>setRetry(n=>n+1)}/>} title={connected ? 'Page unavailable or delayed' : 'Connecting…'}
           text={
             connected
               ? 'This tournament is not in the public directory — its organizer may have taken it private, or the code is wrong.'
@@ -86,7 +87,7 @@ function DirectoryTournament() {
         <View style={{ gap: space(4) }}>
           <Text style={{ color: c.muted, fontSize: 13.5, marginLeft: 50 }}>
             {page.teams.length} teams · {page.overs} overs{page.series ? ' · Series' : ''} · Page updated by the organizer{' '}
-            {new Date(page.updatedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}
+            {new Date(page.updatedAt).toLocaleString(undefined, { day: 'numeric', month: 'short',hour:'2-digit',minute:'2-digit' })}
           </Text>
 
           {role === 'viewer' ? (

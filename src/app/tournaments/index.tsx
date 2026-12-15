@@ -194,11 +194,12 @@ export default function Tournaments() {
         ) : null}
       </View>
 
+      {tournaments.length>0?<Button title="New tournament" onPress={()=>{if(claimOpen())router.push('/tournaments/new' as never);}}/>:null}
       {tournaments.length === 0 ? (
         <Empty
           emoji="🏆"
           title="No tournaments yet"
-          text="Start one from the red NEW card on Home."
+          text="Choose New tournament below."
           action={<Button title="New tournament" onPress={() => { if (claimOpen()) router.push('/tournaments/new' as never); }} />}
         />
       ) : rows.length ? (

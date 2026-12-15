@@ -27,6 +27,7 @@ function MatchPoster() {
   const match = useMatch(id);
   const tournament = useTournament(match?.tournament?.id ?? '');
   const state = useMemo(() => (match ? stateOf(match) : null), [match]);
+  const [sharing,setSharing]=useState(false);
   const [busy, setBusy] = useState(false);
   // Synchronous twin of busy: Download and Share are separate Buttons,
   // so tapping one then the other fast ran both captures/share sheets
@@ -63,7 +64,7 @@ function MatchPoster() {
       setMsg('Could not make the poster. Try again.');
     } finally {
       busyRef.current = false;
-      setBusy(false);
+      setBusy(false);setSharing(false);
     }
   };
 
@@ -91,6 +92,7 @@ function MatchPoster() {
 
   const share = () =>
     run(async () => {
+      setSharing(true);
       const uri = await capture();
       if (Platform.OS !== 'web') {
         if (!(await Sharing.isAvailableAsync())) return 'Sharing is not available on this phone.';
@@ -100,7 +102,7 @@ function MatchPoster() {
       const blob = await (await fetch(uri)).blob();
       const file = new File([blob], `${fileBase}-poster.png`, { type: 'image/png' });
       if (navigator.canShare?.({ files: [file] })) {
-        await navigator.share({ files: [file] }).catch(() => undefined);
+        try {await navigator.share({files:[file]});} catch(e){if(e instanceof Error && e.name==='AbortError')return null;return 'Sharing failed. Use Download to save a copy.';}
         return null;
       }
       webDownload(uri);
@@ -139,10 +141,10 @@ function MatchPoster() {
 
       <View style={{ flexDirection: 'row', gap: space(3), marginTop: space(4) }}>
         <View style={{ flex: 1 }}>
-          <Button title={busy ? 'Making…' : 'Download'} icon={<Ionicons name="download" size={19} color="#FFFFFF" />} disabled={busy} onPress={() => void download()} />
+          <Button title={busy&&!sharing ? 'Making…' : 'Download'} icon={<Ionicons name="download" size={19} color="#FFFFFF" />} disabled={busy} onPress={() => void download()} />
         </View>
         <View style={{ flex: 1 }}>
-          <Button title="Share" tone="secondary" icon={<Ionicons name="share-social" size={19} color={c.text} />} disabled={busy} onPress={() => void share()} />
+          <Button title={sharing?'Sharing…':'Share'} tone="secondary" icon={<Ionicons name="share-social" size={19} color={c.text} />} disabled={busy} onPress={() => void share()} />
         </View>
       </View>
     </Screen>

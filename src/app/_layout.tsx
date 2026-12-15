@@ -259,7 +259,7 @@ export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
       <MaterialCommunityIcons name="cricket" size={48} color={c.primary} />
       <Text style={{ color: c.text, fontSize: 20, fontWeight: '800', textAlign: 'center' }}>Something went wrong</Text>
       <Text style={{ color: c.muted, textAlign: 'center', maxWidth: 360 }}>
-        Fikar na karein — aap ka score is phone par rakha hai, aur app har ball ko score hotay hi save karnay ki koshish karti hai.
+        Dobara open karein. Scoring se pehle owner ke phone par last ball aur score check karein.
       </Text>
       <Pressable accessibilityRole="button" accessibilityLabel="Try again" onPress={() => void retry()} style={{ backgroundColor: c.primary, paddingHorizontal: 22, paddingVertical: 12, borderRadius: 999, marginTop: 8 }}>
         <Text style={{ color: c.onPrimary, fontWeight: '800' }}>Try again</Text>

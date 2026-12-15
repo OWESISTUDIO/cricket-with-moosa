@@ -1,7 +1,8 @@
+import { replay } from '@/engine/replay';
 import { Ionicons } from '@expo/vector-icons';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Modal, Pressable, ScrollView, View } from 'react-native';
+import { Alert, Modal, Pressable, ScrollView, View } from 'react-native';
 import { feed } from '@/engine/feed';
 import type { DismissalKind, Extra, MatchEvent } from '@/engine/types';
 import { editEvent, setOvers, useMatch } from '@/store/matches';
@@ -165,6 +166,10 @@ export default function EditMatch() {
         <BallEditor
           key={`${match.setup.id}-${editing.index}`}
           over={editing.over}
+          ends={(() => {
+            const at = replay(match.setup,match.events.slice(0,editing.index)).current;
+            return [at.striker,at.nonStriker].filter((id):id is string=>!!id).map(id=>({value:id,label:names.get(id)??id}));
+          })()}
           ev={editing.ev}
           onClose={() => setEditing(null)}
           onSave={async (next) => {
@@ -194,8 +199,11 @@ export default function EditMatch() {
   );
 }
 
-function BallEditor({ over, ev, onClose, onSave }: { over: string; ev: BallEvent; onClose: () => void; onSave: (next: BallEvent | null) => Promise<string | null> }) {
+function BallEditor({ ends, over, ev, onClose, onSave }: { ends:{value:string;label:string}[]; over: string; ev: BallEvent; onClose: () => void; onSave: (next: BallEvent | null) => Promise<string | null> }) {
   const c = useColors();
+  const [dismissed,setDismissed]=useState(ev.wicket?.out ?? ends[0]?.value ?? '');
+  const [from,setFrom]=useState<NonNullable<BallEvent['noBallRunsFrom']>>(ev.noBallRunsFrom??'bat');
+  const [boundaryChoice,setBoundaryChoice]=useState<boolean|null>(null);
   const [runs, setRuns] = useState(ev.runs);
   const [extra, setExtra] = useState<ExtraChoice>(ev.extra ?? 'none');
   const [out, setOut] = useState<OutChoice>((ev.wicket?.kind as OutChoice | undefined) ?? 'none');
@@ -212,6 +220,13 @@ function BallEditor({ over, ev, onClose, onSave }: { over: string; ev: BallEvent
     savingRef.current = true;
     setSaving(true);
     try {
+      if(!next){
+        const accepted=await new Promise<boolean>(resolve=>Alert.alert('Delete ball '+over+'?', 'This will recalculate the score.',[
+          {text:'Cancel',style:'cancel',onPress:()=>resolve(false)},
+          {text:'Delete',style:'destructive',onPress:()=>resolve(true)}
+        ],{cancelable:true,onDismiss:()=>resolve(false)}));
+        if(!accepted)return;
+      }
       setWhy(await onSave(next));
     } finally {
       savingRef.current = false;
@@ -222,7 +237,7 @@ function BallEditor({ over, ev, onClose, onSave }: { over: string; ev: BallEvent
   const build = (): BallEvent => {
     const next: BallEvent = { type: 'ball', runs };
     if (extra !== 'none') next.extra = extra;
-    if (ev.noBallRunsFrom && extra === 'noball') next.noBallRunsFrom = ev.noBallRunsFrom;
+    if (extra === 'noball' && (from !== 'bat' || ev.noBallRunsFrom)) next.noBallRunsFrom = from;
     // 45C: rebuilding the ball from the three choices dropped what
     // they do not show. The measured speed vanished on ANY edit, and
     // boundary was forced on every 4/6: a 6 byes (or 6 off a no-ball
@@ -234,8 +249,8 @@ function BallEditor({ over, ev, onClose, onSave }: { over: string; ev: BallEvent
     const sameScore = runs === ev.runs && extra === (ev.extra ?? 'none');
     const boundary = sameScore
       ? !!ev.boundary
-      : extra !== 'wide' && (runs === 4 || (runs === 6 && (extra === 'none' || (extra === 'noball' && (ev.noBallRunsFrom ?? 'bat') === 'bat'))));
-    if (boundary) next.boundary = true;
+      : extra !== 'wide' && (runs === 4 || (runs === 6 && (extra === 'none' || (extra === 'noball' && from === 'bat'))));
+    if ((boundaryChoice ?? boundary) && extra!=='wide' && (runs===4 || (runs===6 && (extra==='none'||(extra==='noball'&&from==='bat'))))) next.boundary=true;
     if (ev.speedKmh != null) next.speedKmh = ev.speedKmh;
     // 46C: a kind change must not carry the recorded end into a
     // striker-only dismissal — a non-striker run out re-picked as
@@ -246,7 +261,7 @@ function BallEditor({ over, ev, onClose, onSave }: { over: string; ev: BallEvent
     // recorded end, as does the unchanged kind.
     const eitherEnd = out === 'runout' || out === 'obstructing' || out === 'retired';
     const keepOut = ev.wicket && (ev.wicket.kind === out || eitherEnd) ? ev.wicket.out : '';
-    if (out !== 'none') next.wicket = { kind: out, out: keepOut, ...(ev.wicket?.fielder && ev.wicket.kind === out ? { fielder: ev.wicket.fielder } : {}) };
+    if (out !== 'none') next.wicket = { kind: out, out: eitherEnd ? dismissed : keepOut, ...(ev.wicket?.fielder && ev.wicket.kind === out ? { fielder: ev.wicket.fielder } : {}) };
     return next;
   };
 
@@ -294,6 +309,9 @@ function BallEditor({ over, ev, onClose, onSave }: { over: string; ev: BallEvent
               ]}
             />
             {why ? <Text style={{ color: c.danger, fontWeight: '600' }}>{why}</Text> : null}
+            {extra==='noball'? <Choice value={from} onChange={setFrom} options={[{value:'bat',label:'Bat'},{value:'bye',label:'Bye'},{value:'legbye',label:'Leg bye'}]}/> : null}
+            {extra!=='wide'&&(runs===4||(runs===6&&(extra==='none'||(extra==='noball'&&from==='bat'))))?<Choice value={build().boundary?1:0} onChange={v=>setBoundaryChoice(v===1)} options={[{value:1,label:'Boundary'},{value:0,label:'All run'}]}/> : null}
+            {['runout','retired','obstructing'].includes(out)?<><Label>Player out</Label><Choice value={dismissed} onChange={setDismissed} options={ends}/></>:null}
             <Button title="Save" disabled={saving} onPress={() => run(build())} />
             <Button title="Delete this ball" tone="secondary" disabled={saving} onPress={() => run(null)} />
             <Button title="Cancel" tone="secondary" disabled={saving} onPress={() => { markBack(); onClose(); }} />

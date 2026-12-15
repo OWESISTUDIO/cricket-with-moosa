@@ -6,8 +6,6 @@ import { claimBack } from '@/ui/backClaim';
 import { useBackLayer } from '@/ui/useBackLayer';
 import { Text } from '@/ui/Text';
 import { useLive } from '@/live/useLive';
-import { PollCard } from '@/live/PollCard';
-import { loadMyVote, saveMyVote, usePollVoteSender, useVoterId } from '@/live/poll';
 import { preStartDetails } from '@/live/preStart';
 import { tossText } from '@/engine/summary';
 import { youTubeArea, youTubeVideoId, youTubeWatchUrl } from '@/live/youtubeEmbed';
@@ -19,7 +17,7 @@ import { isScoringFresh } from '@/live/staleness';
 import type { SnapshotHighlight } from '@/live/sync';
 import { winProbability } from '@/engine/winProb';
 import { MatchCentre, type CentreTab } from '@/scoring/MatchCentre';
-import { Card, Empty, LiveBadge, Loading, Screen, Segmented, TeamDot } from '@/ui/kit';
+import { Button, Card, Empty, LiveBadge, Loading, Screen, Segmented, TeamDot } from '@/ui/kit';
 import { useOpenClaim } from '@/ui/MatchCards';
 import { radius, space, useColors } from '@/ui/tokens';
 
@@ -82,7 +80,8 @@ function DetailRow({
 function LiveViewer() {
   const { code } = useLocalSearchParams<{ code: string }>();
   const c = useColors();
-  const live = useLive(code);
+  const [retry,setRetry]=useState(0);
+  const live=useLive(code,retry);
   const [tab, setTab] = useState<CentreTab>('overview');
   // Captured once per mount (lazy init) for the pre-start panel's Aaj/Kal day label.
   const [now] = useState(() => Date.now());
@@ -93,48 +92,10 @@ function LiveViewer() {
   const [shareBusy, setShareBusy] = useState(false);
   const claimOpen = useOpenClaim(); // 35C: Watch/moment external-open double tap
   const goBack = () => { if (shareBusyRef.current) return; if (!claimBack()) return; if (router.canGoBack()) router.back(); else router.replace('/'); };
-  // Viewer poll: this device's voter id, its remembered vote on the current poll,
-  // and the way back to the host with a new vote.
-  const voterId = useVoterId();
-  const voteSender = usePollVoteSender(code);
-  const pollId = live.status === 'live' ? live.snapshot.poll?.id : undefined;
-  const [myVote, setMyVote] = useState<number | null>(null);
-  // Synchronous twin of myVote, keyed by poll: state lands after render,
-  // so tapping two options fast cast BOTH votes (the second overwriting
-  // the first on the host and in storage) despite vote-once. It also
-  // stops the remembered-vote load below from wiping a vote cast while
-  // that load was still in flight, which re-opened voting.
-  const votedPollRef = useRef<string | null>(null);
-  // A new poll means a new vote: forget the old one while rendering (the documented
-  // replacement for resetting it in an effect), then load this poll's remembered vote.
-  const [prevPollId, setPrevPollId] = useState(pollId);
-  if (prevPollId !== pollId) {
-    setPrevPollId(pollId);
-    setMyVote(null);
-  }
-  useEffect(() => {
-    if (!code || !pollId) return;
-    let alive = true;
-    void loadMyVote(code, pollId).then((v) => {
-      if (!alive || votedPollRef.current === pollId) return;
-      if (v !== null) votedPollRef.current = pollId;
-      setMyVote(v);
-    });
-    return () => {
-      alive = false;
-    };
-  }, [code, pollId]);
-  const castVote = (option: number) => {
-    if (!code || !pollId || !voterId || myVote !== null || votedPollRef.current === pollId) return;
-    votedPollRef.current = pollId;
-    setMyVote(option);
-    void saveMyVote(code, pollId, option);
-    voteSender.castVote(pollId, option, voterId);
-  };
   // Nothing for two minutes usually means a mistyped code or a scorer who has not started.
   const [slow, setSlow] = useState(false);
   useEffect(() => {
-    const t = setTimeout(() => setSlow(true), 120_000);
+    const t = setTimeout(() => setSlow(true), 15_000);
     return () => clearTimeout(t);
   }, [code]);
   // A slow clock for the staleness note below: re-checked every minute, so a
@@ -156,7 +117,7 @@ function LiveViewer() {
   // snapshot's own watch link carries the broadcast's URL. A player that
   // fails to load falls back to the external Watch button — and a new
   // video (a restarted broadcast) earns a fresh try, reset while rendering
-  // like the poll vote above.
+  // like above.
   const ytId = youTubeVideoId(liveSnapshot?.watch?.[0]);
   const [embedFailed, setEmbedFailed] = useState(false);
   const [prevYtId, setPrevYtId] = useState(ytId);
@@ -179,13 +140,15 @@ function LiveViewer() {
         <Stack.Screen options={{ headerShown: false }} />
         <Empty
           emoji="⏳"
-          title={`Match ${code ?? ''} abhi shuru nahi hua`}
+          title={`Match ${code ?? ''} · Waiting for score`}
           text={
             slow
               ? 'Nothing for a while. Check the 6-letter code, or ask the scorer if scoring has started and they are online. If the match is finished, its final page only lives while the scorer keeps the match — a deleted match\'s page is gone.'
-              : 'The score appears here as soon as the first ball is scored.'
+              : 'Check the code and ask the scorer to stay online.'
           }
         />
+        <Button title="Retry" onPress={()=>setRetry(v=>v+1)}/>
+        <Button title="Check code" tone="secondary" onPress={()=>router.replace('/viewer')}/>
       </Screen>
     );
   }
@@ -352,8 +315,6 @@ function LiveViewer() {
         <Ionicons name="logo-whatsapp" size={18} color="#FFF" />
         <Text style={{ color: '#FFF', fontWeight: '800' }}>{state.result ? 'Share result on WhatsApp' : 'Share score on WhatsApp'}</Text>
       </Pressable>
-      {/* Viewer poll, when the host is running one: vote once, then live results. */}
-      {snapshot.poll ? <PollCard poll={snapshot.poll} myVote={myVote} onVote={castVote} /> : null}
       {/* Match-up: both sides face to face, with the state of play */}
       <Card style={{ backgroundColor: c.surface, shadowColor: '#000', shadowOpacity: 0.14, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 3, gap: space(3) }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>

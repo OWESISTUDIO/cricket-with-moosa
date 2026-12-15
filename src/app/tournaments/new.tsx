@@ -72,6 +72,7 @@ export default function NewTournament() {
       const all: string[] = [];
       for (const n of [...picked, ...teams.split('\n')]) {
         const k = n.trim().toLowerCase();
+        if(k&&seen.has(k))throw new Error('Duplicate team · '+n.trim()+'. Remove the repeated entry.');
         if (k && !seen.has(k)) {
           seen.add(k);
           all.push(n);
@@ -82,7 +83,7 @@ export default function NewTournament() {
         mode === 'series'
           ? await createSeries(name, Number(overs), all[0] ?? '', all[1] ?? '', Number(matchCount))
           : await createTournament(name, Number(overs), all, format);
-      if (logo) await setTournamentLogo(t.id, logo);
+      if (logo) await setTournamentLogo(t.id,logo).catch(()=>Alert.alert('Tournament created','Logo could not be saved. Do not recreate the tournament.'));
       markBack(); // 35C: replace fallthrough to Back underneath
       router.replace(`/tournaments/${t.id}` as never);
     } catch (e) {

@@ -1,6 +1,6 @@
 import { router } from 'expo-router';
 import { useEffect } from 'react';
-import { View } from 'react-native';
+import { View, Text } from 'react-native';
 import { markBack } from '@/ui/backClaim';
 
 /**
@@ -13,5 +13,5 @@ export default function AuthorizeReturn() {
     if (router.canGoBack()) router.back();
     else router.replace('/');
   }, []);
-  return <View style={{ flex: 1 }} />;
+  return <View style={{flex:1,alignItems:"center",justifyContent:"center"}}><Text>Returning from Facebook… Check login status in Settings.</Text></View>;
 }

@@ -1,9 +1,9 @@
+import { TextInput , Text } from '@/ui/Text';
 import { Ionicons } from '@expo/vector-icons';
 import { Stack, router } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import { Pressable, View } from 'react-native';
 import { claimBack } from '@/ui/backClaim';
-import { Text } from '@/ui/Text';
 import { useMinuteNow } from '@/live/staleness';
 import { pageLiveCodes, watchTournamentDirectory, type TournamentPage } from '@/live/tournamentPage';
 import { setFollowTournament, useRole, useViewerPrefs } from '@/store/role';
@@ -33,8 +33,9 @@ function useOpenClaims() {
 }
 
 export default function TournamentDirectory() {
+  const [query,setQuery]=useState('');
   const c = useColors();
-  const [pages, setPages] = useState<TournamentPage[]>([]);
+  const [allPages, setPages] = useState<TournamentPage[]>([]);
   const [connected, setConnected] = useState(false);
   const now = useMinuteNow();
   const goBack = () => { if (!claimBack()) return; if (router.canGoBack()) router.back(); else router.replace('/'); };
@@ -44,6 +45,7 @@ export default function TournamentDirectory() {
   const { role } = useRole();
   const isViewer = role === 'viewer';
   const prefs = useViewerPrefs();
+  const pages=allPages.filter(x=>[x.name,x.code,...x.teams.map(t=>t.name)].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
   const followedPages = isViewer ? pages.filter((p) => prefs.followTournaments.includes(p.code)) : [];
   const restPages = isViewer ? pages.filter((p) => !prefs.followTournaments.includes(p.code)) : pages;
 
@@ -106,6 +108,7 @@ export default function TournamentDirectory() {
       <Text style={{ color: c.muted, fontSize: 15, marginBottom: space(4), marginLeft: isViewer ? 0 : 50 }}>
         {connected ? 'Public tournaments from organizers everywhere' : 'Connecting…'}
       </Text>
+      <TextInput value={query} onChangeText={setQuery} placeholder="Tournament, team or code" accessibilityLabel="Tournament, team or code" placeholderTextColor={c.muted} style={{padding:12,color:c.text,backgroundColor:c.surface2,borderRadius:12,marginBottom:12}}/>
       {pages.length ? (
         <View style={{ gap: space(4) }}>
           {followedPages.length ? (
@@ -116,7 +119,7 @@ export default function TournamentDirectory() {
           ) : null}
           {restPages.length ? (
             <View style={{ gap: space(2) }}>
-              {followedPages.length ? <Section title="All tournaments" /> : null}
+              {followedPages.length ? <Section title="Other tournaments" /> : null}
               {restPages.map(card)}
             </View>
           ) : null}

@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { useLocalSearchParams } from 'expo-router';
 import { Platform, View } from 'react-native';
-import { Text } from '@/ui/Text';
+
 import { ScoreBar } from '@/design/ScoreBar';
 import { useLive } from '@/live/useLive';
 
@@ -33,11 +33,7 @@ export default function Overlay() {
           teamColours={live.snapshot.teamColours}
           venue={live.snapshot.venue ?? null}
         />
-      ) : (
-        <Text style={{ color: '#FFFFFF', opacity: 0.6, textAlign: 'center' }}>
-          {live.status === 'waiting' ? `Waiting for ${code ?? ''}…` : 'Connecting…'}
-        </Text>
-      )}
+      ) : null}
     </View>
   );
 }

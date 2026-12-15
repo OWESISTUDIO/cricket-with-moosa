@@ -1,11 +1,11 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Platform, Pressable, View } from 'react-native';
 import { CameraStudio } from '@/camera/CameraStudio';
 import { ScoreHeader } from '@/scoring/ScoreHeader';
 import { ScoringPanel } from '@/scoring/ScoringPanel';
-import { BroadcastControls } from '@/team/BroadcastControls';
+import { RemoteDesk } from '@/team/RemoteDesk';
 import { stateOf } from '@/store/matches';
 import { rememberJoin } from '@/team/recent';
 import { useHelper } from '@/team/useHelper';
@@ -23,12 +23,12 @@ function ConnectionRow({ connected }: { connected: boolean }) {
   const c = useColors();
   const goBack = () => { if (!claimBack()) return; if (router.canGoBack()) router.back(); else router.replace('/'); };
   return (
-    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: space(2) }}>
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 }}>
       <Pressable accessibilityRole="button" accessibilityLabel="Back" hitSlop={10} onPress={goBack} style={{ width: 32, height: 32, alignItems: 'center', justifyContent: 'center', marginLeft: -6 }}>
         <Ionicons name="arrow-back" size={20} color={c.text} />
       </Pressable>
       <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: connected ? '#1E7A4C' : '#E08A1E' }} />
-      <Text style={{ color: c.muted, fontSize: 12, fontWeight: '600' }}>{connected ? 'Connected' : 'Connecting'}{APP_VERSION ? ` · v${APP_VERSION}` : ''}</Text>
+      <Text style={{ color: c.muted, fontSize: 12, fontWeight: '600' }}>{connected ? 'Owner linked' : 'Connecting'}{APP_VERSION ? ` · v${APP_VERSION}` : ''}</Text>
     </View>
   );
 }
@@ -43,16 +43,10 @@ export default function RemoteMatch() {
   const c = useColors();
   const { code } = useLocalSearchParams<{ code: string }>();
   const h = useHelper(code);
-  const { loadCameraCatalog, ownerHeard } = h;
+
   const state = useMemo(() => (h.match ? stateOf(h.match) : null), [h.match]);
   const [camera, setCamera] = useState(false);
   const [scoreToo, setScoreToo] = useState(false);
-  const [cameraCatalog, setCameraCatalog] = useState<Awaited<ReturnType<typeof h.loadCameraCatalog>>>(null);
-  const [cameraStatus, setCameraStatus] = useState<string | null>(null);
-  // Only the newest control may set the status line: a slow ack for an
-  // earlier Replay landing after a newer graphic/Hide used to overwrite
-  // its result here, contradicting BroadcastControls' own stale-ack guard.
-  const controlSeq = useRef(0);
   // A new join code reuses this screen (recent joins push the same
   // route): the previous match's camera-open/score-too/catalog/status
   // must not orphan into the new match — camera open would mount the
@@ -62,12 +56,7 @@ export default function RemoteMatch() {
     setJoinedCode(code);
     setCamera(false);
     setScoreToo(false);
-    setCameraCatalog(null);
-    setCameraStatus(null);
   }
-  useEffect(() => {
-    controlSeq.current += 1;
-  }, [code]);
   // A browser cannot stream camera video, so the shared web page must expose scorer controls.
   const canScore = h.role === 'score' || scoreToo || Platform.OS === 'web';
   const title = h.match?.setup.title;
@@ -75,30 +64,12 @@ export default function RemoteMatch() {
     if (title && code) void rememberJoin(code, title);
   }, [title, code]);
 
-  useEffect(() => {
-    if (!canScore || !ownerHeard) return;
-    let active = true;
-    const refresh = () => {
-      void loadCameraCatalog().then((catalog) => {
-        if (!active) return;
-        setCameraCatalog(catalog);
-        setCameraStatus(catalog ? 'Camera phone se connected' : 'Live camera owner ke phone par kholen');
-      });
-    };
-    refresh();
-    const timer = setInterval(refresh, 15000);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, [canScore, loadCameraCatalog, ownerHeard]);
-
   if (!h.valid) {
     return (
       <Screen>
         <Stack.Screen options={{ headerShown: false }} />
-        <ConnectionRow connected={false} />
-        <Empty emoji="🔑" title="Wrong code" text="A join code has 16 letters, e.g. K7M3PX-ABCDEFGHJK. A 6-letter code is only for watching." />
+
+        <Empty emoji="🔑" title="Wrong code" text="A join code has 16 letters or digits, e.g. K7M3PX-ABCDEFGHJK. A 6-letter code is only for watching." />
       </Screen>
     );
   }
@@ -130,7 +101,7 @@ export default function RemoteMatch() {
     <Screen scroll>
       <Stack.Screen options={{ headerShown: false }} />
       <ConnectionRow connected={h.ownerHeard} />
-      <ScoreHeader match={h.match} state={state} compact />
+      <ScoreHeader match={h.match} state={state} compact dense />
 
       {h.role === 'camera' ? (
         <View style={{ gap: space(3), marginVertical: space(3) }}>
@@ -146,65 +117,14 @@ export default function RemoteMatch() {
       ) : null}
 
       {canScore ? (
-        // Design 1 (FAISAL 2026-12-12): score, then the scoring pad, then
-        // Graphics / Ads / Settings / Poll as sections below in the scroll.
-        // No bottom tab bar; a little scroll is fine.
-        <View style={{ gap: space(3), marginTop: space(3) }}>
-          <View style={state.result || state.current.needs ? undefined : { height: 372 }}>
+        <View style={{ gap: 6, marginTop: 8 }}>
+          <View style={state.result || state.current.needs ? undefined : { height: 224 }}>
             <ScoringPanel key={code ?? ''} match={h.match} state={state} actions={h.actions} split />
           </View>
-          {h.role === 'score' && Platform.OS !== 'web' ? (
-            <Pressable accessibilityRole="button" accessibilityLabel="Open camera 2" onPress={() => setCamera(true)} style={{ alignItems: 'center', paddingVertical: 12, borderRadius: radius.pill, backgroundColor: c.surface2 }}>
-              <Text style={{ color: c.text, fontWeight: '800', fontSize: 13 }}>Open camera — Camera 2 (second angle)</Text>
-            </Pressable>
-          ) : null}
-          {cameraStatus ? <Text style={{ color: c.muted, fontSize: 12 }}>{cameraStatus}</Text> : null}
-          <BroadcastControls
-            key={code ?? ''}
-            sections
-            match={h.match}
-            pollUi={{
-              poll: h.poll,
-              onStart: (question, options) => h.pollStart(question, options),
-              onEnd: () => {
-                void h.pollEnd();
-              },
-            }}
-            catalog={cameraCatalog}
-            send={(control) => {
-              const seq = ++controlSeq.current;
-              setCameraStatus('Camera phone ko control bhej rahe hain…');
-              // A thrown send used to leave "bhej rahe hain…" up forever
-              // (unhandled rejection, no error): settle it as a problem
-              // BroadcastControls can show, like every other refusal.
-              return h.controlCamera(control).then(
-                (problem) => {
-                  if (seq === controlSeq.current) setCameraStatus(problem ?? 'Camera phone ko bhej diya ✓');
-                  return problem;
-                },
-                () => {
-                  const problem = 'Camera phone ko control nahi gaya. Dobara tap karen.';
-                  if (seq === controlSeq.current) setCameraStatus(problem);
-                  return problem;
-                },
-              );
-            }}
-            refreshCatalog={loadCameraCatalog}
-            connected={ownerHeard}
-            status={cameraStatus}
-            cameras={h.cam?.cameras}
-            angle={h.cam?.angle}
-            onAngle={(angle) => {
-              const seq = ++controlSeq.current;
-              setCameraStatus('Camera angle badal rahe hain…');
-              void h.controlCamera({ angle }).then(
-                (problem) => { if (seq === controlSeq.current) setCameraStatus(problem ?? 'Camera angle bhej diya ✓'); },
-                () => { if (seq === controlSeq.current) setCameraStatus('Camera angle nahi gaya. Dobara tap karen.'); },
-              );
-            }}
-          />
+          <RemoteDesk key={'desk-'+code} helper={h} match={h.match}
+            openSecond={h.role === 'score' && Platform.OS !== 'web' ? () => setCamera(true) : undefined} />
         </View>
       ) : null}
     </Screen>
-    );
-  }
+  );
+}

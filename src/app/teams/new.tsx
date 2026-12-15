@@ -4,7 +4,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useRef, useState, type ReactNode } from 'react';
 import { Alert, FlatList, Pressable, StyleSheet, View } from 'react-native';
-import { allTeams, createTeam, getTeam, teamKey, updateTeam } from '@/team/teams';
+import { allTeams, createTeam, getTeam, transferPlayer, teamKey, updateTeam } from '@/team/teams';
 import { recordPlayerMove } from '@/team/playerLinks';
 import { unpublishTeamPage } from '@/live/teamPage';
 import { pickTeamLogo } from '@/team/logoPicker';
@@ -99,17 +99,15 @@ function TeamWizard() {
     if (!existing) return;
     const target = getTeam(targetId);
     if (!target) return;
-    setPlayers((prev) => prev.filter((p) => p !== playerName));
-    if (captain === playerName) setCaptain('');
-    await updateTeam(target.id, {
-      name: target.name,
-      colour: target.colour,
-      logoUrl: target.logoUrl,
-      players: target.players.some((p) => p.toLowerCase() === playerName.toLowerCase()) ? target.players : [...target.players, playerName],
-      captain: target.captain,
-      wicketKeeper: target.wicketKeeper,
-    });
-    await recordPlayerMove(playerName, existing.name, target.name);
+    if(savingRef.current)return;
+    savingRef.current=true;setSaving(true);setSaveError(null);
+    try {
+      await transferPlayer(existing.id,target.id,playerName);
+      setPlayers(prev=>prev.filter(p=>p!==playerName));
+      if(captain===playerName)setCaptain('');
+      await recordPlayerMove(playerName,existing.name,target.name).catch(()=>setSaveError('Transferred. Career link could not be saved.'));
+    } catch(e){setSaveError(e instanceof Error?e.message:'Transfer failed.');}
+    finally{savingRef.current=false;setSaving(false);}
   };
 
   // While saving, Back/captain are locked (below): leaving mid-save
@@ -203,6 +201,7 @@ function TeamWizard() {
           )}
         </View>
 
+        {existing && teamKey(name)!==teamKey(existing.name)?<Text style={{color:c.danger}}>Renaming changes the follower code. Share the new code after saving.</Text>:null}
         {saveError ? (
           <Text style={{ color: c.danger, fontWeight: '600', fontSize: 13, textAlign: 'center', marginBottom: space(2) }}>{saveError}</Text>
         ) : null}
@@ -630,7 +629,7 @@ function StepPlayers({
       {moving ? (
         <View style={{ backgroundColor: c.surface2, borderRadius: radius.lg, padding: 10, marginBottom: space(2), gap: 8 }}>
           <Text style={{ fontSize: 12.5, fontWeight: '700', color: c.text }}>
-            {`Move ${moving} to… (his career follows him — rankings and stats stay joined)`}
+            {`Move ${moving} to… (both teams update immediately)`}
           </Text>
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
             {moveTargets.map((t) => (

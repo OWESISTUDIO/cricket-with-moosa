@@ -1,14 +1,14 @@
+import { useState , useMemo } from 'react';
+import { TextInput , Text } from '@/ui/Text';
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
-import { useMemo } from 'react';
 import { Pressable, View } from 'react-native';
 import { futureEvents, tournamentProgress } from '@/home/sections';
 import { stateOf, useMatches } from '@/store/matches';
 import { useTournaments } from '@/store/tournaments';
 import { claimBack } from '@/ui/backClaim';
-import { Empty, Screen, Section } from '@/ui/kit';
+import { Button, Empty, Screen, Section } from '@/ui/kit';
 import { ScheduledCard } from '@/ui/MatchCards';
-import { Text } from '@/ui/Text';
 import { space, useColors } from '@/ui/tokens';
 import { TournamentRow } from '@/ui/TournamentRow';
 
@@ -22,7 +22,8 @@ export default function FutureEvents() {
     const m = byId.get(mid);
     return m ? stateOf(m) : undefined;
   };
-  const events = futureEvents(matches, tournaments, stateFor);
+  const [query,setQuery]=useState('');
+  const events=futureEvents(matches,tournaments,stateFor).filter(e=>(e.kind==='match'?e.match.setup.title:e.tournament.name).toLowerCase().includes(query.toLowerCase().trim()));
   const goBack = () => { if (!claimBack()) return; if (router.canGoBack()) router.back(); else router.replace('/'); };
 
   return (
@@ -35,6 +36,7 @@ export default function FutureEvents() {
       </View>
       <Text style={{ color: c.muted, fontSize: 15, marginBottom: space(4) }}>Matches and tournaments coming up</Text>
       <View style={{ gap: space(5) }}>
+      <TextInput accessibilityLabel="Search events" placeholder="Search events" placeholderTextColor={c.muted} value={query} onChangeText={setQuery} style={{backgroundColor:c.surface2,padding:12,color:c.text}}/>
       {events.length ? (
         <View style={{ gap: space(5) }}>
           <View>
@@ -52,7 +54,7 @@ export default function FutureEvents() {
         </View>
       ) : (
         <View style={{ backgroundColor: '#FFF', borderRadius: 20, paddingVertical: space(4) }}>
-          <Empty emoji="📅" title="Nothing coming up" text="Matches you create and tournaments with no match played yet show here." />
+          <Empty emoji="📅" action={<Button title="New match" onPress={()=>router.push('/new')}/>} title={query?'No matching events':'Nothing coming up'} text="Matches you create and tournaments with no match played yet show here." />
         </View>
       )}
       </View>

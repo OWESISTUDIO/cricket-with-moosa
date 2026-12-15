@@ -1,7 +1,7 @@
+import { Alert , Pressable, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Stack, router } from 'expo-router';
 import { useRef } from 'react';
-import { Pressable, View } from 'react-native';
 import { Text } from '@/ui/Text';
 import { setRole, useRole } from '@/store/role';
 import { Screen } from '@/ui/kit';
@@ -28,6 +28,7 @@ export default function RoleChoice() {
     } catch {
       // A failed save used to leave the claim held for good: both cards
       // dead, no way off this screen but killing the app.
+      Alert.alert('Role active for this session only','Storage unavailable. Retry or continue.',[{text:'Retry selection'},{text:'Continue',onPress:()=>router.replace('/')}]);
       pickingRef.current = false;
       return;
     }
@@ -66,7 +67,7 @@ export default function RoleChoice() {
         <Text style={{ color: c.muted, fontSize: 15 }}>You can change this later in Settings.</Text>
       </View>
       <View style={{ gap: space(4) }}>
-        {card('organizer', 'trophy', 'Match Organizer', 'Create matches, tournaments and teams')}
+        {card('organizer', 'trophy', 'Match Organizer', 'Organize matches or use Join Match as an invited scorer or camera operator')}
         {card('viewer', 'eye', 'Just Watching', 'Watch live matches and follow my team')}
       </View>
     </Screen>

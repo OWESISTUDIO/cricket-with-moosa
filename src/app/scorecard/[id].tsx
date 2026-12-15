@@ -92,7 +92,6 @@ function Scorecard() {
               { value: 'commentary', label: 'Commentary' },
             ]}
           />
-          <MatchCentre tab={tab} state={state} events={match.events} colours={match.teamColours} />
           <View style={{ gap: space(3), marginTop: space(2) }}>
             <ShareImageButton state={state} colours={match.teamColours} link={liveUrl(match.liveCode)} />
             {r ? (
@@ -110,6 +109,7 @@ function Scorecard() {
               onPress={() => sendText()}
             />
           </View>
+          <MatchCentre tab={tab} state={state} events={match.events} colours={match.teamColours} />
         </View>
       </View>
     </Screen>

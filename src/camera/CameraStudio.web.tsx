@@ -8,7 +8,6 @@ import { OpenAbsorb } from '@/ui/Sheet';
 import { Text, TextInput } from '@/ui/Text';
 import { deliveries, scoreModel } from '@/design/scoreModel';
 import { useScoreboardSize } from '@/design/scoreboardSize';
-import { usePoll } from '@/live/poll';
 import { useBroadcastAds } from '@/store/broadcastAds';
 import { ScoringPanel } from '@/scoring/ScoringPanel';
 import { ScoreHeader } from '@/scoring/ScoreHeader';
@@ -58,10 +57,6 @@ export function CameraStudio({ match }: { match: StoredMatch }) {
   const retry = useRef<number | undefined>(undefined);
 
   const state = useMemo(() => stateOf(match), [match]);
-  // Viewer poll for the overlay picture: this phone's own poll store when it owns
-  // the match, else the poll inside the owner's snapshot (match.poll).
-  const ownPoll = usePoll(match.setup.id);
-  const poll = ownPoll ?? match.poll ?? null;
   const boardSize = useScoreboardSize();
   const adsState = useBroadcastAds();
   const model = useMemo(() => scoreModel(state, match.designId, match.teamColours, match.venue ?? null), [state, match.designId, match.teamColours, match.venue]);
@@ -316,7 +311,7 @@ export function CameraStudio({ match }: { match: StoredMatch }) {
   return (
     <View style={{ flex: 1, backgroundColor: '#000' }}>
       <video ref={video} playsInline muted autoPlay style={{ display: 'none' }} />
-      <OverlayCapture state={state} designId={match.designId} teamColours={match.teamColours} upright={false} onImage={onImage} poll={poll} pollSpot={adsState.pollSpot} barScale={boardSize.factor} />
+      <OverlayCapture state={state} designId={match.designId} teamColours={match.teamColours} upright={false} onImage={onImage} barScale={boardSize.factor} />
       <canvas
         ref={canvas}
         width={OUT.w}

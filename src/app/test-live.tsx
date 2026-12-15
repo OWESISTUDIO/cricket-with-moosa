@@ -167,8 +167,8 @@ export default function TestLive() {
 
   const copyBox = (line?: string) =>
     line ? (
-      <Pressable accessibilityRole="button" accessibilityLabel="Copy ffmpeg command" onPress={() => void navigator.clipboard.writeText(line).then(() => say('ffmpeg line copy ho gayi. Terminal mein "! " ke baad paste karein.'))}>
-        <Text style={{ fontFamily: 'monospace', fontSize: 11, color: c.muted, backgroundColor: c.surface2, padding: 10, borderRadius: 10 }} numberOfLines={3}>
+      <Pressable accessibilityRole="button" accessibilityLabel="Copy ffmpeg command" onPress={() => void Promise.resolve().then(()=>navigator.clipboard.writeText(line)).then(() => say('ffmpeg line copy ho gayi. Terminal mein "! " ke baad paste karein.')).catch(()=>say('Copy failed. Select and copy the command below.'))}>
+        <Text style={{ fontFamily: 'monospace', fontSize: 11, color: c.muted, backgroundColor: c.surface2, padding: 10, borderRadius: 10 }} selectable>
           {line}
         </Text>
         <Text style={{ color: c.primary, fontWeight: '700', marginTop: 4 }}>Copy karne ke liye dabayein</Text>

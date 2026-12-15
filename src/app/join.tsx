@@ -16,7 +16,7 @@ import { radius, space, useColors } from '@/ui/tokens';
 
 /**
  * Codes are minted from this alphabet only (no 0/1/I/L/O to misread). The full
- * 16 letters (6 + 10) are the SCORING code — the only code this screen takes.
+ * 16 letters or digits (6 + 10) are the SCORING code — the only code this screen takes.
  * Watching a match needs no code at all (FAISAL's ruling).
  */
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
@@ -113,7 +113,7 @@ export default function Join() {
     const to = joinTarget(text);
     if (!to) {
       setScan(false);
-      setNote('That code does not look right. The scoring code is all 16 letters — a shorter code is a watch code, and watching needs no code.');
+      setNote('That code does not look right. The scoring code is all 16 letters or digits — a shorter code is a watch code, and watching needs no code.');
       return;
     }
     if (claimNav()) router.replace(to as never);
@@ -174,7 +174,7 @@ export default function Join() {
       <Pressable
         key={i}
         accessibilityRole="button"
-        accessibilityLabel={code[i] ? `Letter ${String(i + 1)}: ${code[i] ?? ''}. Tap to edit` : `Letter ${String(i + 1)}, empty`}
+        accessibilityLabel={code[i] ? `Character ${String(i + 1)}: ${code[i] ?? ''}. Tap to edit` : `Character ${String(i + 1)}, empty`}
         onPress={() => focusAt(i)}
         style={{
           width: size,
@@ -248,7 +248,7 @@ export default function Join() {
         />
       </Pressable>
       <Text style={{ textAlign: 'center', color: c.muted, fontSize: 12.5, marginTop: space(3) }}>
-        All 16 letters are the scoring code — watching a match needs no code. Tap any box to fix a letter.
+        All 16 letters or digits are the scoring code — watching a match needs no code. Tap any box to correct a character.
       </Text>
 
       <View style={{ gap: space(3), marginTop: space(6) }}>

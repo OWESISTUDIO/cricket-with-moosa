@@ -3,7 +3,7 @@ import { Stack, router } from 'expo-router';
 import * as DocumentPicker from 'expo-document-picker';
 import * as Sharing from 'expo-sharing';
 import { useRef, useState } from 'react';
-import { Platform, Pressable, View } from 'react-native';
+import { Alert, Platform, Pressable, View } from 'react-native';
 import { CLIP_KINDS, type ClipKind } from '@/engine/voice';
 import { playClip, RecordButton } from '@/scoring/RecordButton';
 import { addLine, backupText, removeLine, restoreFrom, useClips } from '@/store/voiceClips';
@@ -137,11 +137,11 @@ export default function VoiceStudio() {
               <Text style={{ color: c.muted, fontSize: 13, fontStyle: 'italic' }}>&ldquo;{KINDS[k].say}&rdquo;</Text>
               {list.map((uri, i) => (
                 <View key={uri} style={{ flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: c.surface2, borderRadius: radius.md, paddingHorizontal: 12, paddingVertical: 8 }}>
-                  <Pressable accessibilityLabel="Play" onPress={() => void playClip(uri)} hitSlop={6}>
+                  <Pressable accessibilityLabel={"Play "+KINDS[k].title+" clip "+(i+1)} onPress={() => void playClip(uri)} hitSlop={6}>
                     <Ionicons name="play-circle" size={26} color={c.primary} />
                   </Pressable>
                   <Text style={{ flex: 1, fontWeight: '600' }}>Clip {i + 1}</Text>
-                  <Pressable accessibilityLabel="Delete" onPress={() => { if (Date.now() - lastDeleteAt.current < 400) return; lastDeleteAt.current = Date.now(); removeLine(k, uri); }} hitSlop={6}>
+                  <Pressable accessibilityLabel={"Delete "+KINDS[k].title+" clip "+(i+1)} onPress={() => { if (Date.now() - lastDeleteAt.current < 400) return; lastDeleteAt.current = Date.now(); Alert.alert('Delete '+KINDS[k].title+' clip '+(i+1)+'?', 'This cannot be undone.', [{text:'Cancel'},{text:'Delete',style:'destructive',onPress:()=>removeLine(k,uri)}]); }} hitSlop={6}>
                     <Ionicons name="trash-outline" size={20} color={c.muted} />
                   </Pressable>
                 </View>

@@ -46,12 +46,11 @@ function TeamRow({ team }: { team: StoredTeam }) {
     setDeleting(true);
     const release = () => { deletingRef.current = false; setDeleting(false); };
     confirmDelete(team, () => {
-      unpublishTeamPage(team);
-      void deleteTeam(team.id).then(release, release);
+      void deleteTeam(team.id).then(()=>unpublishTeamPage(team),()=>Alert.alert('Delete failed','Team retained. Check storage and retry.')).finally(release);
     }, release);
   };
   const action = (label: string, icon: keyof typeof Ionicons.glyphMap, colour: string, onPress: () => void) => (
-    <Pressable accessibilityRole="button" accessibilityLabel={`${label} ${team.name}`} disabled={deleting} onPress={onPress} style={({ pressed }) => ({ width: 34, height: 34, borderRadius: 10, borderWidth: 1, borderColor: c.line, backgroundColor: pressed ? c.surface2 : c.surface, alignItems: 'center', justifyContent: 'center' })}>
+    <Pressable accessibilityRole="button" accessibilityLabel={`${label} ${team.name}`} disabled={deleting} onPress={onPress} style={({ pressed }) => ({ width: 44, height: 44, borderRadius: 10, borderWidth: 1, borderColor: c.line, backgroundColor: pressed ? c.surface2 : c.surface, alignItems: 'center', justifyContent: 'center' })}>
       <Ionicons name={icon} size={18} color={colour} />
     </Pressable>
   );

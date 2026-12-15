@@ -87,6 +87,8 @@ function Players() {
 
   const current = rows ?? match.setup.teams[team].players.map((p) => ({ id: p.id as string | null, name: p.name }));
   const switchTeam = (t: 0 | 1) => {
+    if(t===team)return;
+    if(rows){setMessage('Save your player changes before switching teams.');return;}
     if (savingRef.current) return;
     setTeam(t);
     setRows(null);
@@ -122,14 +124,14 @@ function Players() {
             <Text style={{ width: 22, color: c.muted, fontWeight: '700' }}>{i + 1}</Text>
             {p.name.trim() ? (
               clips.names[nameKey(p.name)] ? (
-                <Pressable accessibilityLabel="Play name" disabled={saving} onPress={() => void playClip(clips.names[nameKey(p.name)] ?? '')} onLongPress={() => removeName(p.name)} hitSlop={6}>
+                <Pressable accessibilityLabel={"Play name "+p.name} disabled={saving} onPress={() => void playClip(clips.names[nameKey(p.name)] ?? '')} onLongPress={() => removeName(p.name)} hitSlop={6}>
                   <Ionicons name="volume-high" size={22} color={c.primary} />
                 </Pressable>
               ) : (
                 <RecordButton small label="Name" disabled={saving} onDone={(uri) => setName(p.name, uri)} />
               )
             ) : null}
-            <TextInput
+            <TextInput accessibilityLabel={"Player "+(i+1)+" name"}
               editable={!saving}
               value={p.name}
               onChangeText={(t) => { if (!rows) setBase(match.setup.teams[team].players.map((x) => ({ id: x.id, name: x.name }))); setRows(current.map((x, k) => (k === i ? { ...x, name: t } : x))); }}

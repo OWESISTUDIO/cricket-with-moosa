@@ -39,7 +39,7 @@ export default function Matches() {
   const [filter, setFilter] = useState<Filter>('all');
   const [whose, setWhose] = useState<'mine' | 'everyone'>(asked === 'everyone' ? 'everyone' : 'mine');
   const everyone = useDirectory(whose === 'everyone');
-  const needle = q.trim().toLowerCase();
+  const needle = whose==='mine'?q.trim().toLowerCase():'';
   const hit = (title: string, a: string, b: string) => !needle || [title, a, b].some((s) => s.toLowerCase().includes(needle));
   const shown = matches.filter((m) => hit(m.setup.title, m.setup.teams[0].name, m.setup.teams[1].name)).sort((a, b) => b.updatedAt - a.updatedAt);
   // One replay per match, then the bucket: a match with no events is upcoming, one with
@@ -73,7 +73,8 @@ export default function Matches() {
     return true;
   });
   const removePicked = () => {
-    const ids = [...(picked ?? [])];
+    const selected=visible.filter(({m})=>picked?.has(m.setup.id));
+    const ids=selected.map(({m})=>m.setup.id);
     if (!ids.length || deletingRef.current) return;
     deletingRef.current = true;
     setDeleting(true);
@@ -91,14 +92,14 @@ export default function Matches() {
       settled = true;
       markBack(); // 35C: alert-dismiss fallthrough
       void Promise.all(ids.map((id) => deleteMatch(id)))
-        .catch(() => undefined)
+        .catch(() => Alert.alert('Some matches could not be deleted. Check the list.'))
         .finally(() => {
           setPicked(null);
           release();
         });
     };
     const cancel = () => { if (!settled) { settled = true; markBack(); release(); } };
-    const text = `Delete ${String(ids.length)} match${ids.length === 1 ? '' : 'es'}? This cannot be undone.`;
+    const text = `Delete ${String(ids.length)} match${ids.length === 1 ? '' : 'es'}? This cannot be undone.\n${selected.map(({m})=>m.setup.teams.map(t=>t.name).join(" vs ")).join("\n")}`;
     if (Platform.OS === 'web') {
       if (typeof window !== 'undefined' && window.confirm(text)) go();
       else cancel();
@@ -138,7 +139,7 @@ export default function Matches() {
             {FILTERS.map((f) => {
               const on = filter === f.value;
               return (
-                <Pressable key={f.value} accessibilityRole="tab" accessibilityLabel={f.label} accessibilityState={{ selected: on }} onPress={() => setFilter(f.value)} style={({ pressed }) => ({ alignItems: 'center', paddingHorizontal: 10, paddingVertical: 9, borderRadius: radius.pill, backgroundColor: on ? c.primary : c.surface, borderWidth: 1, borderColor: on ? c.primary : c.line, opacity: pressed ? 0.85 : 1 })}>
+                <Pressable key={f.value} accessibilityRole="tab" accessibilityLabel={f.label} accessibilityState={{ selected: on }} onPress={() => {setPicked(null);setFilter(f.value);}} style={({ pressed }) => ({ alignItems: 'center', paddingHorizontal: 10, paddingVertical: 9, borderRadius: radius.pill, backgroundColor: on ? c.primary : c.surface, borderWidth: 1, borderColor: on ? c.primary : c.line, opacity: pressed ? 0.85 : 1 })}>
                   <Text numberOfLines={1} style={{ color: on ? c.onPrimary : c.text, fontWeight: on ? '800' : '600', fontSize: 12.5 }}>{f.label}</Text>
                 </Pressable>
               );
@@ -147,9 +148,9 @@ export default function Matches() {
 
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1, borderColor: c.line, backgroundColor: c.surface, borderRadius: radius.pill, paddingHorizontal: 14, marginBottom: space(3) }}>
             <Ionicons name="search" size={18} color={c.muted} />
-            <TextInput placeholder="Search matches..." placeholderTextColor={c.muted} value={q} onChangeText={setQ} style={{ flex: 1, paddingVertical: 12, color: c.text, fontSize: 15 }} />
+            <TextInput placeholder="Search matches..." placeholderTextColor={c.muted} value={q} onChangeText={v=>{setPicked(null);setQ(v);}} style={{ flex: 1, paddingVertical: 12, color: c.text, fontSize: 15 }} />
             {q ? (
-              <Pressable accessibilityRole="button" accessibilityLabel="Clear search" hitSlop={8} onPress={() => setQ('')}>
+              <Pressable accessibilityRole="button" accessibilityLabel="Clear search" hitSlop={8} onPress={() => {setPicked(null);setQ('');}}>
                 <Ionicons name="close-circle" size={18} color={c.muted} />
               </Pressable>
             ) : null}

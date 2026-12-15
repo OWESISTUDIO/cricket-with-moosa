@@ -134,14 +134,15 @@ function TeamDetail() {
         <View style={{ gap: space(2) }}>
           {played.map((m) => {
             const other = m.setup.teams[0]?.name.toLowerCase() === team.name.toLowerCase() ? m.setup.teams[1] : m.setup.teams[0];
-            const live = !stateOf(m).result;
+            const scheduled=!m.events.length&&m.startedAt==null&&!stateOf(m).result;
+            const live=!scheduled&&!stateOf(m).result;
             return (
               <Pressable key={m.setup.id} accessibilityRole="button" accessibilityLabel={`Match vs ${other?.name ?? ''}`} disabled={deleting} onPress={() => { if (claimOpen()) router.push(`/live/${m.liveCode}` as never); }} style={{ flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: c.surface, borderRadius: radius.lg, borderWidth: 1, borderColor: c.line, paddingHorizontal: space(4), paddingVertical: 12 }}>
                 <Ionicons name={live ? 'radio' : 'baseball-outline'} size={18} color={live ? c.primary : c.muted} />
                 <Text style={{ flex: 1, fontWeight: '600' }} numberOfLines={1}>
                   vs {other?.name ?? '—'}
                 </Text>
-                <Text style={{ color: live ? c.primary : c.muted, fontSize: 12, fontWeight: '700' }}>{live ? 'LIVE' : new Date(m.updatedAt).toLocaleDateString()}</Text>
+                <Text style={{ color: live ? c.primary : c.muted, fontSize: 12, fontWeight: '700' }}>{scheduled?'Scheduled':live ? 'LIVE' : new Date(m.updatedAt).toLocaleDateString()}</Text>
               </Pressable>
             );
           })}

@@ -1,3 +1,4 @@
+import { TextInput , Text } from '@/ui/Text';
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -6,7 +7,6 @@ import { Stack, router } from 'expo-router';
 import { Pressable, View } from 'react-native';
 import { claimBack } from '@/ui/backClaim';
 import { useOpenClaim } from '@/ui/MatchCards';
-import { Text } from '@/ui/Text';
 import { battingAverage, economy, playerStats, strikeRate } from '@/engine/stats';
 import { mergeLinkedStats } from '@/engine/career';
 import { usePlayerLinks } from '@/team/playerLinks';
@@ -19,6 +19,7 @@ const STADIUM = require('../../assets/images/stadium-blue.jpg') as number;
 
 /** Leaderboards built from every match on this phone. */
 export default function Stats() {
+  const [query,setQuery]=useState('');
   const c = useColors();
   const claimOpen = useOpenClaim(); // 34C: player-row double-push
   const matches = useMatches();
@@ -27,7 +28,8 @@ export default function Stats() {
   const links = usePlayerLinks();
   // Career view (item 71): rows a recorded team move links together count as
   // one player here; unlinked rows stay one per team, as before.
-  const stats = useMemo(() => mergeLinkedStats(playerStats(matches.map(stateOf)), links), [matches, links]);
+  const [competition,setCompetition]=useState('');
+  const stats = useMemo(() => mergeLinkedStats(playerStats(matches.filter(m=>(m.tournament?.name??'').toLowerCase().includes(competition.trim().toLowerCase())).map(stateOf)), links), [matches, links,competition]).filter(s=>(s.name+' '+s.team).toLowerCase().includes(query.trim().toLowerCase()));
   const rows =
     tab === 'bat'
       ? stats.filter((s) => s.innings > 0).sort((a, b) => b.runs - a.runs || strikeRate(b) - strikeRate(a))
@@ -55,7 +57,9 @@ export default function Stats() {
         <Image source={STADIUM} style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 560 }} contentFit="cover" />
         <LinearGradient colors={['transparent', c.bg]} style={{ position: 'absolute', top: 480, left: 0, right: 0, height: 80 }} />
         <View style={{ gap: space(4) }}>
-      <Text style={{ color: c.muted }}>Every match on this phone</Text>
+      <TextInput value={query} onChangeText={setQuery} placeholder="Player or team" accessibilityLabel="Player or team" placeholderTextColor={c.muted} style={{padding:12,color:c.text,backgroundColor:c.surface2,borderRadius:12,marginBottom:12}}/>
+      <TextInput value={competition} onChangeText={setCompetition} placeholder="Tournament or series" accessibilityLabel="Tournament or series" placeholderTextColor={c.muted} style={{padding:12,color:c.text,backgroundColor:c.surface2,borderRadius:12,marginBottom:12}}/>
+
       <Segmented
         value={tab}
         onChange={setTab}
@@ -118,7 +122,7 @@ export default function Stats() {
                 ))}
               </View>
               {rest.map((s, i) => (
-                <Pressable accessibilityRole="button" accessibilityLabel={s.name} key={s.name} onPress={() => { if (claimOpen()) router.push(`/player/${encodeURIComponent(s.name)}` as never); }} style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', paddingHorizontal: space(4), paddingVertical: space(3), borderTopWidth: 1, borderTopColor: c.line, backgroundColor: pressed ? c.surface2 : 'transparent' })}>
+                <Pressable accessibilityRole="button" accessibilityLabel={s.name} key={s.team+'|'+s.name} onPress={() => { if (claimOpen()) router.push(`/player/${encodeURIComponent(s.name)}` as never); }} style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', paddingHorizontal: space(4), paddingVertical: space(3), borderTopWidth: 1, borderTopColor: c.line, backgroundColor: pressed ? c.surface2 : 'transparent' })}>
                   <Text style={{ width: 28, color: i < 2 ? c.accent : c.muted, fontWeight: '800' }}>{i + 2}</Text>
                   <View style={{ flex: 1 }}>
                     <Text style={{ fontWeight: '700' }} numberOfLines={1}>

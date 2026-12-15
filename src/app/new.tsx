@@ -3,7 +3,7 @@ import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
 import { useEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react';
-import { Platform, Pressable, ScrollView, Share, StyleSheet, View } from 'react-native';
+import { Alert, Platform, Pressable, ScrollView, Share, StyleSheet, View } from 'react-native';
 import { formatLabel } from '@/engine/labels';
 import { rosterNames } from '@/engine/roster';
 import { tossPending } from '@/engine/toss';
@@ -124,7 +124,7 @@ export default function NewMatchWizard() {
   }, []);
   const pickDesign = (id: string) => {
     setDesignId(id);
-    void saveDefaultDesign(id);
+    void saveDefaultDesign(id).catch(()=>Alert.alert('Design selected for this match only. Default could not be saved.'));
   };
   const [venue, setVenue] = useState('');
   const [day, setDay] = useState<number | null>(null);
@@ -254,11 +254,17 @@ export default function NewMatchWizard() {
     }
   };
 
+  const hasDraft=!!(title||venue||day||time||draftName||slots.some(t=>t.name)||customOn||formatIdx!==1);
+  const leaveDraft=()=>Alert.alert('Discard match draft?','Unsaved match details will be lost.',[
+    {text:'Keep editing'},
+    {text:'Discard',style:'destructive',onPress:()=>{markBack(); if(router.canGoBack())router.back();else router.replace('/');}},
+  ]);
   const startingRef = useRef(false);
   // 49C: hardware back eats while creating/starting, else steps the
   // wizard back with the footer claim; the success view pops as usual.
   useBackLayer(() => {
     if (creatingRef.current || startingRef.current) return true;
+    if(!done && step===0 && hasDraft){if(claimBack())leaveDraft();return true;}
     if (done || step === 0) return false;
     if (claimBack()) setStep(step - 1);
     return true;
@@ -347,7 +353,7 @@ export default function NewMatchWizard() {
           <>
             {/* Back + title, like the design: the title centred on the row. */}
             <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: space(4), marginBottom: space(2) }}>
-              <Pressable accessibilityRole="button" accessibilityLabel="Back" hitSlop={10} disabled={creating} onPress={() => { if (creatingRef.current || !claimBack()) return; if (step > 0) setStep(step - 1); else if (router.canGoBack()) router.back(); else router.replace('/'); }} style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
+              <Pressable accessibilityRole="button" accessibilityLabel="Back" hitSlop={10} disabled={creating} onPress={() => { if (creatingRef.current || !claimBack()) return; if (step > 0) setStep(step - 1); else if (hasDraft) leaveDraft(); else if (router.canGoBack()) router.back(); else router.replace('/'); }} style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
                 <Ionicons name="arrow-back" size={24} color={c.text} />
               </Pressable>
               <Text style={{ flex: 1, textAlign: 'center', color: c.text, fontSize: 21, fontWeight: '800' }}>Create New Match</Text>
@@ -1226,6 +1232,7 @@ function TimeSheet({
             {[7, 8, 9, 10, 11, 12].map((h) => chip(String(h), hour === h, () => setHour(h)))}
           </View>
         </View>
+        <View style={{flexDirection:'row',alignItems:'center',justifyContent:'space-between'}}><Text style={{color:c.text}}>Exact minute</Text>{chip('−1',false,()=>setMinute((minute+59)%60))}{chip('+1',false,()=>setMinute((minute+1)%60))}</View>
         <View style={{ flexDirection: 'row', gap: 8 }}>
           {[0, 15, 30, 45].map((m) => chip(`:${String(m).padStart(2, '0')}`, minute === m, () => setMinute(m)))}
           <View style={{ flex: 2, flexDirection: 'row', gap: 8 }}>

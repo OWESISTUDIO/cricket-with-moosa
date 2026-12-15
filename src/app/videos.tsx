@@ -1,3 +1,4 @@
+import { loadPlan } from '@/accounts/plan';
 import { Ionicons } from '@expo/vector-icons';
 import * as MediaLibrary from 'expo-media-library';
 import * as Sharing from 'expo-sharing';
@@ -61,6 +62,9 @@ export default function VideosScreen() {
     if (busyRef.current === token) busyRef.current = null;
     setBusy((prev) => (prev === token ? null : prev));
   };
+  const [noteId,setNoteId]=useState('');
+  const [resolution,setResolution]=useState<720|1080>(1080);
+  useEffect(()=>{void loadPlan({youtube:false,facebook:false}).then(plan=>setResolution(plan.quality??1080)).catch(()=>undefined);},[]);
   const [note, setNote] = useState<string | null>(null);
   // A join finishing after leaving must not pop the share sheet over
   // the next screen (hardware back is not blocked by busy).
@@ -158,7 +162,7 @@ export default function VideosScreen() {
   const run = async (m: StoredMatch, action: string, go: (m: StoredMatch) => Promise<void>) => {
     const token = `${m.setup.id}:${action}`;
     if (!claimBusy(token)) return;
-    setNote(null);
+    setNoteId(m.setup.id);setNote(null);
     try {
       await go(m);
     } catch (e) {
@@ -301,10 +305,10 @@ export default function VideosScreen() {
       {(() => {
         const free = freeDiskBytes();
         if (free == null) return null;
-        const mins = recordingMinutesLeft(free, recordingBytesPerHour(1080));
+        const mins = recordingMinutesLeft(free, recordingBytesPerHour(resolution));
         return (
           <Text style={{ color: c.muted, fontSize: 13, marginBottom: space(4) }}>
-            {formatBytes(free)} free on this phone — {recordingTimeText(mins)} of recording at 1080p.
+            {formatBytes(free)} free on this phone — {recordingTimeText(mins)} of recording at {resolution}p (estimate).
           </Text>
         );
       })()}
@@ -333,6 +337,7 @@ export default function VideosScreen() {
                     {String(recordingPaths(m).length)} recording file{recordingPaths(m).length === 1 ? '' : 's'} · {formatBytes(r.bytes)}
                   </Text>
                 </View>
+                {note&&noteId===id?<Text accessibilityLiveRegion="polite" style={{color:c.text}}>{note}</Text>:null}
                 {r.blocked ? (
                   <Text style={{ color: c.muted, fontSize: 12.5 }}>{hasOpenPiece(m) ? 'A recording is still open — close the camera first. Its videos can be deleted once it finishes.' : 'Match is live — its videos can be deleted once it ends.'}</Text>
                 ) : !playable ? (

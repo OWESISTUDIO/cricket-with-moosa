@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Stack, router } from 'expo-router';
-import { useMemo } from 'react';
+import { useMemo, useEffect, useState } from 'react';
 import { Pressable, View } from 'react-native';
 import { claimBack } from '@/ui/backClaim';
 import { useOpenClaim } from '@/ui/MatchCards';
@@ -26,6 +26,8 @@ export default function Dashboard() {
   const tournaments = useTournaments();
   const goBack = () => { if (!claimBack()) return; if (router.canGoBack()) router.back(); else router.replace('/tournaments' as never); };
 
+  const [day,setDay]=useState(()=>new Date().toDateString());
+  useEffect(()=>{const id=setInterval(()=>setDay(new Date().toDateString()),30000);return ()=>clearInterval(id);},[]);
   const data = useMemo(() => {
     const byId = new Map(matches.map((m) => [m.setup.id, m]));
     const stateFor = (mid: string) => {
@@ -45,9 +47,9 @@ export default function Dashboard() {
         state: stateOf(m),
       })),
       tournaments,
-      stateFor,
+      stateFor,new Date(day),
     );
-  }, [matches, tournaments]);
+  }, [matches, tournaments,day]);
 
   const row = (m: DashboardMatch, live = false) => (
     <Pressable

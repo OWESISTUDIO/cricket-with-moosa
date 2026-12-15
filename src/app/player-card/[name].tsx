@@ -22,9 +22,10 @@ import { space, useColors } from '@/ui/tokens';
  * exactly like the other posters.
  */
 function PlayerCardScreen() {
-  const { name } = useLocalSearchParams<{ name: string }>();
+  const { name,matchId } = useLocalSearchParams<{ name: string; matchId?:string }>();
   const c = useColors();
   const matches = useMatches();
+  const [sharing,setSharing]=useState(false);
   const [busy, setBusy] = useState(false);
   // Synchronous twin of busy: Download and Share are separate Buttons,
   // so tapping one then the other fast ran both captures/share sheets
@@ -37,11 +38,11 @@ function PlayerCardScreen() {
   const links = usePlayerLinks();
   const data = useMemo(() => {
     if (!name) return null;
-    const states = [...matches].sort((a, b) => a.createdAt - b.createdAt).map(stateOf);
+    const states = matches.filter(m=>!matchId||m.setup.id===matchId).sort((a, b) => a.createdAt - b.createdAt).map(stateOf);
     let decoded = name; // 51C: '%' in a name threw URIError (see player screen)
     try { decoded = decodeURIComponent(name); } catch { /* keep raw */ }
-    return playerCardData(decoded, states, links);
-  }, [name, matches, links]);
+    return playerCardData(decoded, states, matchId?[]:links);
+  }, [name, matches, links,matchId]);
 
   const goBack = () => { if (busyRef.current) return; if (!claimBack()) return; if (router.canGoBack()) router.back(); else router.replace('/stats' as never); };
   if (!data) {
@@ -67,7 +68,7 @@ function PlayerCardScreen() {
       setMsg('Could not make the card. Try again.');
     } finally {
       busyRef.current = false;
-      setBusy(false);
+      setBusy(false);setSharing(false);
     }
   };
 
@@ -93,6 +94,7 @@ function PlayerCardScreen() {
 
   const share = () =>
     run(async () => {
+      setSharing(true);
       const uri = await capture();
       if (Platform.OS !== 'web') {
         if (!(await Sharing.isAvailableAsync())) return 'Sharing is not available on this phone.';
@@ -102,7 +104,7 @@ function PlayerCardScreen() {
       const blob = await (await fetch(uri)).blob();
       const file = new File([blob], `${fileBase}-stats-card.png`, { type: 'image/png' });
       if (navigator.canShare?.({ files: [file] })) {
-        await navigator.share({ files: [file] }).catch(() => undefined);
+        try {await navigator.share({files:[file]});} catch(e){if(e instanceof Error && e.name==='AbortError')return null;return 'Sharing failed. Use Download to save a copy.';}
         return null;
       }
       webDownload(uri);
@@ -142,10 +144,10 @@ function PlayerCardScreen() {
 
       <View style={{ flexDirection: 'row', gap: space(3), marginTop: space(4) }}>
         <View style={{ flex: 1 }}>
-          <Button title={busy ? 'Making…' : 'Download'} icon={<Ionicons name="download" size={19} color="#FFFFFF" />} onPress={() => void download()} disabled={busy} />
+          <Button title={busy&&!sharing ? 'Making…' : 'Download'} icon={<Ionicons name="download" size={19} color="#FFFFFF" />} onPress={() => void download()} disabled={busy} />
         </View>
         <View style={{ flex: 1 }}>
-          <Button title="Share" tone="secondary" icon={<Ionicons name="share-social" size={19} color={c.text} />} onPress={() => void share()} disabled={busy} />
+          <Button title={sharing?'Sharing…':'Share'} tone="secondary" icon={<Ionicons name="share-social" size={19} color={c.text} />} onPress={() => void share()} disabled={busy} />
         </View>
       </View>
     </Screen>

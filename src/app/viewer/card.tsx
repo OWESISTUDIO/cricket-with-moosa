@@ -44,7 +44,7 @@ export default function ViewerPlayerCard() {
 
   const data: PlayerCardData | null = useMemo(() => {
     if (!page || !prefs.myName) return null;
-    const p = page.players.find((x) => x.name === prefs.myName);
+    const p = page.players.find((x) => x.name.trim().toLowerCase() === prefs.myName.trim().toLowerCase());
     if (!p) return null;
     return {
       name: p.name,
@@ -88,7 +88,7 @@ export default function ViewerPlayerCard() {
               ? 'Follow your team first (My Team tab), then pick your name with "Ye main hoon".'
               : !prefs.myName
                 ? 'Pick your name on the My Team page first — tap "Ye main hoon" next to it in the squad.'
-                : 'Your numbers are not on the published page yet — they appear once the organizer publishes a page with your matches in it.'
+                : page && !page.players.some(x=>x.name.trim().toLowerCase()===prefs.myName.trim().toLowerCase()) ? 'Name not found. Check spelling or pick your name again in My Team.' : 'Your numbers are not on the published page yet — they appear once the organizer publishes a page with your matches in it.'
           }
           action={<Button title="Go to My Team" onPress={() => { if (claimBack()) router.replace('/viewer/team' as never); }} />}
         />

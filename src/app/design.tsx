@@ -30,9 +30,11 @@ export default function DesignScreen() {
     void loadDefaultDesign().then((v) => setDesignId(v ?? FALLBACK_DESIGN_ID));
   }, []);
 
-  const change = (id: string) => {
-    setDesignId(id);
-    void saveDefaultDesign(id);
+  const [status,setStatus]=useState('');
+  const change = async (id: string) => {
+    if(status==='Saving…')return;
+    setStatus('Saving…');
+    try{await saveDefaultDesign(id);setDesignId(id);setStatus('Saved');}catch{setStatus('Save failed · tap a style to retry');}
   };
 
   const goBack = () => { if (!claimBack()) return; if (router.canGoBack()) router.back(); else router.replace('/'); };
@@ -53,10 +55,11 @@ export default function DesignScreen() {
           <Text style={{ color: c.muted, fontSize: 13, marginTop: 2 }}>New matches start with the design picked here.</Text>
         </View>
       </View>
+      {status?<Text style={{color:c.text}}>{status}</Text>:null}
       {designId ? (
         <DesignPicker designId={designId} onChange={change} names={names} shorts={shorts} colours={colours} />
       ) : (
-        <View style={{ flex: 1 }} />
+        <Text style={{color:c.muted}}>Loading designs…</Text>
       )}
     </Screen>
   );

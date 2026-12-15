@@ -152,6 +152,7 @@ function TournamentPage() {
     busyRef.current = true;
     setBusy(true);
     setNote(null);
+    let completed=0;
     try {
       for (const f of unlinked) {
         const m = await createMatch(setupForFixture(t, f), {
@@ -160,10 +161,11 @@ function TournamentPage() {
           tournament: { id: t.id, name: t.name },
         });
         await linkFixture(t.id, f.id, m.setup.id);
+        completed++;
       }
       setNote(`${String(unlinked.length)} fixture match${unlinked.length === 1 ? '' : 'es'} created — find them in Future Events, ready to start.`);
     } catch {
-      setNote('Could not create all the fixture matches. Try again.');
+      setNote('Check unlinked fixtures before retrying · '+unlinked.slice(completed).map(f=>team(f.home)?.name+' vs '+team(f.away)?.name).join(', '));
     } finally {
       busyRef.current = false;
       setBusy(false);
@@ -521,12 +523,17 @@ function TournamentPublicSection({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- publishNow reads the latest props; the signature guard stops repeats.
   }, [t, stateFor, liveCodeFor, isPublic]);
 
-  const flip = (on: boolean) => {
-    void setTournamentPublic(t.id, on);
+  const [updating,setUpdating]=useState(false);
+  const flip = async (on: boolean) => {
+    if(updating)return;
+    setUpdating(true);
+    try {await setTournamentPublic(t.id,on);}
+    catch{setNote('Could not save directory setting. Retry.');return;}
+    finally{setUpdating(false);}
     if (!on) {
       unpublishTournamentPage(code);
       lastSig.current = null;
-      setNote('Taken out of the public directory.');
+      setNote('Saved as private · directory removal requested.');
     }
   };
 
@@ -539,7 +546,7 @@ function TournamentPublicSection({
             {isPublic ? 'Anyone can find this tournament, its table and its live matches.' : 'This tournament stays off the public directory.'}
           </Text>
         </View>
-        <Toggle value={isPublic} disabled={disabled} onChange={flip} />
+        <Toggle value={isPublic} disabled={disabled || updating} onChange={flip} />
       </View>
       {isPublic ? (
         <>

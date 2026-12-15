@@ -28,6 +28,7 @@ function FixturesPosterScreen() {
   const matches = useMatches();
   const [scope, setScope] = useState<'tournament' | 'all'>('tournament');
   const [pageIdx, setPageIdx] = useState(0);
+  const [sharing,setSharing]=useState(false);
   const [busy, setBusy] = useState(false);
   // Synchronous twin of busy: Download and Share are separate Buttons,
   // so tapping one then the other fast ran both captures/share sheets
@@ -45,7 +46,7 @@ function FixturesPosterScreen() {
     return (
       <Screen nav="tournaments">
         <Stack.Screen options={{ headerShown: false }} />
-        <Empty emoji="🔎" title="Nothing here" text="No fixtures to show." />
+        <Empty emoji="🔎" action={scope==='tournament'?<Button title="Show all matches" onPress={()=>setScope('all')}/>:<Button title="Back" onPress={goBack}/>} title="Nothing here"  text="No fixtures to show." />
       </Screen>
     );
   }
@@ -64,7 +65,7 @@ function FixturesPosterScreen() {
       setMsg('Could not make the poster. Try again.');
     } finally {
       busyRef.current = false;
-      setBusy(false);
+      setBusy(false);setSharing(false);
     }
   };
 
@@ -90,6 +91,7 @@ function FixturesPosterScreen() {
 
   const share = () =>
     run(async () => {
+      setSharing(true);
       const uri = await capture();
       if (Platform.OS !== 'web') {
         if (!(await Sharing.isAvailableAsync())) return 'Sharing is not available on this phone.';
@@ -99,7 +101,7 @@ function FixturesPosterScreen() {
       const blob = await (await fetch(uri)).blob();
       const file = new File([blob], `${fileBase}-fixtures-p${String(data.page)}.png`, { type: 'image/png' });
       if (navigator.canShare?.({ files: [file] })) {
-        await navigator.share({ files: [file] }).catch(() => undefined);
+        try {await navigator.share({files:[file]});} catch(e){if(e instanceof Error && e.name==='AbortError')return null;return 'Sharing failed. Use Download to save a copy.';}
         return null;
       }
       webDownload(uri);
@@ -169,10 +171,10 @@ function FixturesPosterScreen() {
 
       <View style={{ flexDirection: 'row', gap: space(3), marginTop: space(4) }}>
         <View style={{ flex: 1 }}>
-          <Button title={busy ? 'Making…' : 'Download'} icon={<Ionicons name="download" size={19} color="#FFFFFF" />} onPress={() => void download()} disabled={busy} />
+          <Button title={busy&&!sharing ? 'Making…' : 'Download'} icon={<Ionicons name="download" size={19} color="#FFFFFF" />} onPress={() => void download()} disabled={busy} />
         </View>
         <View style={{ flex: 1 }}>
-          <Button title="Share" tone="secondary" icon={<Ionicons name="share-social" size={19} color={c.text} />} onPress={() => void share()} disabled={busy} />
+          <Button title={sharing?'Sharing…':'Share page '+data.page} tone="secondary" icon={<Ionicons name="share-social" size={19} color={c.text} />} onPress={() => void share()} disabled={busy} />
         </View>
       </View>
     </Screen>

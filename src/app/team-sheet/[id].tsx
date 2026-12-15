@@ -1,3 +1,5 @@
+import { readableOn } from '@/design/themes';
+import { usePersistError } from '@/store/matches';
 import { Ionicons } from '@expo/vector-icons';
 import * as MediaLibrary from 'expo-media-library';
 import * as Sharing from 'expo-sharing';
@@ -151,19 +153,25 @@ function SquadPicker({ match, side }: { match: StoredMatch; side: 0 | 1 }) {
   const team = match.setup.teams[side];
   const colour = match.teamColours[side];
   // No saved squad yet = everybody is in (the sheet shows the full roster).
+  const persistError=usePersistError();
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
   const picked = match.squads?.[side] ?? team.players.map((p) => p.id);
   const toggle = (playerId: string) => {
     const next = picked.includes(playerId) ? picked.filter((p) => p !== playerId) : [...picked, playerId];
-    void setSquad(match.setup.id, side, next);
+    if(busy)return;
+    setBusy(true); setError('');
+    void setSquad(match.setup.id,side,next).catch(()=>setError('Save failed. Retry.')).finally(()=>setBusy(false));
   };
   return (
     <View style={{ backgroundColor: c.surface, borderWidth: 1, borderColor: c.line, borderRadius: radius.lg, overflow: 'hidden', marginBottom: space(3) }}>
       <View style={{ backgroundColor: colour, paddingHorizontal: space(4), paddingVertical: space(3), flexDirection: 'row', alignItems: 'center' }}>
-        <Text style={{ color: '#FFF', fontWeight: '900', fontSize: 16, flex: 1 }} numberOfLines={1}>
+        <Text style={{ color: readableOn(colour), fontWeight: '900', fontSize: 16, flex: 1 }} numberOfLines={1}>
           {team.name}
         </Text>
-        <Text style={{ color: 'rgba(255,255,255,0.9)', fontWeight: '800', fontSize: 12.5 }}>{picked.length} picked</Text>
+        <Text style={{ color:readableOn(colour), fontWeight: '800', fontSize: 12.5 }}>{picked.length} picked</Text>
       </View>
+      <Text style={{padding:8,color:error||persistError?c.danger:c.muted}}>{error||persistError||(busy?'Saving…':'All players selected by default · Tap to change')}</Text>
       {team.players.map((p) => {
         const on = picked.includes(p.id);
         return (

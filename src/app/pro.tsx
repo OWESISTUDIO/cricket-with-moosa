@@ -1,9 +1,11 @@
+import { DESIGNS } from '@/design/themes';
 import { Ionicons } from '@expo/vector-icons';
 import { Stack, router } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import { Linking, Pressable, Share, View } from 'react-native';
 import { useProConfig } from '@/pro/config';
 import { activate, refreshPro, usePro } from '@/pro/license';
+import { startTrial, TRIAL_DAYS } from '@/pro/trial';
 import { claimBack } from '@/ui/backClaim';
 import { useBackLayer } from '@/ui/useBackLayer';
 import { Button, Screen } from '@/ui/kit';
@@ -58,18 +60,50 @@ export default function ProScreen() {
           </View>
           <Text style={{ color: c.text, fontWeight: '900', fontSize: 24 }}>Pro</Text>
         </View>
-        <Text style={{ color: c.muted, fontWeight: '700', fontSize: 15 }}>{pro.active ? `Active until ${until}` : 'Go live, replays, highlights and every design'}</Text>
+        <Text style={{ color: c.muted, fontWeight: '700', fontSize: 15 }}>{pro.paid ? `Active until ${until}` : pro.trial ? `Free trial chal raha hai — ${until} tak` : 'Go live, replays, highlights and every design'}</Text>
       </View>
 
       <Group title="What Pro unlocks">
         <Row first icon="radio" colour="#C8102E" title="Live on YouTube and Facebook" />
         <Row icon="play-back" colour="#6A1FB0" title="Instant replays with animations" />
         <Row icon="film" colour="#E08A1E" title="Highlight videos and reels" />
-        <Row icon="color-palette" colour="#0D5BB5" title="All 20 scoreboard designs" />
+        <Row icon="color-palette" colour="#0D5BB5" title={'All '+DESIGNS.length+' scoreboard designs · 6 free'} />
       </Group>
 
-      {pro.active ? null : (
+      {pro.paid ? null : (
         <>
+          <Group title="Free trial" footer="Ek phone par sirf ek dafa. App delete karke dobara lagane se trial dobara nahi milta.">
+            <Row
+              first
+              icon="gift-outline"
+              colour="#1E7A4C"
+              title={pro.trial ? 'Free trial chal raha hai' : pro.trialUntil ? 'Free trial khatam ho gaya' : `${String(TRIAL_DAYS)} din ka free trial`}
+              sub={pro.trial ? `${until} tak saari Pro cheezen khuli hain` : pro.trialUntil ? 'Is phone ka trial pehle hi use ho chuka hai' : 'Saari Pro cheezen, bina code ke'}
+              below={pro.trial || pro.trialUntil ? undefined : (
+                <Button
+                  title={busy ? 'Shuru ho raha hai…' : 'Free trial shuru karen'}
+                  disabled={busy || !pro.device}
+                  onPress={async () => {
+                    if (busyRef.current) return;
+                    busyRef.current = true;
+                    setBusy(true);
+                    setNote(null);
+                    try {
+                      const err = await startTrial(pro.device);
+                      await refreshPro();
+                      setNote(err ? { text: err, ok: false } : { text: 'Free trial shuru ho gaya hai!', ok: true });
+                    } catch {
+                      setNote({ text: 'Trial shuru nahi ho saka. Internet check karke dobara try karen.', ok: false });
+                    } finally {
+                      busyRef.current = false;
+                      setBusy(false);
+                    }
+                  }}
+                />
+              )}
+            />
+          </Group>
+
           <Group title="Plans">
             {cfg.plans.map((p, i) => (
               <Row key={`${String(p.days)}-${p.price}`} first={i === 0} icon="pricetag" colour="#1E7A4C" title={p.label} sub={`${String(p.days)} days`} value={p.price} />
@@ -132,7 +166,7 @@ export default function ProScreen() {
         </Text>
       ) : null}
 
-      {pro.active ? (
+      {pro.paid ? (
         <Pressable accessibilityRole="button" accessibilityLabel="Share phone code" onPress={() => { if (shareBusyRef.current) return; shareBusyRef.current = true; void Share.share({ message }).then(() => { shareBusyRef.current = false; }, () => { shareBusyRef.current = false; }); }} style={{ alignSelf: 'center', padding: 8 }}>
           <Text style={{ color: c.muted }}>Phone code: {pro.device}</Text>
         </Pressable>

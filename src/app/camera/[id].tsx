@@ -1,7 +1,7 @@
-import { Stack, useLocalSearchParams } from 'expo-router';
+import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { CameraStudio } from '@/camera/CameraStudio';
 import { useMatch } from '@/store/matches';
-import { Empty, Screen } from '@/ui/kit';
+import { Button, Empty, Screen } from '@/ui/kit';
 
 function Camera() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -10,6 +10,7 @@ function Camera() {
     return (
       <Screen>
         <Empty emoji="🔎" title="Match not found" text="Create a match first, then open the camera." />
+        <Button title="My matches" onPress={()=>router.replace('/matches')}/>
       </Screen>
     );
   }

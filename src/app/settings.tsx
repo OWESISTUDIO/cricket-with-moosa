@@ -264,15 +264,17 @@ function OrganizerSettings() {
     void loadStreamKeys().then(async (k) => setPlan(await loadPlan({ youtube: !!k.youtube.trim(), facebook: !!k.facebook.trim() })));
   }, []);
 
-  const change = (patch: Partial<LivePlan>) => {
-    if (!plan) return;
-    const next = { ...plan, ...patch };
-    setPlan(next);
-    void savePlan(next);
-    // Instant replay lives on the owner's phone but records on the joined
-    // camera phone: flipping it here must reach that camera now, not at
-    // the next go-live (the camera kept recording against the setting).
-    if (patch.record !== undefined) sendRecordSettingToCameras(patch.record);
+  const savingPlan = useRef(false);
+  const change = async (patch: Partial<LivePlan>) => {
+    if (!plan || savingPlan.current) { Alert.alert('Please wait for settings to finish loading or saving.'); return; }
+    savingPlan.current=true;
+    const next={...plan,...patch,...(patch.record===false?{saveFull:false}:{})};
+    try {
+      await savePlan(next);
+      setPlan(next);
+      if (patch.record !== undefined) sendRecordSettingToCameras(patch.record);
+    } catch { Alert.alert('Could not apply settings','Check storage and camera connection, then retry.'); }
+    finally {savingPlan.current=false;}
   };
   const problem = lastAccountProblem();
   // Back mid-restore left the import finishing into an unmounted screen
@@ -299,7 +301,7 @@ function OrganizerSettings() {
         <LinearGradient colors={['transparent', c.bg]} style={{ position: 'absolute', top: 480, left: 0, right: 0, height: 80 }} />
         <View>
           <Group title="Pro">
-            <Row first icon="star" colour="#D49A00" title={pro.active ? 'Pro is on' : 'Get Pro'} sub={pro.active && pro.until ? `Until ${new Date(pro.until).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}` : 'Live, replays, highlights, all designs'} onPress={() => router.push('/pro' as never)} />
+            <Row first icon="star" colour="#D49A00" title={pro.paid ? 'Pro is on' : pro.trial ? 'Free trial chal raha hai' : 'Get Pro'} sub={pro.active && pro.until ? `Until ${new Date(pro.until).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}` : '3 din free trial · Live, replays, highlights, all designs'} onPress={() => router.push('/pro' as never)} />
           </Group>
 
           <Group title="Your role">
@@ -320,10 +322,10 @@ function OrganizerSettings() {
             <Row first icon="phone-landscape-outline" colour={BLUE} title="Orientation" value="Landscape" />
             <Row icon="sparkles-outline" colour={PURPLE} title="Quality" below={<Choices fill value={String(plan?.quality ?? 1080)} options={[['1080', '1080p'], ['720', '720p']]} onChange={(v) => change({ quality: v === '720' ? 720 : 1080 })} />} />
             <Row icon="speedometer-outline" colour={BLUE} title="Frame rate" sub="60 needs a strong phone; it drops to 30 by itself if the phone cannot keep up" below={<Choices fill value={String(plan?.fps ?? 30)} options={[['30', '30 fps'], ['60', '60 fps']]} onChange={(v) => change({ fps: v === '60' ? 60 : 30 })} />} />
-            <Row icon="albums-outline" colour={ORANGE} title="Score bar" below={<Choices fill value={plan?.barSize ?? 'small'} options={[['small', 'Small'], ['medium', 'Medium']]} onChange={(v) => change({ barSize: v })} />} />
-            <Row icon="expand-outline" colour={ORANGE} title="Scoreboard size" sub="How big the scoreboard itself sits, on the stream and the live page" below={<Choices<ScoreboardSize> fill value={boardSize.size} options={[['small', 'Chhota'], ['normal', 'Normal'], ['large', 'Bara']]} onChange={(v) => void setScoreboardSize(v)} />} />
+            <Row icon="albums-outline" colour={ORANGE} title="Score bar height" sub="Small ▬  ·  Medium ▰" below={<Choices fill value={plan?.barSize ?? 'small'} options={[['small', 'Small'], ['medium', 'Medium']]} onChange={(v) => change({ barSize: v })} />} />
+            <Row icon="expand-outline" colour={ORANGE} title="Overall scoreboard scale" sub="How big the scoreboard itself sits, on the stream and the live page" below={<Choices<ScoreboardSize> fill value={boardSize.size} options={[['small', 'Chhota'], ['normal', 'Normal'], ['large', 'Bara']]} onChange={(v) => void setScoreboardSize(v)} />} />
             <Row icon="color-palette-outline" colour={PURPLE} title="Scoreboard design" sub="How the score looks on the stream" value={designName} onPress={() => router.push('/design' as never)} />
-            <Row icon="play-back" title="Instant replay" sub="Records by itself while the camera is open" right={<Toggle value={plan?.record ?? true} onChange={(v) => change({ record: v })} />} />
+            <Row icon="play-back" title="Instant replay" sub="Pro · Camera records automatically. Check readiness on the camera phone." right={<Toggle value={plan?.record ?? true} onChange={(v) => !v&&plan?.saveFull?Alert.alert('Stop both recordings?', 'Full match video requires Instant replay.',[{text:'Cancel'},{text:'Stop both',onPress:()=>void change({record:false})}]):void change({record:v})} />} />
             <Row icon="download-outline" colour="#1E7A4C" title="Save full match video" sub="Clean camera video to the gallery, about 2 GB an hour" right={<Toggle value={!!plan?.saveFull} onChange={(v) => change({ saveFull: v, ...(v ? { record: true } : {}) })} />} />
             <Row icon="logo-facebook" colour="#1877F2" title="Facebook audience" below={<Choices fill value={plan?.fbPrivacy ?? 'EVERYONE'} options={[['EVERYONE', 'Public'], ['ALL_FRIENDS', 'Friends'], ['SELF', 'Only me']]} onChange={(v) => change({ fbPrivacy: v })} />} />
           </Group>

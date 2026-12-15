@@ -100,8 +100,8 @@ function OrganizerHome() {
   // One claim across the tiles: a double tap pushed Join/Future twice.
   const claimTile = useOpenClaim();
   const tiles: { icon: keyof typeof Ionicons.glyphMap; label: string; go: () => void }[] = [
-    { icon: 'people', label: 'My Matches', go: () => router.replace('/matches' as never) },
-    { icon: 'trophy', label: 'My Tournaments', go: () => router.replace('/tournaments' as never) },
+    { icon: 'people', label: 'My Matches', go: () => router.push('/matches' as never) },
+    { icon: 'trophy', label: 'My Tournaments', go: () => router.push('/tournaments' as never) },
     { icon: 'calendar', label: 'Future Events', go: () => router.push('/future' as never) },
     { icon: 'enter-outline', label: 'Join Match', go: () => router.push('/join' as never) },
   ];

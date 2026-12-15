@@ -51,6 +51,7 @@ export default function HighlightsMatches() {
               >
                 <View style={{ width: 4, alignSelf: 'stretch', borderRadius: 2, backgroundColor: m.teamColours[0] }} />
                 <View style={{ flex: 1, gap: 2 }}>
+                  <Text style={{color:c.muted}}>{m.recordings?.some(piece=>piece.end!=null)?'Recording listed · check clips':'Score moments only · no finished video listed'}</Text>
                   <Text style={{ fontWeight: '800', fontSize: 15 }} numberOfLines={1}>
                     {m.setup.teams[0].name} <Text style={{ color: c.muted, fontWeight: '600' }}>vs</Text> {m.setup.teams[1].name}
                   </Text>

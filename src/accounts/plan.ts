@@ -56,7 +56,7 @@ export function sanitizePlan(raw: unknown): LivePlan {
     ...(p.fbPrivacy === 'EVERYONE' || p.fbPrivacy === 'ALL_FRIENDS' || p.fbPrivacy === 'SELF' ? { fbPrivacy: p.fbPrivacy } : {}),
     ...(p.barSize === 'small' || p.barSize === 'medium' ? { barSize: p.barSize } : {}),
     ...(bool(p.record) !== undefined ? { record: bool(p.record) } : {}),
-    ...(bool(p.saveFull) !== undefined ? { saveFull: bool(p.saveFull) } : {}),
+    ...(bool(p.saveFull) !== undefined ? { saveFull: bool(p.record) === false ? false : bool(p.saveFull) } : {}),
   };
 }
 

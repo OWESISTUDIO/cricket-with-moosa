@@ -56,7 +56,7 @@ function HighlightsScreen() {
         <View style={{ gap: space(4) }}>
           <Title sub="Fours, sixes, wickets and key moments">{match.setup.title}</Title>
           <VideoHighlights match={match} />
-          <Button title="Send on WhatsApp" icon={<Ionicons name="logo-whatsapp" size={20} color="#FFFFFF" />} onPress={send} />
+          <Button title="Share text summary" icon={<Ionicons name="share-outline" size={20} color="#FFFFFF" />} onPress={send} />
           <HighlightsList setup={match.setup} events={match.events} />
         </View>
       </View>

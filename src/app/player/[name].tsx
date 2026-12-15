@@ -139,7 +139,7 @@ function Player() {
       <Pressable
         accessibilityRole="button"
         accessibilityLabel="Share stats card"
-        onPress={() => { if (claimOpen()) router.push(`/player-card/${encodeURIComponent(s.name)}` as never); }}
+        onPress={() => { if (claimOpen()) router.push(`/player-card/${encodeURIComponent(s.name)}`+(matchId?'?matchId='+encodeURIComponent(matchId):'') as never); }}
         style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: '#101B3A', borderRadius: 999, paddingVertical: 12 }}
       >
         <Ionicons name="share-social-outline" size={17} color="#FFC93C" />

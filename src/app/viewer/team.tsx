@@ -180,6 +180,7 @@ export default function ViewerTeam() {
               />
               <Pressable
                 accessibilityRole="button"
+                disabled={codeDraft.length<4}
                 accessibilityLabel="Follow this code"
                 onPress={() => {
                   if (codeDraft.length < 4) return;
@@ -187,7 +188,7 @@ export default function ViewerTeam() {
                   setPreviewCode(null);
                   void setFollowTeam(codeDraft);
                 }}
-                style={{ backgroundColor: '#D62828', borderRadius: radius.lg, paddingHorizontal: 16, justifyContent: 'center' }}
+                style={{ opacity:codeDraft.length<4?0.45:1,backgroundColor: '#D62828', borderRadius: radius.lg, paddingHorizontal: 16, justifyContent: 'center' }}
               >
                 <Text style={{ color: '#FFF', fontWeight: '800' }}>Follow</Text>
               </Pressable>

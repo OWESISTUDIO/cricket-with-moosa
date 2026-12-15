@@ -1,8 +1,9 @@
+import { useState } from 'react';
+import { Button , Empty, LiveBadge, Screen } from '@/ui/kit';
+import { TextInput , Text } from '@/ui/Text';
 import { Stack, router } from 'expo-router';
 import { Pressable, View } from 'react-native';
-import { Text } from '@/ui/Text';
 import { useDirectory } from '@/live/useDirectory';
-import { Empty, LiveBadge, Screen } from '@/ui/kit';
 import { useOpenClaim } from '@/ui/MatchCards';
 import { radius, space, useColors } from '@/ui/tokens';
 
@@ -14,9 +15,12 @@ import { radius, space, useColors } from '@/ui/tokens';
  * is the point of the role.
  */
 export default function ViewerWatch() {
+  const [query,setQuery]=useState('');
   const c = useColors();
   const claimOpen = useOpenClaim(); // 34C: live-card double-push
-  const { cards, connected } = useDirectory(true);
+  const [retry,setRetry]=useState(0);
+  const { cards:all, connected } = useDirectory(true,retry);
+  const cards=all.filter(x=>[x.title,x.code,...x.teams.map(t=>t.name)].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
 
   return (
     <Screen nav="watch">
@@ -28,6 +32,7 @@ export default function ViewerWatch() {
       <Text style={{ color: c.muted, fontSize: 15, marginBottom: space(4) }}>
         {connected ? 'Live matches happening now' : 'Connecting…'}
       </Text>
+      <TextInput value={query} onChangeText={setQuery} placeholder="Match, team or code" accessibilityLabel="Match, team or code" placeholderTextColor={c.muted} style={{padding:12,color:c.text,backgroundColor:c.surface2,borderRadius:12,marginBottom:12}}/>
       {cards.length ? (
         <View style={{ gap: space(2) }}>
           {cards.map((card) => (
@@ -54,7 +59,7 @@ export default function ViewerWatch() {
       ) : (
         <Empty
           emoji="📺"
-          title={connected ? 'No live matches right now' : 'Connecting…'}
+          action={<Button title={query?'Clear search':'Retry'} onPress={()=>query?setQuery(''):setRetry(v=>v+1)}/>} title={query?'No matching games':connected ? 'No live matches right now' : 'Connecting…'}
           text={
             connected
               ? 'When a match goes live it appears here — just tap it to watch. No code needed.'

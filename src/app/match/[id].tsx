@@ -149,7 +149,7 @@ function Scoring() {
     const day = new Date(match.scheduledDay);
     const [hh, mm] = (match.scheduledTime ?? '15:00').split(':').map((x) => parseInt(x, 10) || 0);
     day.setHours(hh, mm, 0, 0);
-    // eslint-disable-next-line react-hooks/purity -- scheduleStream runs from a tap, never during render.
+
     if (day.getTime() <= Date.now()) {
       // A past start time is refused by YouTube with a generic error that read
       // as "account not connected". Say the real reason instead.
@@ -262,7 +262,7 @@ function Scoring() {
       </View>
       {tab === 'scoring' ? (
         // Design 1 (FAISAL 2026-12-12): score, then the scoring pad, then
-        // Graphics / Ads / Settings / Poll sections below in the scroll.
+        // Graphics / Ads / Settings sections below in the scroll.
         // No bottom tab bar; a little scroll is fine.
         <ScrollView contentContainerStyle={{ padding: space(3), gap: space(3), maxWidth: 720, width: '100%', alignSelf: 'center', paddingBottom: space(8) }} keyboardShouldPersistTaps="handled">
           {note ? <Text style={{ color: c.primary, fontWeight: '600' }}>{note}</Text> : null}
@@ -381,7 +381,7 @@ function Scoring() {
             <View style={{ backgroundColor: c.surface2, borderRadius: radius.md, padding: space(3) }}>
               <Text selectable style={{ fontWeight: '700', fontSize: 13 }}>{overlayUrl(match.liveCode)}</Text>
             </View>
-            <Button title={obsCopied ? 'Copied' : 'Copy / share link'} icon={<Ionicons name="copy" size={18} color="#FFFFFF" />} onPress={() => copyObs()} />
+            <Button title={obsCopied ? 'Copied' : Platform.OS === 'web' ? 'Copy link' : 'Share link'} icon={<Ionicons name="copy" size={18} color="#FFFFFF" />} onPress={() => copyObs()} />
             <View style={{ gap: 6 }}>
               {[
                 '1. In OBS / Streamlabs press + → "Browser Source"',

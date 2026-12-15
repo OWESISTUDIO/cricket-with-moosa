@@ -3,11 +3,11 @@ import { useAudioPlayer } from 'expo-audio';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Platform, Pressable, StyleSheet, Vibration, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, StyleSheet, useWindowDimensions, Vibration, View } from 'react-native';
 import Animated, { Easing, useAnimatedStyle, useSharedValue, withSequence, withTiming, type SharedValue } from 'react-native-reanimated';
 import Svg, { Path, Polygon } from 'react-native-svg';
 import { readableOn } from '@/design/themes';
-import { flipWinner, randomCaller } from '@/engine/toss';
+import { randomWinner } from '@/engine/toss';
 import type { Toss } from '@/engine/types';
 import { recordToss, startMatch, useMatch } from '@/store/matches';
 import { claimBack, markBack } from '@/ui/backClaim';
@@ -18,7 +18,6 @@ import { Text } from '@/ui/Text';
 import { radius, space, useColors, type Colors } from '@/ui/tokens';
 
 const NAVY = '#101B3A';
-const COIN = 156;
 const RIM = 10;
 
 type Side = 0 | 1;
@@ -33,8 +32,10 @@ const initials = (name: string) =>
 
 /**
  * The toss, full screen (FAISAL's design): shown whenever a match is started and
- * its toss has not been recorded yet. A captain calls (or the toss is thrown at
- * random), the gold coin flips, the winner chooses Bat or Bowl, and Proceed
+ * its toss has not been recorded yet. One Flip Coin button throws the toss at
+ * random (no call — team names are not head/tail), or the winner is picked
+ * directly when the toss already happened off-screen. The winner chooses Bat
+ * or Bowl, and Proceed
  * records the toss on the match and goes on to the scoring screen. Back leaves
  * without recording anything — the match stays started, its toss still open.
  */
@@ -43,19 +44,22 @@ function TossScreen() {
   const c = useColors();
   const claimOpen = useOpenClaim(); // 34C: team-sheet double-push (disabled while flying/proceeding still first)
   const match = useMatch(id);
+  const { height } = useWindowDimensions();
+  // Everything fits one screen, no scroll (FAISAL): the coin shrinks on
+  // shorter phones so Flip Coin + Already Tossed are never cut off.
+  const coin = height < 620 ? 88 : height < 720 ? 112 : 138;
+  const compact = height < 720;
 
   const spin = useSharedValue(0); // half turns
   const lift = useSharedValue(0); // 0 ground … 1 top
-  const [caller, setCaller] = useState<Side | null>(null);
   const [winner, setWinner] = useState<Side | null>(null);
   const [chose, setChose] = useState<Toss['chose'] | null>(null);
   const [flying, setFlying] = useState(false);
-  // Synchronous twin: flip guarded on state only, so a fast tap on
-  // both cards (or card + Toss Randomly) started two flips/timers
-  // and the first timer landed the second coin early.
+  // Synchronous twin: flip guarded on state only, so a fast double tap
+  // started two flips/timers and the first timer landed the second coin early.
   const flyingRef = useRef(false);
   // Proceed's busy lived inside ProceedButton only: Back, Team sheets,
-  // Bat/Bowl and Flip again stayed live while recordToss was in flight,
+  // Bat/Bowl and Toss again stayed live while recordToss was in flight,
   // so the finishing router.replace hijacked wherever Back had gone and
   // a mid-save choice change showed a toss that was never recorded.
   const [proceeding, setProceeding] = useState(false);
@@ -121,12 +125,10 @@ function TossScreen() {
     }
   };
 
-  const flip = (by: Side) => {
+  const flip = () => {
     if (flyingRef.current || winner !== null) return;
     flyingRef.current = true;
-    // eslint-disable-next-line react-hooks/purity -- Event handler: the roll is the flip itself, taken once per tap.
-    const w = flipWinner(by, Math.random());
-    setCaller(by);
+    const w: Side = randomWinner(Math.random());
     setFlipped(true);
     setFlying(true);
     spin.value = 0;
@@ -151,7 +153,6 @@ function TossScreen() {
 
   const flipAgain = () => {
     if (flyingRef.current || proceedingRef.current) return;
-    setCaller(null);
     setWinner(null);
     setChose(null);
     setFlipped(false);
@@ -181,7 +182,7 @@ function TossScreen() {
       <View style={{ flex: 1 }}>
 
         {/* Back + title, the title centred on the row (as on the Create Match wizard). */}
-        <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: space(3), marginBottom: space(2) }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: space(1), marginBottom: space(1) }}>
           <Pressable accessibilityRole="button" accessibilityLabel="Back" hitSlop={10} disabled={proceeding || flying} onPress={goBack} style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
             <Ionicons name="arrow-back" size={24} color={c.text} />
           </Pressable>
@@ -189,13 +190,13 @@ function TossScreen() {
           <View style={{ width: 38 }} />
         </View>
 
-        <CoinStage spin={spin} lift={lift} flipped={flipped} names={names} colours={colours} />
+        <CoinStage spin={spin} lift={lift} flipped={flipped} names={names} colours={colours} size={coin} />
 
-        <Text style={{ textAlign: 'center', color: c.text, fontSize: 27, fontWeight: '800', marginTop: space(3) }}>
+        <Text numberOfLines={2} style={{ textAlign: 'center', color: c.text, fontSize: compact ? 23 : 26, fontWeight: '800', marginTop: space(2) }}>
           {winner !== null ? `${names[winner]} won the toss!` : "It's Time for Toss!"}
         </Text>
-        <Text style={{ textAlign: 'center', color: c.muted, fontSize: 15, marginTop: 6 }}>
-          {flying ? 'The coin is in the air…' : winner !== null ? 'What do they choose?' : 'Choose the option below to proceed.'}
+        <Text style={{ textAlign: 'center', color: c.muted, fontSize: 14, marginTop: 4 }}>
+          {flying ? 'The coin is in the air…' : winner !== null ? 'What do they choose?' : 'Flip the coin — the winner is random.'}
         </Text>
 
         {/* The team sheet lives with the toss: each captain picks the day's squad here. */}
@@ -204,52 +205,74 @@ function TossScreen() {
           accessibilityLabel="Team sheets"
           disabled={proceeding || flying}
           onPress={() => { if (claimOpen()) router.push(`/team-sheet/${setup.id}` as never); }}
-          style={({ pressed }) => ({ alignSelf: 'center', flexDirection: 'row', alignItems: 'center', gap: 7, marginTop: space(2), paddingHorizontal: 14, paddingVertical: 8, borderRadius: radius.pill, borderWidth: 1, borderColor: c.line, backgroundColor: c.surface, opacity: pressed ? 0.85 : 1 })}
+          style={({ pressed }) => ({ alignSelf: 'center', flexDirection: 'row', alignItems: 'center', gap: 7, maxWidth: '100%', marginTop: space(2), paddingHorizontal: 12, paddingVertical: 7, borderRadius: radius.pill, borderWidth: 1, borderColor: c.line, backgroundColor: c.surface, opacity: pressed ? 0.85 : 1 })}
         >
           <Ionicons name="people" size={16} color={c.primary} />
-          <Text style={{ color: c.text, fontWeight: '700', fontSize: 13.5 }}>Team sheets — pick the playing squads</Text>
+          <Text numberOfLines={1} style={{ flexShrink: 1, color: c.text, fontWeight: '700', fontSize: 13 }}>Team sheets — pick the playing squads</Text>
           <Ionicons name="chevron-forward" size={15} color={c.muted} />
         </Pressable>
 
-        <View style={{ flex: 1, marginTop: space(3) }}>
+        <View style={{ flex: 1, minHeight: 0, marginTop: space(2.5) }}>
           {winner === null ? (
             <>
-              <View style={{ flexDirection: 'row', gap: space(3) }}>
+              <View style={{ flexDirection: 'row', gap: space(2.5) }}>
                 {([0, 1] as const).map((side) => (
-                  <TeamCard
-                    key={side}
-                    c={c}
-                    name={names[side]}
-                    colour={colours[side]}
-                    logoUrl={setup.teams[side].logoUrl}
-                    calling={caller === side && flying}
-                    disabled={flying}
-                    onCall={() => flip(side)}
-                  />
+                  <TeamCard key={side} c={c} name={names[side]} colour={colours[side]} logoUrl={setup.teams[side].logoUrl} compact={compact} />
                 ))}
               </View>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="Toss randomly"
+                accessibilityLabel="Flip coin"
                 disabled={flying}
-                onPress={() => flip(randomCaller(Math.random()))}
+                onPress={flip}
                 style={({ pressed }) => ({
                   marginTop: space(2.5),
-                  minHeight: 46,
+                  minHeight: 52,
                   borderRadius: radius.pill,
-                  borderWidth: 1,
-                  borderColor: c.line,
-                  backgroundColor: c.surface,
+                  backgroundColor: NAVY,
                   flexDirection: 'row',
                   alignItems: 'center',
                   justifyContent: 'center',
                   gap: 8,
-                  opacity: flying ? 0.5 : pressed ? 0.85 : 1,
+                  opacity: flying ? 0.55 : pressed ? 0.85 : 1,
                 })}
               >
-                <Ionicons name="shuffle" size={18} color={c.text} />
-                <Text style={{ color: c.text, fontWeight: '700', fontSize: 15 }}>Toss Randomly</Text>
+                <Ionicons name="shuffle" size={19} color="#FFF" />
+                <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 16 }}>{flying ? 'Flipping…' : 'Flip Coin'}</Text>
               </Pressable>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: space(3), marginBottom: space(2) }}>
+                <View style={{ flex: 1, height: 1, backgroundColor: c.line }} />
+                <Text style={{ color: c.muted, fontWeight: '700', fontSize: 13 }}>Already tossed?</Text>
+                <View style={{ flex: 1, height: 1, backgroundColor: c.line }} />
+              </View>
+              <View style={{ flexDirection: 'row', gap: space(2.5) }}>
+                {([0, 1] as const).map((side) => (
+                  <Pressable
+                    key={side}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${names[side]} won the toss already`}
+                    disabled={flying}
+                    onPress={() => { if (!flyingRef.current) { setWinner(side); setFlipped(true); spin.value = side; } }}
+                    style={({ pressed }) => ({
+                      flex: 1,
+                      minHeight: 52,
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 8,
+                      paddingHorizontal: 10,
+                      paddingVertical: 8,
+                      borderRadius: radius.lg,
+                      borderWidth: 1.5,
+                      borderColor: colours[side],
+                      backgroundColor: c.surface,
+                      opacity: flying ? 0.5 : pressed ? 0.85 : 1,
+                    })}
+                  >
+                    <TeamDot name={names[side]} colour={colours[side]} size={30} {...(setup.teams[side].logoUrl ? { logoUrl: setup.teams[side].logoUrl } : {})} />
+                    <Text numberOfLines={2} style={{ flex: 1, color: c.text, fontWeight: '700', fontSize: 13.5 }}>{names[side]} won</Text>
+                  </Pressable>
+                ))}
+              </View>
             </>
           ) : (
             <>
@@ -261,8 +284,8 @@ function TossScreen() {
               <Text style={{ textAlign: 'center', color: c.muted, fontSize: 13.5, marginTop: space(3) }}>
                 {chose ? `${names[winner]} will ${chose === 'bat' ? 'bat' : 'bowl'} first.` : `${names[winner]} to decide.`}
               </Text>
-              <Pressable accessibilityRole="button" accessibilityLabel="Flip again" disabled={proceeding} onPress={flipAgain} style={{ alignSelf: 'center', marginTop: space(2), padding: 6 }}>
-                <Text style={{ color: c.muted, fontWeight: '700' }}>Flip again</Text>
+              <Pressable accessibilityRole="button" accessibilityLabel="Toss again" disabled={proceeding} onPress={flipAgain} style={{ alignSelf: 'center', marginTop: space(2), padding: 6 }}>
+                <Text style={{ color: c.muted, fontWeight: '700' }}>Toss again</Text>
               </Pressable>
             </>
           )}
@@ -271,7 +294,7 @@ function TossScreen() {
         {/* Proceed exists only once there is something to proceed with: the toss is
             done AND the winner has picked Bat or Bowl (FAISAL). Before that it is not
             rendered at all — a dimmed button sat here permanently, and on shorter
-            phones the call-step content overflowed into it and the two overlapped. */}
+            phones the toss-step content overflowed into it and the two overlapped. */}
         {note ? <Text style={{ textAlign: 'center', color: c.danger, fontWeight: '700', marginBottom: space(2) }}>{note}</Text> : null}
         {winner !== null && chose !== null ? <ProceedButton disabled={proceeding} onPress={proceed} /> : null}
       </View>
@@ -279,64 +302,29 @@ function TossScreen() {
   );
 }
 
-/** One team's card in the call step: its logo, its name and the navy Call button. */
-function TeamCard({
-  c,
-  name,
-  colour,
-  logoUrl,
-  calling,
-  disabled,
-  onCall,
-}: {
-  c: Colors;
-  name: string;
-  colour: string;
-  logoUrl?: string;
-  calling: boolean;
-  disabled: boolean;
-  onCall: () => void;
-}) {
+/** One team's card above Flip Coin: logo and name only — no call button (FAISAL). */
+function TeamCard({ c, name, colour, logoUrl, compact }: { c: Colors; name: string; colour: string; logoUrl?: string; compact: boolean }) {
   return (
     <View
       style={{
         flex: 1,
         alignItems: 'center',
-        gap: space(2.5),
+        justifyContent: 'center',
+        gap: space(1.5),
         backgroundColor: c.surface,
         borderWidth: 1,
         borderColor: c.line,
+        borderTopWidth: 3,
+        borderTopColor: colour,
         borderRadius: radius.lg,
-        paddingVertical: space(3),
-        paddingHorizontal: space(4),
-        shadowColor: '#000',
-        shadowOpacity: 0.14,
-        shadowRadius: 8,
-        shadowOffset: { width: 0, height: 4 },
-        elevation: 3,
+        paddingVertical: space(2.5),
+        paddingHorizontal: space(2),
       }}
     >
-      <TeamDot name={name} colour={colour} size={72} {...(logoUrl ? { logoUrl } : {})} />
-      <Text style={{ color: c.text, fontWeight: '700', fontSize: 17, textAlign: 'center' }} numberOfLines={1}>
+      <TeamDot name={name} colour={colour} size={compact ? 46 : 56} {...(logoUrl ? { logoUrl } : {})} />
+      <Text numberOfLines={2} style={{ color: c.text, fontWeight: '700', fontSize: 15, textAlign: 'center' }}>
         {name}
       </Text>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={`${name} calls`}
-        disabled={disabled}
-        onPress={onCall}
-        style={({ pressed }) => ({
-          alignSelf: 'stretch',
-          minHeight: 44,
-          borderRadius: radius.pill,
-          backgroundColor: NAVY,
-          alignItems: 'center',
-          justifyContent: 'center',
-          opacity: disabled ? 0.5 : pressed ? 0.85 : 1,
-        })}
-      >
-        <Text style={{ color: '#FFF', fontWeight: '700', fontSize: 15 }}>{calling ? 'Calling…' : 'Call'}</Text>
-      </Pressable>
     </View>
   );
 }
@@ -353,12 +341,12 @@ function ChoiceCard({ c, kind, colour, selected, disabled, onPress }: { c: Color
       style={({ pressed }) => ({
         flex: 1,
         alignItems: 'center',
-        gap: space(3),
+        gap: space(2),
         backgroundColor: selected ? c.surface2 : c.surface,
         borderWidth: 2,
         borderColor: selected ? colour : c.line,
         borderRadius: radius.lg,
-        padding: space(4),
+        padding: space(3),
         opacity: disabled ? 0.5 : pressed ? 0.85 : 1,
       })}
     >
@@ -422,29 +410,29 @@ function ProceedButton({ disabled, onPress }: { disabled: boolean; onPress: () =
 
 /**
  * The coin on its stage: the design's plain gold coin at rest (light swirls around
- * it), and — once a call is made — the app's own flipping coin from TossCoin: two
+ * it), and — once a flip starts — the app's own flipping coin from TossCoin: two
  * team faces on a gold disc, flying up, turning over, and settling on the winner.
  */
-function CoinStage({ spin, lift, flipped, names, colours }: { spin: SharedValue<number>; lift: SharedValue<number>; flipped: boolean; names: [string, string]; colours: [string, string] }) {
-  const flight = useAnimatedStyle(() => ({ transform: [{ translateY: -88 * lift.value }, { scale: 1 + 0.32 * lift.value }] }));
+function CoinStage({ spin, lift, flipped, names, colours, size }: { spin: SharedValue<number>; lift: SharedValue<number>; flipped: boolean; names: [string, string]; colours: [string, string]; size: number }) {
+  const flight = useAnimatedStyle(() => ({ transform: [{ translateY: -0.55 * size * lift.value }, { scale: 1 + 0.3 * lift.value }] }));
   const shadow = useAnimatedStyle(() => ({ opacity: 0.28 - 0.17 * lift.value, transform: [{ scaleX: 1 - 0.5 * lift.value }] }));
   return (
-    <View style={{ height: 204, alignItems: 'center', justifyContent: 'flex-end', marginTop: space(2) }}>
-      <View style={{ position: 'absolute', top: -18, width: 248, height: 248, alignItems: 'center', justifyContent: 'center' }}>
-        <Swirls />
+    <View style={{ height: size + 36, alignItems: 'center', justifyContent: 'flex-end' }}>
+      <View style={{ position: 'absolute', top: -14, width: size + 84, height: size + 84, alignItems: 'center', justifyContent: 'center' }}>
+        <Swirls size={size + 84} />
       </View>
-      <Animated.View style={[{ width: COIN, height: COIN + RIM, alignItems: 'center' }, flight]}>
-        {flipped ? <FlipCoin spin={spin} names={names} colours={colours} /> : <RestCoin />}
+      <Animated.View style={[{ width: size, height: size + RIM, alignItems: 'center' }, flight]}>
+        {flipped ? <FlipCoin spin={spin} names={names} colours={colours} size={size} /> : <RestCoin size={size} />}
       </Animated.View>
-      <Animated.View style={[{ width: 118, height: 13, borderRadius: 7, backgroundColor: '#000', marginTop: 10 }, shadow]} />
+      <Animated.View style={[{ width: size * 0.75, height: 11, borderRadius: 6, backgroundColor: '#000', marginTop: 8 }, shadow]} />
     </View>
   );
 }
 
 /** The design's light-blue motion swirls: two arcs circling the coin, arrowheads on. */
-function Swirls() {
+function Swirls({ size }: { size: number }) {
   return (
-    <Svg width={248} height={248} viewBox="0 0 280 280">
+    <Svg width={size} height={size} viewBox="0 0 280 280">
       <Path d="M 88.4 29.4 A 122 122 0 0 1 250.6 88.4" fill="none" stroke="#B7CBEE" strokeWidth={5} strokeLinecap="round" />
       <Polygon points="254.8,97.5 256,85.9 245.2,90.9" fill="#B7CBEE" />
       <Path d="M 191.6 250.6 A 122 122 0 0 1 29.4 191.6" fill="none" stroke="#B7CBEE" strokeWidth={5} strokeLinecap="round" />
@@ -454,14 +442,14 @@ function Swirls() {
 }
 
 /** The resting coin: plain gold, an embossed ring and a ball at its heart. */
-function RestCoin() {
+function RestCoin({ size }: { size: number }) {
   return (
-    <View style={{ width: COIN, height: COIN + RIM }}>
-      <View style={{ position: 'absolute', top: RIM, left: 0, width: COIN, height: COIN, borderRadius: COIN / 2, backgroundColor: '#8A6410' }} />
-      <View style={{ position: 'absolute', top: 0, left: 0, width: COIN, height: COIN, borderRadius: COIN / 2, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', transform: [{ rotate: '-6deg' }] }}>
+    <View style={{ width: size, height: size + RIM }}>
+      <View style={{ position: 'absolute', top: RIM, left: 0, width: size, height: size, borderRadius: size / 2, backgroundColor: '#8A6410' }} />
+      <View style={{ position: 'absolute', top: 0, left: 0, width: size, height: size, borderRadius: size / 2, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', transform: [{ rotate: '-6deg' }] }}>
         <LinearGradient colors={['#FFE9A0', '#E2B33B', '#A87A14']} start={{ x: 0.2, y: 0 }} end={{ x: 0.8, y: 1 }} style={StyleSheet.absoluteFill} />
-        <View style={{ width: 114, height: 114, borderRadius: 57, borderWidth: 3, borderColor: 'rgba(138,100,16,0.5)', alignItems: 'center', justifyContent: 'center' }}>
-          <Ionicons name="baseball" size={56} color="#8A6410" />
+        <View style={{ width: size * 0.73, height: size * 0.73, borderRadius: size * 0.365, borderWidth: 3, borderColor: 'rgba(138,100,16,0.5)', alignItems: 'center', justifyContent: 'center' }}>
+          <Ionicons name="baseball" size={size * 0.36} color="#8A6410" />
         </View>
       </View>
     </View>
@@ -473,7 +461,7 @@ function RestCoin() {
  * squashes by the cosine of the turn and the one facing us shows; the gold edge
  * shows underneath as the coin stands up.
  */
-function FlipCoin({ spin, names, colours }: { spin: SharedValue<number>; names: [string, string]; colours: [string, string] }) {
+function FlipCoin({ spin, names, colours, size }: { spin: SharedValue<number>; names: [string, string]; colours: [string, string]; size: number }) {
   const rim = useAnimatedStyle(() => {
     const a = spin.value * Math.PI;
     return { transform: [{ translateY: RIM * Math.abs(Math.sin(a)) * 0.9 }, { scaleY: Math.max(0.06, Math.abs(Math.cos(a))) }] };
@@ -487,19 +475,19 @@ function FlipCoin({ spin, names, colours }: { spin: SharedValue<number>; names: 
     return { opacity: cs < 0 ? 1 : 0, transform: [{ scaleY: Math.max(0.06, Math.abs(cs)) }] };
   });
   return (
-    <View style={{ width: COIN, height: COIN + RIM }}>
-      <Animated.View style={[{ position: 'absolute', left: 0, top: 0, width: COIN, height: COIN, borderRadius: COIN / 2, backgroundColor: '#8A6410' }, rim]} />
+    <View style={{ width: size, height: size + RIM }}>
+      <Animated.View style={[{ position: 'absolute', left: 0, top: 0, width: size, height: size, borderRadius: size / 2, backgroundColor: '#8A6410' }, rim]} />
       {([0, 1] as const).map((s) => (
         <Animated.View
           key={s}
           style={[
-            { position: 'absolute', left: 0, top: 0, width: COIN, height: COIN, borderRadius: COIN / 2, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
+            { position: 'absolute', left: 0, top: 0, width: size, height: size, borderRadius: size / 2, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
             s === 0 ? f0 : f1,
           ]}
         >
-          <LinearGradient colors={['#FFE9A0', '#E2B33B', '#A87A14']} start={{ x: 0.2, y: 0 }} end={{ x: 0.8, y: 1 }} style={[StyleSheet.absoluteFill, { borderRadius: COIN / 2 }]} />
-          <View style={{ width: 118, height: 118, borderRadius: 59, alignItems: 'center', justifyContent: 'center', borderWidth: 4, borderColor: 'rgba(255,255,255,0.85)', backgroundColor: colours[s] }}>
-            <Text style={{ color: readableOn(colours[s]), fontWeight: '900', fontSize: 36 }}>{initials(names[s])}</Text>
+          <LinearGradient colors={['#FFE9A0', '#E2B33B', '#A87A14']} start={{ x: 0.2, y: 0 }} end={{ x: 0.8, y: 1 }} style={[StyleSheet.absoluteFill, { borderRadius: size / 2 }]} />
+          <View style={{ width: size * 0.76, height: size * 0.76, borderRadius: size * 0.38, alignItems: 'center', justifyContent: 'center', borderWidth: 4, borderColor: 'rgba(255,255,255,0.85)', backgroundColor: colours[s] }}>
+            <Text style={{ color: readableOn(colours[s]), fontWeight: '900', fontSize: size * 0.23 }}>{initials(names[s])}</Text>
           </View>
         </Animated.View>
       ))}
