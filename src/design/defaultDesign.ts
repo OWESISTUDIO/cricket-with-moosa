@@ -27,7 +27,7 @@ export async function loadDefaultDesign(): Promise<string | null> {
 }
 
 export async function saveDefaultDesign(id: string): Promise<void> {
-  await AsyncStorage.setItem(KEY, id).catch(() => undefined);
+  await AsyncStorage.setItem(KEY,id);
 }
 
 /** The current choice for display (Settings, the picker screen); fallback until loaded. */

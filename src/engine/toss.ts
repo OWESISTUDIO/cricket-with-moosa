@@ -17,14 +17,9 @@ export function tossPending(setup: MatchSetup, startedAt: number | null | undefi
 }
 
 /**
- * The winner of a flip called by `caller`, from a roll in [0, 1): a fair coin —
- * the caller wins exactly half the time, the other side the rest.
+ * The winner of a random flip, from a roll in [0, 1): a fair coin between the
+ * two teams. There is no call — team names are not head/tail (FAISAL).
  */
-export function flipWinner(caller: 0 | 1, roll: number): 0 | 1 {
-  return roll < 0.5 ? caller : caller === 0 ? 1 : 0;
-}
-
-/** Which side calls when the user taps "Toss Randomly", from a roll in [0, 1). */
-export function randomCaller(roll: number): 0 | 1 {
+export function randomWinner(roll: number): 0 | 1 {
   return roll < 0.5 ? 0 : 1;
 }

@@ -6,12 +6,10 @@ import { graphicFont } from './GradientSurface';
 import { snapshot } from '@/ui/snapshot';
 import { ScoreBar } from '@/design/ScoreBar';
 import type { MatchState } from '@/engine/types';
-import type { PollSnapshot } from '@/live/sync';
 import { Text } from '@/ui/Text';
 import { GraphicView, type Graphic } from './Graphics';
 import type { BatsmanProfile } from '@/engine/profile';
 import { overlaySignature, sizeChanged } from './overlaySignature';
-import { PollOverlayCard, pollOverlayVisible } from './PollOverlayCard';
 import { captureBarTransform } from '@/design/scoreboardSize';
 import { deliveries, scoreModel } from '@/design/scoreModel';
 
@@ -40,8 +38,6 @@ export function OverlayCapture({
   adImageUri: adImageUriProp,
   onAdImageError,
   breakSlate: breakSlateProp,
-  poll: pollProp = null,
-  pollSpot = null,
   sponsorBug: sponsorBugProp = null,
   replayPlaying = false,
   tournamentLogo = null,
@@ -72,14 +68,6 @@ export function OverlayCapture({
   onAdImageError?: () => void;
   /** Optional "Match will be continued shortly" slate. */
   breakSlate?: { title: string; score: string } | null;
-  /**
-   * The current viewer poll, when the host is running one. Shown as a compact card
-   * above the score bar while it is open (and briefly after it closes) — never over
-   * a sponsor ad or the break slate, which take the whole frame.
-   */
-  poll?: PollSnapshot | null;
-  /** Poll centre fractions; null centres it on screen. */
-  pollSpot?: { x: number; y: number } | null;
   /**
    * The persistent sponsor logo (a TV channel-style bug): an image shown at a
    * fixed, tasteful size in one top corner of the picture, over everything
@@ -123,7 +111,6 @@ export function OverlayCapture({
   // scorecard design's family, like the graphics themselves.
   const theme = graphicTheme(designId);
   const ticker = replayPlaying ? null : tickerProp;
-  const poll = replayPlaying ? null : pollProp;
   const sponsorBug = replayPlaying ? null : sponsorBugProp;
   const frame = useRef<ComponentRef<typeof View>>(null);
   const turn = useRef(0);
@@ -137,7 +124,6 @@ export function OverlayCapture({
 
   // A graphic is laid out at its natural size, then scaled to fit the frame (and grown if small).
   const [measured, setMeasured] = useState<{ g: Graphic; w: number; h: number } | null>(null);
-  const [pollMeasured, setPollMeasured] = useState<{ w: number; h: number } | null>(null);
   const [loadedImage, setLoadedImage] = useState<string | null>(null);
   // A sponsor image that failed to load is skipped, never waited on: the overlay is
   // captured without it instead of stalling until an error callback clears the ad.
@@ -160,24 +146,6 @@ export function OverlayCapture({
   const measuredRef = useRef<{ g: Graphic; w: number; h: number } | null>(null);
   const natural = measured && measured.g === graphic ? measured : null;
   const fit = natural ? Math.min((w - 60) / natural.w, (h - 60) / natural.h, 2.2) : 1;
-  // The poll card rides above the score bar while the poll is open (and briefly
-  // after it closes). A re-render after the grace window drops it: during a match
-  // the score changes at least every ball, so the card never lingers long past it.
-  // eslint-disable-next-line react-hooks/purity -- wall-clock grace check, like OwnerLivePanel's freshness flag.
-  const pollVisible = !breakSlate && !adShown ? pollOverlayVisible(poll, Date.now()) : false;
-  const pollSig = pollVisible && poll ? JSON.stringify(poll) : null;
-  // The poll card is laid out 1150 wide; scale it into the frame (the Medium
-  // frame is only 960 wide, which clipped its right side and pushed its
-  // heading off the top — FAISAL, 2026-12-10), reserving room for the score
-  // bar and its raised tab beneath it.
-  // The poll card is laid out at the frame's own width (FAISAL, 2026-12-14:
-  // its right side ran off screen — a fixed 1150 card scaled by transform
-  // did not stay inside narrower frames). Width fits by construction;
-  // only height may still scale it down.
-  const pollWidth = upright ? Math.min(1150, w - 72) : Math.min(760, w - 72);
-  const pollFit = pollMeasured
-    ? Math.min(1, Math.max(120, h - 48 - 24 - 170) / pollMeasured.h)
-    : 1;
   // The resting bar adopts the flip (animation) bar's exact geometry —
   // span, height and bottom edge — at every size setting and in both
   // capture frames, so a FOUR/SIX/WICKET flip never changes the bar's
@@ -239,7 +207,6 @@ export function OverlayCapture({
 
   useEffect(() => {
     if (graphic && !natural) return; // wait until the graphic has been measured
-    if (pollVisible && !graphic && !pollMeasured) return; // wait until the poll card has been measured
     if (adShown && loadedImage !== adShown) return;
     const signature = overlaySignature({
       state,
@@ -260,7 +227,6 @@ export function OverlayCapture({
       adLoaded: !adShown || loadedImage === adShown,
       breakTitle: breakSlate?.title,
       breakScore: breakSlate?.score,
-      pollSig: pollSig ? `${pollSig}|${pollFit.toFixed(3)}|${pollSpot ? `${pollSpot.x.toFixed(3)},${pollSpot.y.toFixed(3)}` : 'centre'}` : null,
       bugSig,
       tLogo: tLogoShown,
       formSig,
@@ -288,12 +254,12 @@ export function OverlayCapture({
             onImageRef.current(null);
           }
         });
-    }, 300);
+    }, 100); // short settle only: the graphic and its whoosh land together, no 300 ms lag
     return () => {
       turn.current += 1;
       clearTimeout(t);
     };
-  }, [state, designId, teamColours, upright, w, h, scale, graphic, natural, hideBar, badge, ticker?.text, ticker?.pos, ticker?.spot, tickerPhase, adShown, loadedImage, breakSlate?.title, breakSlate?.score, pollSig, pollFit, pollSpot, pollVisible, pollMeasured, bugSig, tLogoShown, formSig, tableSig, profileSig, barScale, flipShown]);
+  }, [state, designId, teamColours, upright, w, h, scale, graphic, natural, hideBar, badge, ticker?.text, ticker?.pos, ticker?.spot, tickerPhase, adShown, loadedImage, breakSlate?.title, breakSlate?.score, bugSig, tLogoShown, formSig, tableSig, profileSig, barScale, flipShown]);
 
   // The loop's still for this phase: entering slides from the left and fades in,
   // leaving slides to the right and fades out; the two middle phases hold it still.
@@ -410,27 +376,6 @@ export function OverlayCapture({
         ) : null}
         {tLogoShown ? (
           <Image source={{ uri: tLogoShown }} style={{ position: 'absolute', top: 64, right: 22, width: 46, height: 46, borderRadius: 10 }} resizeMode="contain" />
-        ) : null}
-        {pollVisible && poll && !graphic ? (
-          <View
-            style={{
-              position: 'absolute',
-              left: Math.min(Math.max(12, (pollSpot ? pollSpot.x * w : w / 2) - (pollMeasured ? pollMeasured.w * pollFit : pollWidth) / 2), Math.max(12, w - 12 - (pollMeasured ? pollMeasured.w * pollFit : pollWidth))),
-              top: Math.min(Math.max(12, (pollSpot ? pollSpot.y * h : (h - 170) / 2) - (pollMeasured ? pollMeasured.h * pollFit : 320) / 2), Math.max(12, h - 12 - (pollMeasured ? pollMeasured.h * pollFit : 320))),
-              width: pollMeasured ? pollMeasured.w * pollFit : pollWidth,
-              height: pollMeasured ? pollMeasured.h * pollFit : undefined,
-            }}
-          >
-            <View
-              onLayout={(e) => {
-                const { width, height } = e.nativeEvent.layout;
-                setPollMeasured((prev) => (prev && Math.abs(prev.w - width) < 1 && Math.abs(prev.h - height) < 1 ? prev : { w: width, h: height }));
-              }}
-              style={{ transform: [{ scale: pollFit }], transformOrigin: 'top left' }}
-            >
-              <PollOverlayCard poll={poll} colours={teamColours} designId={designId} width={pollWidth} />
-            </View>
-          </View>
         ) : null}
         {graphic ? (
           <View

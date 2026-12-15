@@ -1,8 +1,9 @@
+import { useState as useSearch } from 'react';
+import { TextInput , Text } from '@/ui/Text';
 import { Ionicons } from '@expo/vector-icons';
 import { Pressable, ScrollView, View } from 'react-native';
 import { router } from 'expo-router';
 import { usePro } from '@/pro/license';
-import { Text } from '@/ui/Text';
 import { useOpenClaim } from '@/ui/MatchCards';
 import { radius, space, useColors } from '@/ui/tokens';
 import { DesignFrame, DesignPreview, useSampleState } from './DesignPreview';
@@ -19,6 +20,7 @@ export function DesignPicker({ designId, onChange, names, shorts, colours }: { d
   const sample = useSampleState(names, shorts);
   const pro = usePro();
   /** The first six styles are free; the rest come with Pro. */
+  const [query,setQuery]=useSearch('');
   const FREE = 6;
 
   return (
@@ -47,9 +49,11 @@ export function DesignPicker({ designId, onChange, names, shorts, colours }: { d
         })}
       </ScrollView>
 
+      <TextInput placeholder="Find a style" accessibilityLabel="Find a style" placeholderTextColor={c.muted} style={{padding:12,backgroundColor:c.surface2,color:c.text}} value={query} onChangeText={setQuery}/>
       <Text style={{ color: c.muted, fontSize: 12, fontWeight: '700', letterSpacing: 1.2 }}>STYLE · {DESIGNS.length}</Text>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: 10 }}>
         {DESIGNS.map((d, i) => {
+          if(!d.name.toLowerCase().includes(query.trim().toLowerCase()))return null;
           const on = d.id === style;
           const locked = !pro.active && i >= FREE;
           return (

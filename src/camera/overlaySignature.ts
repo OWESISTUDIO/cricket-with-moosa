@@ -32,8 +32,6 @@ export function overlaySignature(input: {
   adLoaded: boolean;
   breakTitle?: string;
   breakScore?: string;
-  /** The viewer poll as the overlay shows it (id, counts, status), or null. */
-  pollSig?: string | null;
   /** The corner sponsor logo as the overlay shows it (image uri + corner), or null. */
   bugSig?: string | null;
   /** The tournament logo shown on the scorecard/summary graphics, or null. */
@@ -68,7 +66,6 @@ export function overlaySignature(input: {
     input.adLoaded,
     input.breakTitle ?? null,
     input.breakScore ?? null,
-    input.pollSig ?? null,
     input.bugSig ?? null,
     input.tLogo ?? null,
     input.formSig ?? null,

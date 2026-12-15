@@ -6,7 +6,7 @@ import { oversText } from '@/engine/replay';
 import type { MatchState } from '@/engine/types';
 import { ScoringPanel, type ScoreActions } from '@/scoring/ScoringPanel';
 import type { StoredMatch } from '@/store/matches';
-import { APP_VERSION } from '@/update/useUpdate';
+
 
 const NAVY = '#0A1F44';
 
@@ -47,19 +47,19 @@ export function ScoringSplit({
       <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingTop: 8, paddingBottom: 2, gap: 6 }}>
         <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: streaming ? '#D10F25' : '#1E7A4C' }} />
         <Text style={{ color: '#7A8699', fontWeight: '600', fontSize: 12, flex: 1 }}>
-          {streaming ? 'Live' : 'Connected'}{APP_VERSION ? ` · v${APP_VERSION}` : ''}
+          {streaming ? 'Streaming' : 'Preview'}
         </Text>
         {onReplay ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={replayState === 'playing' ? 'Skip replay' : replayState === 'preparing' ? 'Preparing replay' : 'Show replay'}
+            accessibilityLabel={replayState === 'playing' ? 'Skip replay' : replayState === 'preparing' ? 'Cancel preparation' : 'Show replay'}
             hitSlop={6}
             onPress={onReplay}
             style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999, backgroundColor: replayState ? '#D10F25' : NAVY, opacity: pressed ? 0.8 : 1 })}
           >
             <Ionicons name={replayState === 'playing' ? 'play-skip-forward' : 'play-back'} size={14} color="#FFFFFF" />
             <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 12 }}>
-              {replayState === 'playing' ? 'Skip replay' : replayState === 'preparing' ? 'Preparing…' : 'Replay'}
+              {replayState === 'playing' ? 'Skip replay' : replayState === 'preparing' ? 'Cancel' : 'Replay'}
             </Text>
           </Pressable>
         ) : null}
