@@ -8,6 +8,8 @@ import { POSTER_H, POSTER_W, ResultPoster, UpcomingPoster } from '@/poster/Poste
 import { resultPosterData, upcomingPosterData } from '@/poster/posterData';
 import { stateOf, useMatch } from '@/store/matches';
 import { useTournament } from '@/store/tournaments';
+import { claimBack } from '@/ui/backClaim';
+import { useBackLayer } from '@/ui/useBackLayer';
 import { Button, Empty, Screen } from '@/ui/kit';
 import { snapshot } from '@/ui/snapshot';
 import { Text } from '@/ui/Text';
@@ -19,17 +21,22 @@ import { space, useColors } from '@/ui/tokens';
  * share sheet) under it. The picture is captured at three times the drawn
  * size, so the PNG that leaves is 1080×1920 — the WhatsApp status size.
  */
-export default function MatchPoster() {
+function MatchPoster() {
   const { id, kind } = useLocalSearchParams<{ id: string; kind?: string }>();
   const c = useColors();
   const match = useMatch(id);
   const tournament = useTournament(match?.tournament?.id ?? '');
   const state = useMemo(() => (match ? stateOf(match) : null), [match]);
   const [busy, setBusy] = useState(false);
+  // Synchronous twin of busy: Download and Share are separate Buttons,
+  // so tapping one then the other fast ran both captures/share sheets
+  // before the busy state disabled either.
+  const busyRef = useRef(false);
+  useBackLayer(() => busyRef.current); // 49C: hardware back honours the same busy lock as in-screen Back
   const [msg, setMsg] = useState<string | null>(null);
   const shot = useRef<ComponentRef<typeof View> | null>(null);
 
-  const goBack = () => (router.canGoBack() ? router.back() : router.replace('/'));
+  const goBack = () => { if (busyRef.current) return; if (!claimBack()) return; if (router.canGoBack()) router.back(); else router.replace('/'); };
   if (!match || !state) {
     return (
       <Screen>
@@ -46,6 +53,8 @@ export default function MatchPoster() {
   const capture = (): Promise<string> => snapshot(shot.current, { width: POSTER_W, height: POSTER_H }, 3);
 
   const run = async (job: () => Promise<string | null>) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setMsg(null);
     try {
@@ -53,6 +62,7 @@ export default function MatchPoster() {
     } catch {
       setMsg('Could not make the poster. Try again.');
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
@@ -100,7 +110,7 @@ export default function MatchPoster() {
   return (
     <Screen>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: space(5), marginBottom: space(4) }}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Back" hitSlop={10} onPress={goBack} style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Back" hitSlop={10} disabled={busy} onPress={goBack} style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
           <Ionicons name="arrow-back" size={24} color={c.text} />
         </Pressable>
         <View style={{ flex: 1 }}>
@@ -137,4 +147,13 @@ export default function MatchPoster() {
       </View>
     </Screen>
   );
+}
+
+/**
+ * 44C: identity keying (see the other param screens): a param swap
+ * reuses this component, carrying the previous identity's state in.
+ */
+export default function MatchPosterRoute() {
+  const params = useLocalSearchParams<{ id?: string; kind?: string }>();
+  return <MatchPoster key={`${params.id ?? ''}|${params.kind ?? ''}`} />;
 }

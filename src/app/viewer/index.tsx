@@ -3,6 +3,7 @@ import { Pressable, View } from 'react-native';
 import { Text } from '@/ui/Text';
 import { useDirectory } from '@/live/useDirectory';
 import { Empty, LiveBadge, Screen } from '@/ui/kit';
+import { useOpenClaim } from '@/ui/MatchCards';
 import { radius, space, useColors } from '@/ui/tokens';
 
 /**
@@ -14,6 +15,7 @@ import { radius, space, useColors } from '@/ui/tokens';
  */
 export default function ViewerWatch() {
   const c = useColors();
+  const claimOpen = useOpenClaim(); // 34C: live-card double-push
   const { cards, connected } = useDirectory(true);
 
   return (
@@ -33,7 +35,7 @@ export default function ViewerWatch() {
               key={card.code}
               accessibilityRole="button"
               accessibilityLabel={card.title}
-              onPress={() => router.push(`/live/${card.code}` as never)}
+              onPress={() => { if (claimOpen()) router.push(`/live/${card.code}` as never); }}
               style={{ backgroundColor: c.surface, borderWidth: 1, borderColor: c.line, borderRadius: radius.lg, paddingHorizontal: space(4), paddingVertical: 12, gap: 3 }}
             >
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>

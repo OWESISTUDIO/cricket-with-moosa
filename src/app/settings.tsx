@@ -4,7 +4,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { Stack, router } from 'expo-router';
 import * as DocumentPicker from 'expo-document-picker';
 import * as Sharing from 'expo-sharing';
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Alert, Linking, Platform, Pressable, View } from 'react-native';
 import { lastAccountProblem } from '@/accounts/errors';
 import { loadPlan, savePlan, type LivePlan } from '@/accounts/plan';
@@ -15,11 +15,14 @@ import { useMatches } from '@/store/matches';
 import { loadStreamKeys } from '@/store/streamKeys';
 import { videoFileSizes } from '@/store/videoFiles';
 import { AccountsGroup } from '@/team/AccountsCard';
+import { sendRecordSettingToCameras } from '@/team/host';
 import { useDefaultDesign } from '@/design/defaultDesign';
 import { DESIGNS, designParts } from '@/design/themes';
 import { useRole, useViewerPrefs } from '@/store/role';
 import { setScoreboardSize, useScoreboardSize, type ScoreboardSize } from '@/design/scoreboardSize';
 import { APP_VERSION, installUpdate, useUpdate } from '@/update/useUpdate';
+import { claimBack, markBack } from '@/ui/backClaim';
+import { useBackLayer } from '@/ui/useBackLayer';
 import { Screen } from '@/ui/kit';
 import { Choices, Toggle } from '@/ui/SettingsKit';
 import { usePro } from '@/pro/license';
@@ -127,11 +130,17 @@ function OrganizerSettings() {
   const { update, checking, checkForUpdate } = useUpdate();
   const [checkNote, setCheckNote] = useState<string | null>(null);
   const [installing, setInstalling] = useState(false);
+  // Synchronous claim for check + install: `installing`/`checking` state
+  // lands after render, so a fast double tap opened the no-checksum URL
+  // twice, ran two checks, and stacked two blocked alerts.
+  const updateBusyRef = useRef(false);
   const onCheckForUpdate = async () => {
+    if (updateBusyRef.current) return;
+    updateBusyRef.current = true;
+    try {
     if (update) {
       // A newer build is already known: this tap installs it (hash-checked first
       // when the publisher included a checksum, exactly as on Home's banner).
-      if (installing) return;
       if (!update.sha256) {
         void Linking.openURL(update.url);
         return;
@@ -145,6 +154,7 @@ function OrganizerSettings() {
           result.reason === 'mismatch'
             ? 'The downloaded file did not match the published checksum, so it was not installed. Please try again later.'
             : 'The update could not be checked before installing, so it was not opened. Check your connection and try again.',
+          [{ text: 'OK', onPress: () => markBack() }], // 35C: alert-dismiss fallthrough
         );
       }
       return;
@@ -153,6 +163,12 @@ function OrganizerSettings() {
     const result = await checkForUpdate();
     if (result.status === 'none') setCheckNote(`You're on the latest version · v${APP_VERSION}`);
     else if (result.status === 'error') setCheckNote('Could not check — tap to try again');
+    } finally {
+      // 43C: hold the claim a second, like Home/ViewerHome (36C) —
+      // the no-checksum path returns synchronously after openURL, so
+      // releasing here let the double tap open the browser twice.
+      setTimeout(() => { updateBusyRef.current = false; }, 1000);
+    }
   };
   const updateSub = update
     ? installing
@@ -168,17 +184,20 @@ function OrganizerSettings() {
   const { role } = useRole();
   const boardSize = useScoreboardSize();
 
-  // Match videos: the recording files are the one thing that can fill a phone (they
-  // are full-quality video, main and clean pieces both). Settings shows only the
+  // Match videos: the recording files are the one thing that can fill a phone
+  // (one full-quality clean recording per match). Settings shows only the
   // summary — the total and how many matches hold videos; watching, saving,
   // sharing and deleting live on the Videos screen the row opens. Sizes are
   // statted when the set of recording files changes, which a deletion there does.
   const allMatches = useMatches();
   const [videoSizes, setVideoSizes] = useState<ReadonlyMap<string, number>>(new Map());
-  const videoPathsKey = useMemo(() => allRecordingPaths(allMatches).join('\n'), [allMatches]);
+  // JSON-keyed, as the Videos screen keys it: a newline inside a
+  // stored path split into two bogus paths here, so that file
+  // statted as fragments and the Settings total read 0 for it.
+  const videoPathsKey = useMemo(() => JSON.stringify(allRecordingPaths(allMatches)), [allMatches]);
   useEffect(() => {
     let live = true;
-    void videoFileSizes(videoPathsKey ? videoPathsKey.split('\n') : []).then((map) => {
+    void videoFileSizes(JSON.parse(videoPathsKey) as string[]).then((map) => {
       if (live) setVideoSizes(map);
     });
     return () => {
@@ -188,13 +207,23 @@ function OrganizerSettings() {
   const videoTotal = totalVideoBytes(allMatches, videoSizes);
   const videoMatchCount = allMatches.filter((m) => recordingPaths(m).length > 0).length;
 
+  // Share and Restore are plain rows (no Button guard): a fast double
+  // tap, or Share then Restore, opened two share sheets / two document
+  // pickers and could import the same backup twice.
+  const backupBusyRef = useRef(false);
+  useBackLayer(() => backupBusyRef.current || updateBusyRef.current); // 49C: hardware back honours the same busy lock as in-screen Back
+  const [backupBusy, setBackupBusy] = useState(false);
   const doBackup = async () => {
+    if (backupBusyRef.current) return;
+    backupBusyRef.current = true;
+    setBackupBusy(true);
     setBackupNote(null);
     try {
       const text = exportBackup();
       if (Platform.OS === 'web') {
         const a = document.createElement('a');
         a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000); // 51C: blob URL leaked per download
         a.download = 'cricket-with-moosa-backup.json';
         a.click();
         setBackupNote('Backup file downloaded.');
@@ -206,10 +235,16 @@ function OrganizerSettings() {
       await Sharing.shareAsync(uri, { mimeType: 'application/json', dialogTitle: 'Matches backup' });
     } catch {
       setBackupNote('Could not make the backup. Try again.');
+    } finally {
+      backupBusyRef.current = false;
+      setBackupBusy(false);
     }
   };
 
   const doRestore = async () => {
+    if (backupBusyRef.current) return;
+    backupBusyRef.current = true;
+    setBackupBusy(true);
     setBackupNote(null);
     try {
       const pick = await DocumentPicker.getDocumentAsync({ type: ['application/json', '*/*'], copyToCacheDirectory: true });
@@ -219,6 +254,9 @@ function OrganizerSettings() {
       setBackupNote(describeImport(await importBackup(text)));
     } catch (e) {
       setBackupNote(e instanceof Error ? e.message : 'Could not open the backup.');
+    } finally {
+      backupBusyRef.current = false;
+      setBackupBusy(false);
     }
   };
 
@@ -231,9 +269,15 @@ function OrganizerSettings() {
     const next = { ...plan, ...patch };
     setPlan(next);
     void savePlan(next);
+    // Instant replay lives on the owner's phone but records on the joined
+    // camera phone: flipping it here must reach that camera now, not at
+    // the next go-live (the camera kept recording against the setting).
+    if (patch.record !== undefined) sendRecordSettingToCameras(patch.record);
   };
   const problem = lastAccountProblem();
-  const goBack = () => (router.canGoBack() ? router.back() : router.replace('/'));
+  // Back mid-restore left the import finishing into an unmounted screen
+  // (its result note never seen) — the poster family's busy-Back lock.
+  const goBack = () => { if (backupBusyRef.current || updateBusyRef.current) return; if (!claimBack()) return; if (router.canGoBack()) router.back(); else router.replace('/'); };
 
   return (
     <Screen>
@@ -241,7 +285,7 @@ function OrganizerSettings() {
           Settings screen carrying its own gear used to stack Settings on Settings). */}
       <Stack.Screen options={{ title: 'Settings', headerShown: false }} />
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: space(5), marginBottom: space(4) }}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Back" hitSlop={10} onPress={goBack} style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Back" hitSlop={10} disabled={backupBusy || installing} onPress={goBack} style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
           <Ionicons name="arrow-back" size={24} color={c.text} />
         </Pressable>
         <Text style={{ color: c.text, fontSize: 26, fontWeight: '800', letterSpacing: -0.4 }}>Settings</Text>
@@ -280,7 +324,7 @@ function OrganizerSettings() {
             <Row icon="expand-outline" colour={ORANGE} title="Scoreboard size" sub="How big the scoreboard itself sits, on the stream and the live page" below={<Choices<ScoreboardSize> fill value={boardSize.size} options={[['small', 'Chhota'], ['normal', 'Normal'], ['large', 'Bara']]} onChange={(v) => void setScoreboardSize(v)} />} />
             <Row icon="color-palette-outline" colour={PURPLE} title="Scoreboard design" sub="How the score looks on the stream" value={designName} onPress={() => router.push('/design' as never)} />
             <Row icon="play-back" title="Instant replay" sub="Records by itself while the camera is open" right={<Toggle value={plan?.record ?? true} onChange={(v) => change({ record: v })} />} />
-            <Row icon="download-outline" colour="#1E7A4C" title="Save full match video" sub="To the gallery, about 2 GB an hour" right={<Toggle value={!!plan?.saveFull} onChange={(v) => change({ saveFull: v, ...(v ? { record: true } : {}) })} />} />
+            <Row icon="download-outline" colour="#1E7A4C" title="Save full match video" sub="Clean camera video to the gallery, about 2 GB an hour" right={<Toggle value={!!plan?.saveFull} onChange={(v) => change({ saveFull: v, ...(v ? { record: true } : {}) })} />} />
             <Row icon="logo-facebook" colour="#1877F2" title="Facebook audience" below={<Choices fill value={plan?.fbPrivacy ?? 'EVERYONE'} options={[['EVERYONE', 'Public'], ['ALL_FRIENDS', 'Friends'], ['SELF', 'Only me']]} onChange={(v) => change({ fbPrivacy: v })} />} />
           </Group>
 
@@ -363,9 +407,13 @@ function ViewerSettings() {
   const { update, checking, checkForUpdate } = useUpdate();
   const [checkNote, setCheckNote] = useState<string | null>(null);
   const [installing, setInstalling] = useState(false);
+  const updateBusyRef = useRef(false);
+  useBackLayer(() => updateBusyRef.current); // 49C: hardware back honours the same busy lock as in-screen Back
   const onCheckForUpdate = async () => {
+    if (updateBusyRef.current) return;
+    updateBusyRef.current = true;
+    try {
     if (update) {
-      if (installing) return;
       if (!update.sha256) {
         void Linking.openURL(update.url);
         return;
@@ -379,6 +427,7 @@ function ViewerSettings() {
           result.reason === 'mismatch'
             ? 'The downloaded file did not match the published checksum, so it was not installed. Please try again later.'
             : 'The update could not be checked before installing, so it was not opened. Check your connection and try again.',
+          [{ text: 'OK', onPress: () => markBack() }], // 35C: alert-dismiss fallthrough
         );
       }
       return;
@@ -387,6 +436,12 @@ function ViewerSettings() {
     const result = await checkForUpdate();
     if (result.status === 'none') setCheckNote(`You're on the latest version · v${APP_VERSION}`);
     else if (result.status === 'error') setCheckNote('Could not check — tap to try again');
+    } finally {
+      // 43C: hold the claim a second, like Home/ViewerHome (36C) —
+      // the no-checksum path returns synchronously after openURL, so
+      // releasing here let the double tap open the browser twice.
+      setTimeout(() => { updateBusyRef.current = false; }, 1000);
+    }
   };
   const updateSub = update
     ? installing
@@ -399,13 +454,13 @@ function ViewerSettings() {
       ? `Following team ${prefs.followCode} · You are ${prefs.myName}`
       : `Following team ${prefs.followCode} — tap to open its page`
     : 'Follow a team for its record, fixtures, results and your stats';
-  const goBack = () => (router.canGoBack() ? router.back() : router.replace('/'));
+  const goBack = () => { if (updateBusyRef.current) return; if (!claimBack()) return; if (router.canGoBack()) router.back(); else router.replace('/'); };
 
   return (
     <Screen>
       <Stack.Screen options={{ title: 'Settings', headerShown: false }} />
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: space(5), marginBottom: space(4) }}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Back" hitSlop={10} onPress={goBack} style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Back" hitSlop={10} disabled={installing} onPress={goBack} style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
           <Ionicons name="arrow-back" size={24} color={c.text} />
         </Pressable>
         <Text style={{ color: c.text, fontSize: 26, fontWeight: '800', letterSpacing: -0.4 }}>Settings</Text>

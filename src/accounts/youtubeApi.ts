@@ -21,6 +21,10 @@ function youTubeError(status: number, body: unknown): AccountError {
   const reason = err?.errors?.[0]?.reason ?? '';
   if (status === 401) return new AccountError('expired', reason);
   if (/liveStreamingNotEnabled|livePermissionBlocked|insufficientLivePermissions|liveBroadcastNotEnabled/i.test(reason)) return new AccountError('not-enabled', reason);
+  // Quota/rate refusals are also 403, but reconnecting cannot fix them — saying
+  // "allow everything" sent the scorer round in circles (chat polling can eat
+  // the day's quota, after which even ending a live is refused).
+  if (/quotaExceeded|dailyLimitExceeded|rateLimitExceeded|userRateLimitExceeded|uploadLimitExceeded/i.test(reason)) return new AccountError('quota', reason);
   if (status === 403) return new AccountError('denied', reason || (err?.message ?? ''));
   return new AccountError('other', reason || String(status));
 }
@@ -54,10 +58,14 @@ type CreatedStream = { id: string; cdn: { ingestionInfo: { ingestionAddress: str
  * stream or binding fails, what was already made is deleted (best effort, stream first) so a
  * retry does not leave empty broadcasts on the channel; the original failure is still thrown.
  */
-export async function startYouTube(token: string, opts: { title: string; privacy: Privacy; startTime?: string }, f: Fetch = fetch): Promise<LiveSession> {
-  const title = opts.title.trim().slice(0, 100) || 'Cricket live';
+export async function startYouTube(token: string, opts: { title: string; privacy: Privacy; startTime?: string; description?: string; getToken?: (forceRefresh?: boolean) => Promise<string>; thumbnail?: YouTubeThumbnailSource }, f: Fetch = fetch): Promise<LiveSession> {
+  // YouTube refuses titles carrying < or > (a team named "A <B>" used to fail
+  // the whole go-live with a generic error), and a raw slice can split an
+  // emoji in half. Clean first, then cut by code points to YouTube's 100.
+  const title = [...opts.title.replace(/[<>\r\n]+/g, ' ').replace(/\s+/g, ' ').trim()].slice(0, 100).join('').trim() || 'Cricket live';
+  const description = (opts.description ?? `${title}\n\nLive cricket — ball-by-ball scoring and streaming with Cricket with Moosa.`).slice(0, 5000);
   const broadcast = await call<{ id: string; snippet?: { liveChatId?: string } }>(f, token, 'POST', '/liveBroadcasts?part=snippet,status,contentDetails', {
-    snippet: { title, scheduledStartTime: opts.startTime ?? new Date().toISOString() },
+    snippet: { title, description, scheduledStartTime: opts.startTime ?? new Date().toISOString() },
     status: { privacyStatus: opts.privacy, selfDeclaredMadeForKids: false },
     contentDetails: { enableAutoStart: true, enableAutoStop: false, latencyPreference: 'low', monitorStream: { enableMonitorStream: false } },
   });
@@ -76,6 +84,25 @@ export async function startYouTube(token: string, opts: { title: string; privacy
     await deleteYouTubeBroadcast(broadcast.id, token, f).catch(() => undefined);
     throw e;
   }
+  // The match thumbnail rides along fire-and-forget: the broadcast is made
+  // and bound, and setting its picture (50 quota units, once) must never
+  // delay or fail the go-live — a refusal just leaves YouTube's own frame.
+  // The source may still be rendering (a capture promise); it is awaited
+  // here in the background, overlapping the stream start.
+  if (opts.thumbnail) {
+    const source = opts.thumbnail;
+    void (async () => {
+      try {
+        const image = await source;
+        if (!image) return;
+        const fresh = opts.getToken ? await opts.getToken().catch(() => token) : token;
+        await setYouTubeThumbnail(broadcast.id, fresh, image, f);
+      } catch {
+        // Non-fatal by design: setYouTubeThumbnail already swallows its own
+        // failures; this covers a capture promise that rejected.
+      }
+    })();
+  }
   const info = stream.cdn.ingestionInfo;
   const url = `${info.ingestionAddress.replace(/\/$/, '')}/${info.streamName}`;
   const watchUrl = `https://youtu.be/${broadcast.id}`;
@@ -89,11 +116,71 @@ export async function startYouTube(token: string, opts: { title: string; privacy
     // no such field). Keep it so the camera screen's YouTube chat panel never
     // has to go looking for it on a fresh live.
     liveChatId: broadcast.snippet?.liveChatId,
-    end: async () => {
-      // Auto-stop is off (so a dropped connection can come back to the same live); 'Band' ends it.
-      await call(f, token, 'POST', `/liveBroadcasts/transition?broadcastStatus=complete&id=${encodeURIComponent(broadcast.id)}&part=status`).catch(() => undefined);
-    },
+    // Auto-stop is off (so a dropped connection can come back to the same live), so
+    // ending MUST land here. A fresh token each try: the creation token dies after
+    // ~1 hour, and a long match ending on it left YouTube live for hours (FAISAL).
+    end: () => endYouTubeBroadcast(broadcast.id, opts.getToken ?? (async () => token), f),
   };
+}
+
+
+/** The broadcast's life-cycle state on YouTube, or null when it is gone. */
+export async function youTubeLifeCycle(id: string, token: string, f: Fetch = fetch): Promise<string | null> {
+  const r = await call<{ items?: { status?: { lifeCycleStatus?: string } }[] }>(
+    f, token, 'GET', `/liveBroadcasts?part=status&id=${encodeURIComponent(id)}`,
+  );
+  return r.items?.[0]?.status?.lifeCycleStatus ?? null;
+}
+
+const ENDED = new Set(['complete', 'revoked']);
+
+/**
+ * Ends a broadcast on YouTube for real, however long it ran — minutes, hours
+ * or days (FAISAL: "jab bhi live khatam karenge tab hi hona chahye"). Every
+ * try takes a token again, and after a 401 the next token is FORCED fresh
+ * (the go-live token dies after ~1 hour and the cached copy can be handed
+ * back dead). Success is never assumed from the transition call: the
+ * broadcast's state is read back and only complete/revoked/gone counts as
+ * ended. A broadcast that never went live (created/ready — ended within
+ * minutes, or a scheduled one called off) cannot transition to complete, so
+ * it is deleted instead, which also guarantees it can never go live later.
+ * Throws when every try fails — callers must warn loudly and offer a retry,
+ * never swallow: with auto-stop off, a silent failure leaves the channel
+ * live for hours.
+ */
+export async function endYouTubeBroadcast(
+  id: string,
+  getToken: (forceRefresh?: boolean) => Promise<string>,
+  f: Fetch = fetch,
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+): Promise<void> {
+  let last: unknown;
+  let forceFresh = false;
+  for (const wait of [0, 2000, 5000, 10000, 20000, 30000]) {
+    if (wait) await sleep(wait);
+    try {
+      const token = await getToken(forceFresh);
+      forceFresh = false;
+      const before = await youTubeLifeCycle(id, token, f);
+      if (!before || ENDED.has(before)) return;
+      if (before === 'created' || before === 'ready') {
+        await deleteYouTubeBroadcast(id, token, f);
+      } else {
+        await call(f, token, 'POST', `/liveBroadcasts/transition?broadcastStatus=complete&id=${encodeURIComponent(id)}&part=status`);
+      }
+      // Verify with YouTube itself; the transition answering 200 is not proof.
+      for (let poll = 0; poll < 3; poll++) {
+        if (poll) await sleep(1500);
+        const after = await youTubeLifeCycle(id, await getToken(), f);
+        if (!after || ENDED.has(after)) return;
+      }
+      last = new Error('YouTube still shows this live as running.');
+    } catch (e) {
+      last = e;
+      if (e instanceof AccountError && e.reason === 'expired') forceFresh = true;
+    }
+  }
+  throw last instanceof Error ? last : new Error('YouTube live could not be ended.');
 }
 
 /** The title a stream for this match carries, scheduled or live. */
@@ -110,7 +197,7 @@ export function streamTitle(setup: { title: string; teams: [{ name: string }, { 
  * THIS broadcast instead of creating a new one. Throws whatever the API
  * throws (no channel, no live permission, quota) for the caller to show.
  */
-export async function scheduleYouTube(token: string, opts: { title: string; privacy: Privacy; startTime: string }, f: Fetch = fetch): Promise<LiveSession> {
+export async function scheduleYouTube(token: string, opts: { title: string; privacy: Privacy; startTime: string; thumbnail?: YouTubeThumbnailSource }, f: Fetch = fetch): Promise<LiveSession> {
   return startYouTube(token, opts, f);
 }
 
@@ -148,18 +235,159 @@ export async function checkYouTubeResume(id: string, token: string, f: Fetch = f
 }
 
 /** Re-wraps a saved YouTube broadcast so a paused/dropped live can resume on the exact same link. */
-export function resumeYouTube(id: string, url: string, watchUrl: string, getToken: () => Promise<string>, f: Fetch = fetch, liveChatId?: string): LiveSession {
+export function resumeYouTube(id: string, url: string, watchUrl: string, getToken: (forceRefresh?: boolean) => Promise<string>, f: Fetch = fetch, liveChatId?: string): LiveSession {
   return {
     platform: 'youtube',
     id,
     url,
     watchUrl,
     liveChatId,
-    end: async () => {
-      const token = await getToken();
-      await call(f, token, 'POST', `/liveBroadcasts/transition?broadcastStatus=complete&id=${encodeURIComponent(id)}&part=status`).catch(() => undefined);
-    },
+    end: () => endYouTubeBroadcast(id, getToken, f),
   };
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Custom thumbnail: the match poster picture on the broadcast (thumbnails.set).
+ * One call, 50 quota units, once per fresh/scheduled broadcast — never on
+ * resume, so reconnecting a live does not keep re-spending it. Always
+ * non-fatal: any failure leaves YouTube's auto frame and the live untouched.
+ * ------------------------------------------------------------------------------------------- */
+
+export type YouTubeThumbnailMime = 'image/jpeg' | 'image/png';
+
+/** A thumbnail picture: raw bytes, or a LOCAL image URI (capture file / data URI). */
+export type YouTubeThumbnailImage = { bytes: Uint8Array; mimeType?: string } | { uri: string; mimeType?: string };
+
+/** What startYouTube accepts: the picture, or a promise of it (a capture still rendering), or none. */
+export type YouTubeThumbnailSource = YouTubeThumbnailImage | Promise<YouTubeThumbnailImage | null> | null | undefined;
+
+/**
+ * Conservative size cap: multipart thumbnails.set uploads are limited to
+ * 2 MiB, and the 1280×720 match thumbnail is captured as JPEG to stay well under it. Bigger is refused
+ * locally, before any quota is spent.
+ */
+export const MAX_YOUTUBE_THUMBNAIL_BYTES = 2 * 1024 * 1024;
+
+/** The real format from the file's own magic bytes — the only types thumbnails.set accepts. */
+export function sniffYouTubeThumbnailMime(bytes: Uint8Array): YouTubeThumbnailMime | null {
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  return null;
+}
+
+const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+/** Base64 → bytes without atob (not guaranteed on every RN runtime). Null on garbage. */
+function decodeBase64(text: string): Uint8Array | null {
+  const clean = text.replace(/\s+/g, '').replace(/=+$/, '');
+  if (!clean || /[^A-Za-z0-9+/]/.test(clean)) return null;
+  const out = new Uint8Array(Math.floor((clean.length * 3) / 4));
+  let acc = 0;
+  let bits = 0;
+  let at = 0;
+  for (const ch of clean) {
+    acc = (acc << 6) | B64.indexOf(ch);
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out[at] = (acc >> bits) & 0xff;
+      at += 1;
+    }
+  }
+  return out.subarray(0, at);
+}
+
+const utf8 = (text: string): Uint8Array => new TextEncoder().encode(text);
+
+/**
+ * The multipart/related body Google's upload endpoint expects: an (empty)
+ * JSON metadata part, then the image part. Built as bytes so the picture
+ * travels untouched — a multipart/form-data body is NOT this format and
+ * YouTube refuses it.
+ */
+export function buildYouTubeThumbnailMultipart(bytes: Uint8Array, mimeType: YouTubeThumbnailMime, boundary: string): Uint8Array {
+  const head = utf8(
+    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{}\r\n` +
+      `--${boundary}\r\nContent-Type: ${mimeType}\r\n\r\n`,
+  );
+  const tail = utf8(`\r\n--${boundary}--\r\n`);
+  const body = new Uint8Array(head.length + bytes.length + tail.length);
+  body.set(head, 0);
+  body.set(bytes, head.length);
+  body.set(tail, head.length + bytes.length);
+  return body;
+}
+
+/**
+ * Reads a thumbnail source into validated bytes. Local only by design: a
+ * remote http(s) URI is refused, never fetched (the same rule as team
+ * logos — a stored value must not make the phone phone home). Data URIs
+ * decode in place; files are read via fetch, falling back to the legacy
+ * file-system base64 read the rest of the app uses on device.
+ */
+async function readThumbnailBytes(image: YouTubeThumbnailImage): Promise<{ bytes: Uint8Array; mimeType: YouTubeThumbnailMime } | null> {
+  let bytes: Uint8Array | null = null;
+  if ('bytes' in image) {
+    bytes = image.bytes;
+  } else {
+    const uri = image.uri.trim();
+    if (!uri || /^https?:\/\//i.test(uri)) return null;
+    if (uri.startsWith('data:')) {
+      const comma = uri.indexOf(',');
+      if (comma < 0 || !/;base64$/i.test(uri.slice(0, comma))) return null;
+      bytes = decodeBase64(uri.slice(comma + 1));
+    } else {
+      try {
+        const r = await fetch(uri);
+        if (r.ok) bytes = new Uint8Array(await r.arrayBuffer());
+      } catch {
+        bytes = null;
+      }
+      if (!bytes?.length) {
+        try {
+          const FS = await import('expo-file-system/legacy');
+          const b64 = await FS.readAsStringAsync(uri, { encoding: FS.EncodingType.Base64 });
+          bytes = decodeBase64(b64);
+        } catch {
+          bytes = null;
+        }
+      }
+    }
+  }
+  if (!bytes || bytes.length < 4 || bytes.length > MAX_YOUTUBE_THUMBNAIL_BYTES) return null;
+  // The magic bytes decide, not the claimed type: a mislabelled or
+  // unsupported picture (gif/webp) is refused here instead of by YouTube.
+  const mimeType = sniffYouTubeThumbnailMime(bytes);
+  return mimeType ? { bytes, mimeType } : null;
+}
+
+/**
+ * Sets the broadcast/video's custom thumbnail. Returns true only when
+ * YouTube accepted it; every failure (bad picture, quota, unverified
+ * channel, network) returns false and is never thrown — the live does not
+ * care. The injected fetch is the API call only; reading a local URI uses
+ * the platform fetch/file system.
+ */
+export async function setYouTubeThumbnail(videoId: string, token: string, image: YouTubeThumbnailImage, f: Fetch = fetch): Promise<boolean> {
+  try {
+    if (!videoId.trim() || !token) return false;
+    const read = await readThumbnailBytes(image);
+    if (!read) return false;
+    const boundary = `cwm-thumb-${Date.now().toString(36)}-${Math.floor(Math.random() * 0xffffffff).toString(36)}`;
+    const r = await f(
+      `https://www.googleapis.com/upload/youtube/v3/thumbnails/set?uploadType=multipart&videoId=${encodeURIComponent(videoId)}`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': `multipart/related; boundary=${boundary}` },
+        body: buildYouTubeThumbnailMultipart(read.bytes, read.mimeType, boundary) as BodyInit,
+      },
+    );
+    // Drain the body so the connection can close cleanly; content is unused.
+    await r.text().catch(() => undefined);
+    return r.ok;
+  } catch {
+    return false;
+  }
 }
 
 /* ---------------------------------------------------------------------------------------------
@@ -214,10 +442,15 @@ export async function youTubeLiveChatId(id: string, token: string, f: Fetch = fe
   }
 }
 
-/** One page of the broadcast's live chat, raw: the chat module parses and validates it. */
+/**
+ * One page of the broadcast's live chat, raw: the chat module parses and validates it.
+ * The endpoint is /liveChat/messages — the resource is called liveChatMessage, but
+ * there is NO /liveChatMessages path; calling it returns a bare 404 with no reason,
+ * which is exactly what left the chat panel stuck (FAISAL, 2026-12-10/11).
+ */
 export async function listYouTubeChat(token: string, liveChatId: string, pageToken?: string, f: Fetch = fetch): Promise<unknown> {
   const page = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
-  return callRaw(f, token, 'GET', `/liveChatMessages?liveChatId=${encodeURIComponent(liveChatId)}&part=snippet,authorDetails${page}`);
+  return callRaw(f, token, 'GET', `/liveChat/messages?liveChatId=${encodeURIComponent(liveChatId)}&part=snippet,authorDetails${page}`);
 }
 
 /** The body a chat post sends: one text message to the broadcast's live chat. */
@@ -227,5 +460,5 @@ export function youTubeChatInsertBody(liveChatId: string, text: string): { snipp
 
 /** Posts one message to the broadcast's live chat as the signed-in channel; returns the created message, raw. */
 export async function insertYouTubeChat(token: string, liveChatId: string, text: string, f: Fetch = fetch): Promise<unknown> {
-  return callRaw(f, token, 'POST', '/liveChatMessages?part=snippet', youTubeChatInsertBody(liveChatId, text));
+  return callRaw(f, token, 'POST', '/liveChat/messages?part=snippet', youTubeChatInsertBody(liveChatId, text));
 }

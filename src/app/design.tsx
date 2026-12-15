@@ -6,6 +6,7 @@ import { DesignPicker } from '@/design/DesignPicker';
 import { FALLBACK_DESIGN_ID, loadDefaultDesign, saveDefaultDesign } from '@/design/defaultDesign';
 import { TEAM_COLOURS } from '@/design/themes';
 import { useTeams } from '@/team/teams';
+import { claimBack } from '@/ui/backClaim';
 import { Screen } from '@/ui/kit';
 import { Text } from '@/ui/Text';
 import { space, useColors } from '@/ui/tokens';
@@ -34,7 +35,7 @@ export default function DesignScreen() {
     void saveDefaultDesign(id);
   };
 
-  const goBack = () => (router.canGoBack() ? router.back() : router.replace('/'));
+  const goBack = () => { if (!claimBack()) return; if (router.canGoBack()) router.back(); else router.replace('/'); };
   // The preview plays a sample match: the first two saved teams when there are
   // any, so the designs are judged on his own teams, else two sample sides.
   const names: [string, string] = [savedTeams[0]?.name ?? 'Royal XI', savedTeams[1]?.name ?? 'Kings CC'];

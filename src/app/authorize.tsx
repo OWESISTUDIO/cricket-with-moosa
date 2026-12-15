@@ -1,6 +1,7 @@
 import { router } from 'expo-router';
 import { useEffect } from 'react';
 import { View } from 'react-native';
+import { markBack } from '@/ui/backClaim';
 
 /**
  * Facebook sends the login back to fb<appId>://authorize. The browser session already read it;
@@ -8,6 +9,7 @@ import { View } from 'react-native';
  */
 export default function AuthorizeReturn() {
   useEffect(() => {
+    markBack();
     if (router.canGoBack()) router.back();
     else router.replace('/');
   }, []);

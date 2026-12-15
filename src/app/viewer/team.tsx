@@ -1,5 +1,5 @@
 import { router, Stack } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Pressable, TextInput, View } from 'react-native';
 import { Text } from '@/ui/Text';
 import { watchTeamPage, type TeamPage } from '@/live/teamPage';
@@ -7,6 +7,9 @@ import { matchTeams, watchTeamDirectory } from '@/live/teamSearch';
 import { alertPermissionGranted, requestAlertPermission } from '@/live/LiveAlertWatcher';
 import { setFollowTeam, setLiveAlerts, setMyName, useViewerPrefs } from '@/store/role';
 import { Card, Screen, Section } from '@/ui/kit';
+import { useOpenClaim } from '@/ui/MatchCards';
+import { markBack } from '@/ui/backClaim';
+import { useBackLayer } from '@/ui/useBackLayer';
 import { radius, space, useColors } from '@/ui/tokens';
 
 /**
@@ -21,6 +24,7 @@ import { radius, space, useColors } from '@/ui/tokens';
  */
 export default function ViewerTeam() {
   const c = useColors();
+  const claimOpen = useOpenClaim(); // 34C: stats-card double-push
   const prefs = useViewerPrefs();
   // Every published team page (for the name search), while this screen is open.
   const [directory, setDirectory] = useState<TeamPage[]>([]);
@@ -29,6 +33,14 @@ export default function ViewerTeam() {
 
   // A team picked from the search results, previewed before it is followed.
   const [previewCode, setPreviewCode] = useState<string | null>(null);
+  // 49C: hardware back peels the preview (the Back-to-search tap's
+  // markBack) instead of exiting this tab root.
+  useBackLayer(() => {
+    if (!previewCode) return false;
+    markBack();
+    setPreviewCode(null);
+    return true;
+  });
   const activeCode = previewCode ?? (prefs.followCode || null);
   // A fetched page, tagged with the code that fetched it — the tag decides
   // whether it is still the page this screen means to show, so a stale page
@@ -55,13 +67,38 @@ export default function ViewerTeam() {
   const mine = page && prefs.myName ? page.players.find((p) => p.name === prefs.myName) : undefined;
   const followingThis = !!page && prefs.followCode === page.code;
 
-  const onToggleAlerts = async () => {
-    if (prefs.liveAlerts) {
-      await setLiveAlerts(false);
-      return;
+  // State-only guard: a fast double tap both read the stale pref, so
+  // turning alerts on requested permission twice (and off wrote twice).
+  const alertsBusyRef = useRef(false);
+  // Same stale-pref shape on the squad rows: a fast double tap on
+  // "Ye main hoon" read the old myName twice and set the name twice
+  // instead of setting then clearing it.
+  const nameBusyRef = useRef(false);
+  const pickMyName = async (name: string) => {
+    if (nameBusyRef.current) return;
+    nameBusyRef.current = true;
+    try {
+      await setMyName(prefs.myName === name ? '' : name);
+    } finally {
+      nameBusyRef.current = false;
     }
-    await setLiveAlerts(true);
-    setPermGranted(await requestAlertPermission());
+  };
+  const [alertsBusy, setAlertsBusy] = useState(false);
+  const onToggleAlerts = async () => {
+    if (alertsBusyRef.current) return;
+    alertsBusyRef.current = true;
+    setAlertsBusy(true);
+    try {
+      if (prefs.liveAlerts) {
+        await setLiveAlerts(false);
+        return;
+      }
+      await setLiveAlerts(true);
+      setPermGranted(await requestAlertPermission());
+    } finally {
+      alertsBusyRef.current = false;
+      setAlertsBusy(false);
+    }
   };
 
   const stat = (label: string, value: string) => (
@@ -146,6 +183,7 @@ export default function ViewerTeam() {
                 accessibilityLabel="Follow this code"
                 onPress={() => {
                   if (codeDraft.length < 4) return;
+                  markBack(); // 35C: view-swap fallthrough
                   setPreviewCode(null);
                   void setFollowTeam(codeDraft);
                 }}
@@ -156,7 +194,7 @@ export default function ViewerTeam() {
             </View>
           </Card>
           {previewCode ? (
-            <Pressable accessibilityRole="button" accessibilityLabel="Back to search" onPress={() => setPreviewCode(null)} style={{ alignItems: 'center', paddingVertical: 8 }}>
+            <Pressable accessibilityRole="button" accessibilityLabel="Back to search" onPress={() => { markBack(); setPreviewCode(null); }} style={{ alignItems: 'center', paddingVertical: 8 }}>
               <Text style={{ color: c.primary, fontWeight: '700', fontSize: 13.5 }}>← Back to the search</Text>
             </Pressable>
           ) : null}
@@ -165,6 +203,7 @@ export default function ViewerTeam() {
               accessibilityRole="button"
               accessibilityLabel="Stop following"
               onPress={() => {
+                markBack(); // 35C: view-swap fallthrough
                 setPreviewCode(null);
                 void setFollowTeam('');
               }}
@@ -177,7 +216,7 @@ export default function ViewerTeam() {
       ) : (
         <View style={{ gap: space(4) }}>
           {previewCode ? (
-            <Pressable accessibilityRole="button" accessibilityLabel="Back to search" onPress={() => setPreviewCode(null)} style={{ paddingVertical: 2 }}>
+            <Pressable accessibilityRole="button" accessibilityLabel="Back to search" onPress={() => { markBack(); setPreviewCode(null); }} style={{ paddingVertical: 2 }}>
               <Text style={{ color: c.primary, fontWeight: '700', fontSize: 13.5 }}>← Back to the search</Text>
             </Pressable>
           ) : null}
@@ -213,6 +252,7 @@ export default function ViewerTeam() {
                 accessibilityRole="button"
                 accessibilityLabel="Follow this team"
                 onPress={() => {
+                  markBack(); // 35C: view-swap fallthrough
                   void setFollowTeam(page.code);
                   setPreviewCode(null);
                 }}
@@ -239,7 +279,8 @@ export default function ViewerTeam() {
                 <Pressable
                   accessibilityRole="switch"
                   accessibilityLabel="Live alerts"
-                  accessibilityState={{ checked: prefs.liveAlerts }}
+                  accessibilityState={{ checked: prefs.liveAlerts, disabled: alertsBusy }}
+                  disabled={alertsBusy}
                   onPress={() => void onToggleAlerts()}
                   style={{ width: 52, height: 30, borderRadius: 15, backgroundColor: prefs.liveAlerts ? '#1E7A4C' : c.line, justifyContent: 'center', paddingHorizontal: 3 }}
                 >
@@ -263,7 +304,7 @@ export default function ViewerTeam() {
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Open my stats card"
-                onPress={() => router.push('/viewer/card' as never)}
+                onPress={() => { if (claimOpen()) router.push('/viewer/card' as never); }}
                 style={{ backgroundColor: '#D62828', borderRadius: radius.lg, paddingVertical: 10, alignItems: 'center', marginTop: space(2) }}
               >
                 <Text style={{ color: '#FFF', fontWeight: '800' }}>My stats card — download / share</Text>
@@ -320,7 +361,7 @@ export default function ViewerTeam() {
                   key={name}
                   accessibilityRole="button"
                   accessibilityLabel={`${name}${prefs.myName === name ? ', this is me' : ', this is me'}`}
-                  onPress={() => void setMyName(prefs.myName === name ? '' : name)}
+                  onPress={() => void pickMyName(name)}
                   style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 5 }}
                 >
                   <Text style={{ flex: 1, color: c.text, fontSize: 14.5, fontWeight: prefs.myName === name ? '800' : '500' }}>{name}</Text>
@@ -344,6 +385,7 @@ export default function ViewerTeam() {
               accessibilityRole="button"
               accessibilityLabel="Stop following"
               onPress={() => {
+                markBack(); // 35C: view-swap fallthrough
                 setPreviewCode(null);
                 void setFollowTeam('');
               }}

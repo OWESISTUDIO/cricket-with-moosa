@@ -1,13 +1,15 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router, useLocalSearchParams } from 'expo-router';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Alert, Platform, Pressable, View } from 'react-native';
 import { useDirectory } from '@/live/useDirectory';
 import type { PublicCard } from '@/live/sync';
 import { matchBucket } from '@/home/sections';
 import { deleteMatch, stateOf, useMatches } from '@/store/matches';
+import { claimBack, markBack } from '@/ui/backClaim';
+import { useBackLayer } from '@/ui/useBackLayer';
 import { Empty, Screen, Segmented } from '@/ui/kit';
-import { MatchListCard, type MatchListBucket } from '@/ui/MatchCards';
+import { MatchListCard, useOpenClaim, type MatchListBucket } from '@/ui/MatchCards';
 import { Text, TextInput } from '@/ui/Text';
 import { radius, space, useColors } from '@/ui/tokens';
 
@@ -55,27 +57,62 @@ export default function Matches() {
     else n.add(id);
     return n;
   });
+  // Claim before the confirm (the Videos lesson): a fast double tap on
+  // Delete queued two dialogs and confirming both deleted twice; the
+  // selection also cleared at once, so a card being deleted could be
+  // opened while its delete was still running.
+  const [deleting, setDeleting] = useState(false);
+  const deletingRef = useRef(false);
+  // 49C: hardware back eats while deleting, else peels selection
+  // (the Cancel-selection tap's markBack), else pops as usual.
+  useBackLayer(() => {
+    if (deletingRef.current) return true;
+    if (!picked) return false;
+    markBack();
+    setPicked(null);
+    return true;
+  });
   const removePicked = () => {
     const ids = [...(picked ?? [])];
-    if (!ids.length) return;
-    const go = () => {
-      for (const id of ids) void deleteMatch(id);
-      setPicked(null);
+    if (!ids.length || deletingRef.current) return;
+    deletingRef.current = true;
+    setDeleting(true);
+    const release = () => {
+      deletingRef.current = false;
+      setDeleting(false);
     };
+    // Settled once (the Videos lesson): Android back dismissing the
+    // dialog never called Cancel, so deleting stayed true and every
+    // card stayed dead; and onDismiss also fires after Delete, where
+    // releasing would re-enable the cards mid-delete.
+    let settled = false;
+    const go = () => {
+      if (settled) return;
+      settled = true;
+      markBack(); // 35C: alert-dismiss fallthrough
+      void Promise.all(ids.map((id) => deleteMatch(id)))
+        .catch(() => undefined)
+        .finally(() => {
+          setPicked(null);
+          release();
+        });
+    };
+    const cancel = () => { if (!settled) { settled = true; markBack(); release(); } };
     const text = `Delete ${String(ids.length)} match${ids.length === 1 ? '' : 'es'}? This cannot be undone.`;
     if (Platform.OS === 'web') {
       if (typeof window !== 'undefined' && window.confirm(text)) go();
+      else cancel();
       return;
     }
-    Alert.alert('Delete?', text, [{ text: 'Cancel', style: 'cancel' }, { text: 'Delete', style: 'destructive', onPress: go }]);
+    Alert.alert('Delete?', text, [{ text: 'Cancel', style: 'cancel', onPress: cancel }, { text: 'Delete', style: 'destructive', onPress: go }], { onDismiss: cancel });
   };
-  const tap = (id: string) => (picked ? () => toggle(id) : undefined);
-  const goBack = () => (router.canGoBack() ? router.back() : router.replace('/'));
+  const tap = (id: string) => (deleting ? () => undefined : picked ? () => toggle(id) : undefined);
+  const goBack = () => { if (deletingRef.current) return; if (!claimBack()) return; if (picked) { setPicked(null); return; } if (router.canGoBack()) router.back(); else router.replace('/'); }; // 51C: top Back peels selection like hardware/X, not pop past it
 
   return (
     <Screen nav="matches">
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: space(5), marginBottom: space(4) }}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Back" hitSlop={10} onPress={goBack} style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Back" hitSlop={10} disabled={deleting} onPress={goBack} style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
           <Ionicons name="arrow-back" size={24} color={c.text} />
         </Pressable>
         <Text style={{ color: c.text, fontSize: 26, fontWeight: '800', letterSpacing: -0.4 }}>My Matches</Text>
@@ -84,7 +121,7 @@ export default function Matches() {
       <View style={{ marginBottom: space(3) }}>
         <Segmented<'mine' | 'everyone'>
           value={whose}
-          onChange={setWhose}
+          onChange={(v) => { if (deletingRef.current) return; setPicked(null); setWhose(v); }} // 51C: selection hidden behind Everyone still ate Back
           options={[
             { value: 'mine', label: 'My matches' },
             { value: 'everyone', label: 'Everyone' },
@@ -121,13 +158,13 @@ export default function Matches() {
           {picked ? (
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: space(3), backgroundColor: c.surface, borderWidth: 1, borderColor: c.line, borderRadius: radius.pill, paddingHorizontal: 14, paddingVertical: 8 }}>
               <Text style={{ flex: 1, fontWeight: '800' }}>{picked.size} selected</Text>
-              <Pressable accessibilityRole="button" accessibilityLabel="Select all" hitSlop={8} onPress={() => setPicked(new Set(visible.map((x) => x.m.setup.id)))}>
+              <Pressable accessibilityRole="button" accessibilityLabel="Select all" hitSlop={8} disabled={deleting} onPress={() => setPicked(new Set(visible.map((x) => x.m.setup.id)))}>
                 <Text style={{ color: c.primary, fontWeight: '700' }}>All</Text>
               </Pressable>
-              <Pressable accessibilityRole="button" accessibilityLabel="Delete selected" hitSlop={8} onPress={removePicked} style={{ backgroundColor: c.primary, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999 }}>
+              <Pressable accessibilityRole="button" accessibilityLabel="Delete selected" hitSlop={8} disabled={deleting} onPress={removePicked} style={{ backgroundColor: c.primary, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999 }}>
                 <Text style={{ color: '#FFF', fontWeight: '800' }}>Delete</Text>
               </Pressable>
-              <Pressable accessibilityRole="button" accessibilityLabel="Cancel selection" hitSlop={8} onPress={() => setPicked(null)}>
+              <Pressable accessibilityRole="button" accessibilityLabel="Cancel selection" hitSlop={8} disabled={deleting} onPress={() => { markBack(); setPicked(null); }}>
                 <Ionicons name="close" size={20} color={c.muted} />
               </Pressable>
             </View>
@@ -155,13 +192,16 @@ export default function Matches() {
 /** Everyone's live matches: who plays whom, the score, where to watch; a tap opens the live score. */
 function EveryoneList({ cards, connected }: { cards: PublicCard[]; connected: boolean }) {
   const c = useColors();
+  // One open claim for the list, like the match cards: a fast double tap
+  // pushed the live screen twice, so Back landed on a duplicate.
+  const claimOpen = useOpenClaim();
   if (!cards.length) {
     return <Empty emoji={connected ? '🏏' : '📡'} title={connected ? 'No live matches right now' : 'Connecting…'} text={connected ? 'Matches show here while someone is scoring them.' : 'Looking for live matches.'} />;
   }
   return (
     <View style={{ gap: space(2), marginTop: space(2) }}>
       {cards.map((x) => (
-        <Pressable accessibilityRole="button" accessibilityLabel={`${x.teams[0].name} vs ${x.teams[1].name}`} key={x.code} onPress={() => router.push(`/live/${x.code}`)} style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: pressed ? '#16244A' : '#101B3A', borderRadius: 18, paddingHorizontal: space(4), paddingVertical: 14 })}>
+        <Pressable accessibilityRole="button" accessibilityLabel={`${x.teams[0].name} vs ${x.teams[1].name}`} key={x.code} onPress={() => { if (claimOpen()) router.push(`/live/${x.code}`); }} style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: pressed ? '#16244A' : '#101B3A', borderRadius: 18, paddingHorizontal: space(4), paddingVertical: 14 })}>
           <View style={{ width: 4, alignSelf: 'stretch', borderRadius: 2, backgroundColor: x.teams[0].colour }} />
           <View style={{ flex: 1, gap: 3 }}>
             <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 15 }} numberOfLines={1}>

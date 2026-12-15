@@ -5,6 +5,7 @@ import { Pressable, View } from 'react-native';
 import { futureEvents, tournamentProgress } from '@/home/sections';
 import { stateOf, useMatches } from '@/store/matches';
 import { useTournaments } from '@/store/tournaments';
+import { claimBack } from '@/ui/backClaim';
 import { Empty, Screen, Section } from '@/ui/kit';
 import { ScheduledCard } from '@/ui/MatchCards';
 import { Text } from '@/ui/Text';
@@ -22,7 +23,7 @@ export default function FutureEvents() {
     return m ? stateOf(m) : undefined;
   };
   const events = futureEvents(matches, tournaments, stateFor);
-  const goBack = () => (router.canGoBack() ? router.back() : router.replace('/'));
+  const goBack = () => { if (!claimBack()) return; if (router.canGoBack()) router.back(); else router.replace('/'); };
 
   return (
     <Screen nav="home">

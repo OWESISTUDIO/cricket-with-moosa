@@ -10,6 +10,9 @@ import { readableOn } from '@/design/themes';
 import { flipWinner, randomCaller } from '@/engine/toss';
 import type { Toss } from '@/engine/types';
 import { recordToss, startMatch, useMatch } from '@/store/matches';
+import { claimBack, markBack } from '@/ui/backClaim';
+import { useBackLayer } from '@/ui/useBackLayer';
+import { useOpenClaim } from '@/ui/MatchCards';
 import { Empty, Screen, TeamDot } from '@/ui/kit';
 import { Text } from '@/ui/Text';
 import { radius, space, useColors, type Colors } from '@/ui/tokens';
@@ -35,9 +38,10 @@ const initials = (name: string) =>
  * records the toss on the match and goes on to the scoring screen. Back leaves
  * without recording anything — the match stays started, its toss still open.
  */
-export default function TossScreen() {
+function TossScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const c = useColors();
+  const claimOpen = useOpenClaim(); // 34C: team-sheet double-push (disabled while flying/proceeding still first)
   const match = useMatch(id);
 
   const spin = useSharedValue(0); // half turns
@@ -46,6 +50,18 @@ export default function TossScreen() {
   const [winner, setWinner] = useState<Side | null>(null);
   const [chose, setChose] = useState<Toss['chose'] | null>(null);
   const [flying, setFlying] = useState(false);
+  // Synchronous twin: flip guarded on state only, so a fast tap on
+  // both cards (or card + Toss Randomly) started two flips/timers
+  // and the first timer landed the second coin early.
+  const flyingRef = useRef(false);
+  // Proceed's busy lived inside ProceedButton only: Back, Team sheets,
+  // Bat/Bowl and Flip again stayed live while recordToss was in flight,
+  // so the finishing router.replace hijacked wherever Back had gone and
+  // a mid-save choice change showed a toss that was never recorded.
+  const [proceeding, setProceeding] = useState(false);
+  const proceedingRef = useRef(false);
+  useBackLayer(() => proceedingRef.current || flyingRef.current); // 49C: hardware back honours the same busy lock as in-screen Back
+  const [note, setNote] = useState<string | null>(null);
   const [flipped, setFlipped] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const flipSound = useAudioPlayer(require('../../../assets/sounds/coin-flip.wav'));
@@ -63,13 +79,21 @@ export default function TossScreen() {
   // the scoring screen; one reached before its start stamp gets started here.
   const acted = useRef<string | null>(null);
   useEffect(() => {
-    if (!match || acted.current === match.setup.id) return;
+    if (!match) return;
+    // 44C: the redirect is checked on EVERY match update, not once.
+    // `acted` also recorded the startMatch below, so a toss recorded
+    // on another phone (or scoring started there) while this screen
+    // sat open never redirected — Proceed then overwrote that toss
+    // with this screen's coin. Only the start stamp is once-per-match;
+    // our own Proceed sets proceedingRef first, so its record landing
+    // here does not double-replace.
     if (match.setup.toss !== undefined || match.events.length > 0) {
-      acted.current = match.setup.id;
+      if (proceedingRef.current) return;
+      markBack(); // 35C: replace fallthrough to Back underneath
       router.replace(`/match/${match.setup.id}`);
       return;
     }
-    if (match.startedAt == null) {
+    if (match.startedAt == null && acted.current !== match.setup.id) {
       acted.current = match.setup.id;
       void startMatch(match.setup.id);
     }
@@ -86,7 +110,7 @@ export default function TossScreen() {
   const { setup } = match;
   const names: [string, string] = [setup.teams[0].name, setup.teams[1].name];
   const colours = match.teamColours;
-  const goBack = () => (router.canGoBack() ? router.back() : router.replace('/'));
+  const goBack = () => { if (proceedingRef.current || flyingRef.current) return; if (!claimBack()) return; if (router.canGoBack()) router.back(); else router.replace('/'); };
 
   const play = (p: typeof flipSound) => {
     try {
@@ -98,7 +122,8 @@ export default function TossScreen() {
   };
 
   const flip = (by: Side) => {
-    if (flying || winner !== null) return;
+    if (flyingRef.current || winner !== null) return;
+    flyingRef.current = true;
     // eslint-disable-next-line react-hooks/purity -- Event handler: the roll is the flip itself, taken once per tap.
     const w = flipWinner(by, Math.random());
     setCaller(by);
@@ -119,12 +144,13 @@ export default function TossScreen() {
       play(landSound);
       if (Platform.OS === 'android') Vibration.vibrate(30);
       setWinner(w);
+      flyingRef.current = false;
       setFlying(false);
     }, 1660);
   };
 
   const flipAgain = () => {
-    if (flying) return;
+    if (flyingRef.current || proceedingRef.current) return;
     setCaller(null);
     setWinner(null);
     setChose(null);
@@ -134,8 +160,19 @@ export default function TossScreen() {
   };
 
   const proceed = async () => {
-    if (winner === null || chose === null) return;
-    await recordToss(setup.id, { winner, chose });
+    if (winner === null || chose === null || proceedingRef.current) return;
+    proceedingRef.current = true;
+    setProceeding(true);
+    setNote(null);
+    try {
+      await recordToss(setup.id, { winner, chose });
+    } catch {
+      proceedingRef.current = false;
+      setProceeding(false);
+      setNote('Could not save the toss. Try again.');
+      return;
+    }
+    markBack(); // 35C: replace fallthrough to Back underneath
     router.replace(`/match/${setup.id}`);
   };
 
@@ -145,7 +182,7 @@ export default function TossScreen() {
 
         {/* Back + title, the title centred on the row (as on the Create Match wizard). */}
         <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: space(3), marginBottom: space(2) }}>
-          <Pressable accessibilityRole="button" accessibilityLabel="Back" hitSlop={10} onPress={goBack} style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Back" hitSlop={10} disabled={proceeding || flying} onPress={goBack} style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
             <Ionicons name="arrow-back" size={24} color={c.text} />
           </Pressable>
           <Text style={{ flex: 1, textAlign: 'center', color: c.text, fontSize: 21, fontWeight: '800' }}>Toss</Text>
@@ -165,7 +202,8 @@ export default function TossScreen() {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Team sheets"
-          onPress={() => router.push(`/team-sheet/${setup.id}` as never)}
+          disabled={proceeding || flying}
+          onPress={() => { if (claimOpen()) router.push(`/team-sheet/${setup.id}` as never); }}
           style={({ pressed }) => ({ alignSelf: 'center', flexDirection: 'row', alignItems: 'center', gap: 7, marginTop: space(2), paddingHorizontal: 14, paddingVertical: 8, borderRadius: radius.pill, borderWidth: 1, borderColor: c.line, backgroundColor: c.surface, opacity: pressed ? 0.85 : 1 })}
         >
           <Ionicons name="people" size={16} color={c.primary} />
@@ -217,13 +255,13 @@ export default function TossScreen() {
             <>
               <View style={{ flexDirection: 'row', gap: space(3) }}>
                 {(['bat', 'bowl'] as const).map((k) => (
-                  <ChoiceCard key={k} c={c} kind={k} colour={colours[winner]} selected={chose === k} onPress={() => setChose(k)} />
+                  <ChoiceCard key={k} c={c} kind={k} colour={colours[winner]} selected={chose === k} disabled={proceeding} onPress={() => setChose(k)} />
                 ))}
               </View>
               <Text style={{ textAlign: 'center', color: c.muted, fontSize: 13.5, marginTop: space(3) }}>
                 {chose ? `${names[winner]} will ${chose === 'bat' ? 'bat' : 'bowl'} first.` : `${names[winner]} to decide.`}
               </Text>
-              <Pressable accessibilityRole="button" accessibilityLabel="Flip again" onPress={flipAgain} style={{ alignSelf: 'center', marginTop: space(2), padding: 6 }}>
+              <Pressable accessibilityRole="button" accessibilityLabel="Flip again" disabled={proceeding} onPress={flipAgain} style={{ alignSelf: 'center', marginTop: space(2), padding: 6 }}>
                 <Text style={{ color: c.muted, fontWeight: '700' }}>Flip again</Text>
               </Pressable>
             </>
@@ -234,7 +272,8 @@ export default function TossScreen() {
             done AND the winner has picked Bat or Bowl (FAISAL). Before that it is not
             rendered at all — a dimmed button sat here permanently, and on shorter
             phones the call-step content overflowed into it and the two overlapped. */}
-        {winner !== null && chose !== null ? <ProceedButton disabled={false} onPress={proceed} /> : null}
+        {note ? <Text style={{ textAlign: 'center', color: c.danger, fontWeight: '700', marginBottom: space(2) }}>{note}</Text> : null}
+        {winner !== null && chose !== null ? <ProceedButton disabled={proceeding} onPress={proceed} /> : null}
       </View>
     </Screen>
   );
@@ -303,12 +342,13 @@ function TeamCard({
 }
 
 /** Bat or Bowl, in the team cards' language; the winner's colour marks the pick. */
-function ChoiceCard({ c, kind, colour, selected, onPress }: { c: Colors; kind: 'bat' | 'bowl'; colour: string; selected: boolean; onPress: () => void }) {
+function ChoiceCard({ c, kind, colour, selected, disabled, onPress }: { c: Colors; kind: 'bat' | 'bowl'; colour: string; selected: boolean; disabled?: boolean; onPress: () => void }) {
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={kind === 'bat' ? 'Bat first' : 'Bowl first'}
-      accessibilityState={{ selected }}
+      accessibilityState={{ selected, disabled: !!disabled }}
+      disabled={disabled}
       onPress={onPress}
       style={({ pressed }) => ({
         flex: 1,
@@ -319,7 +359,7 @@ function ChoiceCard({ c, kind, colour, selected, onPress }: { c: Colors; kind: '
         borderColor: selected ? colour : c.line,
         borderRadius: radius.lg,
         padding: space(4),
-        opacity: pressed ? 0.85 : 1,
+        opacity: disabled ? 0.5 : pressed ? 0.85 : 1,
       })}
     >
       <View style={{ width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center', backgroundColor: colour }}>
@@ -334,6 +374,9 @@ function ChoiceCard({ c, kind, colour, selected, onPress }: { c: Colors; kind: '
 function ProceedButton({ disabled, onPress }: { disabled: boolean; onPress: () => Promise<void> }) {
   const c = useColors();
   const [busy, setBusy] = useState(false);
+  // Synchronous twin of busy (see kit Button): a fast double tap ran
+  // Proceed twice before the disabled state rendered.
+  const busyRef = useRef(false);
   const off = disabled || busy;
   return (
     <Pressable
@@ -342,8 +385,13 @@ function ProceedButton({ disabled, onPress }: { disabled: boolean; onPress: () =
       accessibilityState={{ disabled: off, busy }}
       disabled={off}
       onPress={() => {
+        if (busyRef.current) return;
+        busyRef.current = true;
         setBusy(true);
-        void onPress().finally(() => setBusy(false));
+        void onPress().finally(() => {
+          busyRef.current = false;
+          setBusy(false);
+        });
       }}
       style={({ pressed }) => ({
         minHeight: 54,
@@ -457,4 +505,16 @@ function FlipCoin({ spin, names, colours }: { spin: SharedValue<number>; names: 
       ))}
     </View>
   );
+}
+
+/**
+ * 44C: identity keying. A param swap reuses this route's component, so
+ * the previous identity's open sheets, drafts, busy claims and armed
+ * picks carried into the new one (43C keyed the panels inside the
+ * match/remote screens; the screens themselves were still unkeyed).
+ * Keying by the route param remounts clean on a swap and only then.
+ */
+export default function TossScreenRoute() {
+  const params = useLocalSearchParams<{ id?: string }>();
+  return <TossScreen key={params.id ?? ''} />;
 }

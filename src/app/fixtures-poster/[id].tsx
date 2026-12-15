@@ -8,6 +8,8 @@ import { MonthlyFixturesPoster, POSTER_H, POSTER_W } from '@/poster/Poster';
 import { monthlyFixturesPages } from '@/poster/posterData';
 import { useMatches } from '@/store/matches';
 import { useTournament } from '@/store/tournaments';
+import { claimBack } from '@/ui/backClaim';
+import { useBackLayer } from '@/ui/useBackLayer';
 import { Button, Empty, Screen, Segmented } from '@/ui/kit';
 import { snapshot } from '@/ui/snapshot';
 import { Text } from '@/ui/Text';
@@ -19,7 +21,7 @@ import { space, useColors } from '@/ui/tokens';
  * dense month paginates (6 fixtures a page) instead of shrinking; the
  * arrows switch the page being shown and shared.
  */
-export default function FixturesPosterScreen() {
+function FixturesPosterScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const c = useColors();
   const t = useTournament(id ?? '');
@@ -27,13 +29,18 @@ export default function FixturesPosterScreen() {
   const [scope, setScope] = useState<'tournament' | 'all'>('tournament');
   const [pageIdx, setPageIdx] = useState(0);
   const [busy, setBusy] = useState(false);
+  // Synchronous twin of busy: Download and Share are separate Buttons,
+  // so tapping one then the other fast ran both captures/share sheets
+  // before the busy state disabled either.
+  const busyRef = useRef(false);
+  useBackLayer(() => busyRef.current); // 49C: hardware back honours the same busy lock as in-screen Back
   const [msg, setMsg] = useState<string | null>(null);
   const shot = useRef<ComponentRef<typeof View> | null>(null);
 
   const pages = useMemo(() => monthlyFixturesPages(scope === 'tournament' ? (t ?? null) : null, matches), [scope, t, matches]);
   const data = pages[Math.min(pageIdx, pages.length - 1)] ?? pages[0];
 
-  const goBack = () => (router.canGoBack() ? router.back() : router.replace('/tournaments' as never));
+  const goBack = () => { if (busyRef.current) return; if (!claimBack()) return; if (router.canGoBack()) router.back(); else router.replace('/tournaments' as never); };
   if (!data) {
     return (
       <Screen nav="tournaments">
@@ -47,6 +54,8 @@ export default function FixturesPosterScreen() {
   const capture = (): Promise<string> => snapshot(shot.current, { width: POSTER_W, height: POSTER_H }, 3);
 
   const run = async (job: () => Promise<string | null>) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setMsg(null);
     try {
@@ -54,6 +63,7 @@ export default function FixturesPosterScreen() {
     } catch {
       setMsg('Could not make the poster. Try again.');
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
@@ -100,7 +110,7 @@ export default function FixturesPosterScreen() {
     <Screen nav="tournaments">
       <Stack.Screen options={{ headerShown: false }} />
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: space(5), marginBottom: space(4) }}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Back" hitSlop={10} onPress={goBack} style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Back" hitSlop={10} disabled={busy} onPress={goBack} style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
           <Ionicons name="arrow-back" size={24} color={c.text} />
         </Pressable>
         <View style={{ flex: 1 }}>
@@ -167,4 +177,16 @@ export default function FixturesPosterScreen() {
       </View>
     </Screen>
   );
+}
+
+/**
+ * 44C: identity keying. A param swap reuses this route's component, so
+ * the previous identity's open sheets, drafts, busy claims and armed
+ * picks carried into the new one (43C keyed the panels inside the
+ * match/remote screens; the screens themselves were still unkeyed).
+ * Keying by the route param remounts clean on a swap and only then.
+ */
+export default function FixturesPosterScreenRoute() {
+  const params = useLocalSearchParams<{ id?: string }>();
+  return <FixturesPosterScreen key={params.id ?? ''} />;
 }

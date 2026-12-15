@@ -7,6 +7,8 @@ import { Platform, Pressable, View } from 'react-native';
 import { POSTER_H, POSTER_W, TeamSheetPoster } from '@/poster/Poster';
 import { teamSheetData } from '@/poster/posterData';
 import { setSquad, useMatch, type StoredMatch } from '@/store/matches';
+import { claimBack } from '@/ui/backClaim';
+import { useBackLayer } from '@/ui/useBackLayer';
 import { Button, Empty, Screen } from '@/ui/kit';
 import { snapshot } from '@/ui/snapshot';
 import { Text } from '@/ui/Text';
@@ -19,11 +21,16 @@ import { radius, space, useColors } from '@/ui/tokens';
  * blocking. The pick is saved on the match and the sheet below is shareable
  * through the same capture plumbing as the posters.
  */
-export default function TeamSheetScreen() {
+function TeamSheetScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const c = useColors();
   const match = useMatch(id);
   const [busy, setBusy] = useState(false);
+  // Synchronous twin of busy: Download and Share are separate Buttons,
+  // so tapping one then the other fast ran both captures/share sheets
+  // before the busy state disabled either.
+  const busyRef = useRef(false);
+  useBackLayer(() => busyRef.current); // 49C: hardware back honours the same busy lock as in-screen Back
   const [msg, setMsg] = useState<string | null>(null);
   const shot = useRef<ComponentRef<typeof View> | null>(null);
 
@@ -34,12 +41,14 @@ export default function TeamSheetScreen() {
       </Screen>
     );
   }
-  const goBack = () => (router.canGoBack() ? router.back() : router.replace('/'));
+  const goBack = () => { if (busyRef.current) return; if (!claimBack()) return; if (router.canGoBack()) router.back(); else router.replace('/'); };
   const data = teamSheetData(match);
   const fileBase = (match.setup.title || 'team-sheet').replace(/[^\w -]+/g, '').trim() || 'team-sheet';
   const capture = (): Promise<string> => snapshot(shot.current, { width: POSTER_W, height: POSTER_H }, 3);
 
   const run = async (job: () => Promise<string | null>) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setMsg(null);
     try {
@@ -47,6 +56,7 @@ export default function TeamSheetScreen() {
     } catch {
       setMsg('Could not make the team sheet. Try again.');
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
@@ -89,7 +99,7 @@ export default function TeamSheetScreen() {
   return (
     <Screen>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: space(5), marginBottom: space(2) }}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Back" hitSlop={10} onPress={goBack} style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Back" hitSlop={10} disabled={busy} onPress={goBack} style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
           <Ionicons name="arrow-back" size={24} color={c.text} />
         </Pressable>
         <View style={{ flex: 1 }}>
@@ -174,4 +184,16 @@ function SquadPicker({ match, side }: { match: StoredMatch; side: 0 | 1 }) {
       })}
     </View>
   );
+}
+
+/**
+ * 44C: identity keying. A param swap reuses this route's component, so
+ * the previous identity's open sheets, drafts, busy claims and armed
+ * picks carried into the new one (43C keyed the panels inside the
+ * match/remote screens; the screens themselves were still unkeyed).
+ * Keying by the route param remounts clean on a swap and only then.
+ */
+export default function TeamSheetScreenRoute() {
+  const params = useLocalSearchParams<{ id?: string }>();
+  return <TeamSheetScreen key={params.id ?? ''} />;
 }

@@ -6,24 +6,38 @@ import { deleteTeam, useTeam, type StoredTeam } from '@/team/teams';
 import { teamRecord } from '@/engine/history';
 import { stateOf, useMatches, type StoredMatch } from '@/store/matches';
 import { useTournaments } from '@/store/tournaments';
-import { publishTeamPage, teamCodeFor, teamPageData } from '@/live/teamPage';
+import { publishTeamPage, teamCodeFor, teamPageData, unpublishTeamPage } from '@/live/teamPage';
 import { dayText } from '@/engine/labels';
+import { claimBack, markBack } from '@/ui/backClaim';
+import { useBackLayer } from '@/ui/useBackLayer';
+import { useOpenClaim } from '@/ui/MatchCards';
 import { Badge, Button, Empty, Screen, Section, TeamDot } from '@/ui/kit';
 import { Text } from '@/ui/Text';
 import { radius, space, useColors } from '@/ui/tokens';
 
 /** A saved team: its players (captain and keeper badged) and the matches it played. */
-export default function TeamDetail() {
+function TeamDetail() {
   const c = useColors();
+  // Busy (deleting) still disables the rows; the claim stops the idle
+  // double tap stacking Edit/player/live twice (34C).
+  const claimOpen = useOpenClaim();
   const { id } = useLocalSearchParams<{ id?: string }>();
   const team = useTeam(id);
   const matches = useMatches();
-  const goBack = () => (router.canGoBack() ? router.back() : router.replace('/teams' as never));
+  // Delete claimed nothing: a fast double tap queued two confirm dialogs
+  // (confirming both deleted twice and replaced twice), and Back/Edit/a
+  // player row stayed live while the delete ran, so its finishing
+  // router.replace hijacked wherever the user had gone.
+  const [deleting, setDeleting] = useState(false);
+  const deletingRef = useRef(false);
+  useBackLayer(() => deletingRef.current); // 49C: hardware back honours the same busy lock as in-screen Back
+  const [note, setNote] = useState<string | null>(null);
+  const goBack = () => { if (deletingRef.current) return; if (!claimBack()) return; if (router.canGoBack()) router.back(); else router.replace('/teams' as never); };
   const header = (
     <>
       <Stack.Screen options={{ headerShown: false }} />
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: space(5), marginBottom: space(4) }}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Back" hitSlop={10} onPress={goBack} style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Back" hitSlop={10} disabled={deleting} onPress={goBack} style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
           <Ionicons name="arrow-back" size={24} color={c.text} />
         </Pressable>
         <Text style={{ color: c.text, fontSize: 26, fontWeight: '800', letterSpacing: -0.4 }} numberOfLines={1}>
@@ -36,7 +50,7 @@ export default function TeamDetail() {
     return (
       <Screen nav="teams">
         {header}
-        <Empty emoji="🔎" title="Team not found" text="It may have been deleted." action={<Button title="My Teams" onPress={() => router.replace('/teams' as never)} />} />
+        <Empty emoji="🔎" title="Team not found" text="It may have been deleted." action={<Button title="My Teams" onPress={() => { if (claimBack()) router.replace('/teams' as never); }} />} />
       </Screen>
     );
   }
@@ -44,18 +58,42 @@ export default function TeamDetail() {
     .filter((m) => m.setup.teams.some((t) => t.name.trim().toLowerCase() === team.name.trim().toLowerCase()))
     .sort((a, b) => b.updatedAt - a.updatedAt);
   const remove = () => {
-    const go = () => {
-      void deleteTeam(team.id).then(() => router.replace('/teams' as never));
+    if (deletingRef.current) return;
+    deletingRef.current = true;
+    setDeleting(true);
+    setNote(null);
+    const release = () => {
+      deletingRef.current = false;
+      setDeleting(false);
     };
+    // Settled once: Android back dismissing the dialog left deleting
+    // true forever (Back/Edit/rows all dead), and onDismiss after
+    // Delete must not release the lock mid-delete either.
+    let settled = false;
+    const go = () => {
+      if (settled) return;
+      settled = true;
+      markBack(); // 35C: alert-dismiss fallthrough
+      // The retained follower page goes with the team, not on forever.
+      unpublishTeamPage(team);
+      void deleteTeam(team.id)
+        .then(() => { markBack(); router.replace('/teams' as never); })
+        .catch(() => {
+          release();
+          setNote('Could not delete this team. Try again.');
+        });
+    };
+    const cancel = () => { if (!settled) { settled = true; markBack(); release(); } };
     const text = `Delete ${team.name}? Its players are removed from My Teams. Matches it played stay as they are.`;
     if (Platform.OS === 'web') {
       if (typeof window !== 'undefined' && window.confirm(text)) go();
+      else cancel();
       return;
     }
     Alert.alert('Delete team?', text, [
-      { text: 'Cancel', style: 'cancel' },
+      { text: 'Cancel', style: 'cancel', onPress: cancel },
       { text: 'Delete', style: 'destructive', onPress: go },
-    ]);
+    ], { onDismiss: cancel });
   };
   return (
     <Screen nav="teams">
@@ -72,13 +110,13 @@ export default function TeamDetail() {
 
       <TeamRecordSection teamName={team.name} matches={matches} />
 
-      <TeamPageSection team={team} matches={matches} />
+      <TeamPageSection team={team} matches={matches} disabled={deleting} />
 
-      <Section title="Players" action={<Button title="Edit team" tone="secondary" onPress={() => router.push(`/teams/new?id=${team.id}` as never)} />} />
+      <Section title="Players" action={<Button title="Edit team" tone="secondary" disabled={deleting} onPress={() => { if (claimOpen()) router.push(`/teams/new?id=${team.id}` as never); }} />} />
       {team.players.length ? (
         <View style={{ gap: space(2) }}>
           {team.players.map((p) => (
-            <Pressable key={p} accessibilityRole="button" accessibilityLabel={`Player ${p}`} onPress={() => router.push(`/player/${encodeURIComponent(p)}` as never)} style={{ flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: c.surface, borderRadius: radius.lg, borderWidth: 1, borderColor: c.line, paddingHorizontal: space(4), paddingVertical: 12 }}>
+            <Pressable key={p} accessibilityRole="button" accessibilityLabel={`Player ${p}`} disabled={deleting} onPress={() => { if (claimOpen()) router.push(`/player/${encodeURIComponent(p)}` as never); }} style={{ flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: c.surface, borderRadius: radius.lg, borderWidth: 1, borderColor: c.line, paddingHorizontal: space(4), paddingVertical: 12 }}>
               <Ionicons name="person" size={18} color={c.muted} />
               <Text style={{ flex: 1, fontWeight: '700' }}>{p}</Text>
               {team.captain === p ? <Badge text="Captain" tone="gold" /> : null}
@@ -98,7 +136,7 @@ export default function TeamDetail() {
             const other = m.setup.teams[0]?.name.toLowerCase() === team.name.toLowerCase() ? m.setup.teams[1] : m.setup.teams[0];
             const live = !stateOf(m).result;
             return (
-              <Pressable key={m.setup.id} accessibilityRole="button" accessibilityLabel={`Match vs ${other?.name ?? ''}`} onPress={() => router.push(`/live/${m.liveCode}` as never)} style={{ flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: c.surface, borderRadius: radius.lg, borderWidth: 1, borderColor: c.line, paddingHorizontal: space(4), paddingVertical: 12 }}>
+              <Pressable key={m.setup.id} accessibilityRole="button" accessibilityLabel={`Match vs ${other?.name ?? ''}`} disabled={deleting} onPress={() => { if (claimOpen()) router.push(`/live/${m.liveCode}` as never); }} style={{ flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: c.surface, borderRadius: radius.lg, borderWidth: 1, borderColor: c.line, paddingHorizontal: space(4), paddingVertical: 12 }}>
                 <Ionicons name={live ? 'radio' : 'baseball-outline'} size={18} color={live ? c.primary : c.muted} />
                 <Text style={{ flex: 1, fontWeight: '600' }} numberOfLines={1}>
                   vs {other?.name ?? '—'}
@@ -113,7 +151,8 @@ export default function TeamDetail() {
       )}
 
       <View style={{ height: space(6) }} />
-      <Button title="Delete team" tone="danger" onPress={remove} />
+      {note ? <Text style={{ color: c.danger, fontWeight: '700', textAlign: 'center', marginBottom: space(3) }}>{note}</Text> : null}
+      <Button title={deleting ? 'Deleting…' : 'Delete team'} tone="danger" disabled={deleting} onPress={remove} />
     </Screen>
   );
 }
@@ -168,7 +207,7 @@ function nextScheduledFixture(team: StoredTeam, matches: readonly StoredMatch[])
  * code never changes for a team, so it can be shared once and typed months
  * later.
  */
-function TeamPageSection({ team, matches }: { team: StoredTeam; matches: StoredMatch[] }) {
+function TeamPageSection({ team, matches, disabled }: { team: StoredTeam; matches: StoredMatch[]; disabled?: boolean }) {
   const c = useColors();
   const tournaments = useTournaments();
   const [note, setNote] = useState<string | null>(null);
@@ -215,7 +254,7 @@ function TeamPageSection({ team, matches }: { team: StoredTeam; matches: StoredM
           <Text style={{ fontWeight: '900', fontSize: 22, letterSpacing: 4 }}>{code}</Text>
         </View>
         {note ? <Text style={{ fontSize: 12.5, color: c.muted }}>{note}</Text> : null}
-        <Button title="Publish team page" tone="secondary" onPress={publishByHand} />
+        <Button title="Publish team page" tone="secondary" disabled={disabled} onPress={publishByHand} />
       </View>
     </>
   );
@@ -266,4 +305,16 @@ function TeamRecordSection({ teamName, matches }: { teamName: string; matches: S
       </View>
     </>
   );
+}
+
+/**
+ * 44C: identity keying. A param swap reuses this route's component, so
+ * the previous identity's open sheets, drafts, busy claims and armed
+ * picks carried into the new one (43C keyed the panels inside the
+ * match/remote screens; the screens themselves were still unkeyed).
+ * Keying by the route param remounts clean on a swap and only then.
+ */
+export default function TeamDetailRoute() {
+  const params = useLocalSearchParams<{ id?: string }>();
+  return <TeamDetail key={params.id ?? ''} />;
 }

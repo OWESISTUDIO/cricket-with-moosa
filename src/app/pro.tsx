@@ -1,9 +1,11 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Stack, router } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Linking, Pressable, Share, View } from 'react-native';
 import { useProConfig } from '@/pro/config';
 import { activate, refreshPro, usePro } from '@/pro/license';
+import { claimBack } from '@/ui/backClaim';
+import { useBackLayer } from '@/ui/useBackLayer';
 import { Button, Screen } from '@/ui/kit';
 import { Group, Row } from '@/ui/SettingsKit';
 import { Text, TextInput } from '@/ui/Text';
@@ -19,6 +21,9 @@ export default function ProScreen() {
   const [code, setCode] = useState('');
   const [note, setNote] = useState<{ text: string; ok: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  useBackLayer(() => busyRef.current); // 49C: hardware back honours the same busy lock as in-screen Back
+  const shareBusyRef = useRef(false);
   useEffect(() => {
     void refreshPro();
   }, []);
@@ -26,13 +31,21 @@ export default function ProScreen() {
   const until = pro.until ? new Date(pro.until).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '';
   const wa = (cfg.pay.whatsapp ?? '').replace(/[^\d]/g, '');
   const message = `Cricket with Moosa Pro\nMy phone code: ${pro.device}`;
-  const goBack = () => (router.canGoBack() ? router.back() : router.replace('/'));
+  const shareCode = () => {
+    if (shareBusyRef.current) return;
+    shareBusyRef.current = true;
+    const done = () => { shareBusyRef.current = false; };
+    if (wa) void Linking.openURL(`https://wa.me/${wa}?text=${encodeURIComponent(message)}`).then(done, done);
+    else void Share.share({ message }).then(done, done);
+  };
+  // Back mid-activation left the result note on an unmounted screen.
+  const goBack = () => { if (busyRef.current) return; if (!claimBack()) return; if (router.canGoBack()) router.back(); else router.replace('/'); };
 
   return (
     <Screen>
       <Stack.Screen options={{ headerShown: false }} />
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: space(5), marginBottom: space(4) }}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Back" hitSlop={10} onPress={goBack} style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Back" hitSlop={10} disabled={busy} onPress={goBack} style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
           <Ionicons name="arrow-back" size={24} color={c.text} />
         </Pressable>
         <Text style={{ color: c.text, fontSize: 26, fontWeight: '800', letterSpacing: -0.4 }}>Pro</Text>
@@ -79,24 +92,31 @@ export default function ProScreen() {
               colour="#2F6FE4"
               title="2. Send your phone code"
               sub={pro.device || '…'}
-              onPress={() => {
-                if (wa) void Linking.openURL(`https://wa.me/${wa}?text=${encodeURIComponent(message)}`);
-                else void Share.share({ message });
-              }}
+              onPress={shareCode}
               right={<Ionicons name={wa ? 'logo-whatsapp' : 'share-outline'} size={22} color={wa ? '#1E7A4C' : c.muted} />}
             />
             <Row icon="key-outline" colour="#B98A1E" title="3. Enter the code you receive" below={
               <View style={{ gap: 10 }}>
-                <TextInput value={code} onChangeText={setCode} autoCapitalize="none" autoCorrect={false} placeholder="CWM1.…" placeholderTextColor={c.muted} style={{ borderWidth: 1, borderColor: c.line, borderRadius: radius.md, padding: 14, fontSize: 15, color: c.text, backgroundColor: c.surface }} />
+                <TextInput value={code} onChangeText={setCode} editable={!busy} autoCapitalize="none" autoCorrect={false} placeholder="CWM1.…" placeholderTextColor={c.muted} style={{ borderWidth: 1, borderColor: c.line, borderRadius: radius.md, padding: 14, fontSize: 15, color: c.text, backgroundColor: c.surface }} />
                 <Button
                   title={busy ? 'Checking…' : 'Activate'}
                   disabled={busy || !code.trim()}
                   onPress={async () => {
+                    if (busyRef.current) return;
+                    busyRef.current = true;
                     setBusy(true);
                     setNote(null);
-                    const err = await activate(code);
-                    setNote(err ? { text: err, ok: false } : { text: 'Pro is on. Thank you!', ok: true });
-                    setBusy(false);
+                    try {
+                      const err = await activate(code);
+                      setNote(err ? { text: err, ok: false } : { text: 'Pro is on. Thank you!', ok: true });
+                    } catch {
+                      // activate can throw (storage/device code); busy
+                      // used to stay on, disabling Activate for good.
+                      setNote({ text: 'Could not check the code. Try again.', ok: false });
+                    } finally {
+                      busyRef.current = false;
+                      setBusy(false);
+                    }
                   }}
                 />
               </View>
@@ -113,7 +133,7 @@ export default function ProScreen() {
       ) : null}
 
       {pro.active ? (
-        <Pressable accessibilityRole="button" accessibilityLabel="Share phone code" onPress={() => void Share.share({ message })} style={{ alignSelf: 'center', padding: 8 }}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Share phone code" onPress={() => { if (shareBusyRef.current) return; shareBusyRef.current = true; void Share.share({ message }).then(() => { shareBusyRef.current = false; }, () => { shareBusyRef.current = false; }); }} style={{ alignSelf: 'center', padding: 8 }}>
           <Text style={{ color: c.muted }}>Phone code: {pro.device}</Text>
         </Pressable>
       ) : null}

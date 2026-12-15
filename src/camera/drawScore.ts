@@ -1,4 +1,5 @@
 import type { Chip, Moment, RotFact, ScoreModel } from '@/design/scoreModel';
+import { PAINTER_BAR_BOTTOM_MARGIN, barBounds, barFrameColour, painterBarFitScale, painterBottomMargin } from '@/design/scoreboardSize';
 import { broadcastColour, readableOn, shadeHex } from '@/design/themes';
 
 /**
@@ -27,8 +28,30 @@ function slanted(ctx: CanvasRenderingContext2D, x: number, y: number, w: number,
   ctx.closePath();
 }
 
+/**
+ * Fit `text` into `max` by SHRINKING the current font first (FAISAL,
+ * 2026-12-13: long names must fit — a name cut to "MOHAMMAD AMIRU…" is
+ * not fitting). The caller has just set ctx.font for this text and
+ * draws it immediately after, so scaling that font down here is the
+ * one systematic fix every layout gets. Only when the font would fall
+ * below a readable floor (38% of its size, never under 7px) does the
+ * old ellipsis take over, so a truly impossible slot still truncates
+ * instead of spilling over its neighbours.
+ */
 function fitText(ctx: CanvasRenderingContext2D, text: string, max: number): string {
-  if (ctx.measureText(text).width <= max) return text;
+  if (!(max > 0)) return '';
+  const w = ctx.measureText(text).width;
+  if (w <= max) return text;
+  const m = /^(italic\s+)?(\d+)\s+([\d.]+)px\s+(.*)$/.exec(ctx.font);
+  if (m) {
+    const size = parseFloat(m[3] ?? '0');
+    const floor = Math.max(7, size * 0.38);
+    const shrunk = Math.max(floor, (size * max) / w);
+    if (shrunk < size) {
+      ctx.font = `${m[1] ?? ''}${m[2]} ${String(Math.round(shrunk * 10) / 10)}px ${m[4]}`;
+      if (ctx.measureText(text).width <= max) return text;
+    }
+  }
   let t = text;
   while (t.length > 1 && ctx.measureText(`${t}…`).width > max) t = t.slice(0, -1);
   return `${t}…`;
@@ -54,7 +77,48 @@ function chip(ctx: CanvasRenderingContext2D, c: Chip, x: number, y: number, size
   return w;
 }
 
-export function drawScore(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasImageSource | null): void {
+/**
+ * The bar, fit-scaled about the frame's bottom-centre: the painters'
+ * widest design (Arrow) spans 1256 of the 1280 frame — far wider than
+ * the app-drawn bar this fallback replaces — so the raw drawing grew
+ * and clipped its badges, and Bara pushed it out of the frame entirely
+ * (FAISAL, 2026-12-11). painterBarFitScale normalises Normal to the
+ * app bar's 1100 span and caps every size at a safe 1224. Mirrors
+ * ScorePainter.kt.
+ */
+export function drawScore(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasImageSource | null, barScale = 1): void {
+  const fit = painterBarFitScale(barScale);
+  ctx.save();
+  ctx.translate(FRAME.w / 2, FRAME.h);
+  ctx.scale(fit, fit);
+  // Bottom edge on the shared line (see painterBottomMargin): the flip
+  // bar's geometry is the one the resting RN bar adopts exactly.
+  ctx.translate(-FRAME.w / 2, -FRAME.h + (PAINTER_BAR_BOTTOM_MARGIN - painterBottomMargin(m.layout)));
+  try {
+    // FAISAL, 2026-12-13: the FOUR/SIX/WICKET word flips inside the
+    // scoreboard's own score zone (per-layout flip zones below), at the
+    // bar's exact resting geometry — never a pill overlapping the bar.
+    drawScoreInner(ctx, m, logo);
+    // The free-hit gold frame / thriller red frame, stroked around the
+    // bar's own bounds exactly as the RN bar frames itself — present
+    // only while the model flag is, in this renderer too, so it can
+    // never linger past the delivery that clears it or vanish for a
+    // flip and return (FAISAL, 2026-12-13: the yellow box stuck).
+    const frame = barFrameColour(m);
+    if (frame) {
+      const b = barBounds(m.layout);
+      ctx.beginPath();
+      ctx.roundRect(b.x0 - 5, b.y0 - 5, b.x1 - b.x0 + 10, b.y1 - b.y0 + 10, 14);
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = frame;
+      ctx.stroke();
+    }
+  } finally {
+    ctx.restore();
+  }
+}
+
+function drawScoreInner(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasImageSource | null): void {
   // The TV bug has its own construction (round badges, black centre block, orange line).
   if (m.layout === 'tvbug') {
     drawTvBug(ctx, m);
@@ -400,7 +464,7 @@ if (m.event) {
   ctx.font = font(900, 44, true);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(m.event.label, zx + zw / 2, y0 + barH / 2 + 2);
+  ctx.fillText(fitText(ctx, m.event.label, zw - 16), zx + zw / 2, y0 + barH / 2 + 2);
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
 }
@@ -572,10 +636,25 @@ function flipZoneC(ctx: CanvasRenderingContext2D, x: number, y: number, w: numbe
   ctx.fill();
   ctx.restore();
   ctx.fillStyle = readableOn(ev.colour);
-  ctx.font = font(900, Math.min(54, h * 0.62), true);
+  // The word stays inside its zone, whatever the zone's width: WICKET
+  // in a narrow score block SHRINKS instead of truncating or spilling
+  // over the neighbouring segments (the flip must not move or cover
+  // anything — FAISAL, 2026-12-14, all-designs audit).
+  let wordSize = Math.min(54, h * 0.62);
+  ctx.font = font(900, wordSize, true);
+  const wordW = ctx.measureText(ev.label).width;
+  if (wordW > w - 16 && wordW > 0) {
+    wordSize *= (w - 16) / wordW;
+    ctx.font = font(900, wordSize, true);
+  }
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
+  ctx.clip();
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(ev.label, x + w / 2, y + h / 2 + 2);
+  ctx.fillText(ev.label, x + w / 2, y + h / 2);
+  ctx.restore();
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
 }
@@ -654,10 +733,13 @@ function ballDiscC(ctx: CanvasRenderingContext2D, c: Chip, cx: number, cy: numbe
   ctx.fillStyle = 'rgba(255,255,255,0.18)';
   ctx.fill();
   ctx.fillStyle = fg;
-  ctx.font = font(900, Math.max(10, r * 0.95));
+  // The label must live INSIDE its disc: "Nb+2" at the disc's nominal
+  // size is wider than the disc and bled over its neighbours (the
+  // overlapping-balls look). Shrink to the disc, never spill.
+  ctx.font = font(900, Math.max(7, r * 0.95));
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(c.label, cx, cy + 1);
+  ctx.fillText(fitText(ctx, c.label, r * 1.72), cx, cy + 1);
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
 }
@@ -763,7 +845,8 @@ function factLineC(ctx: CanvasRenderingContext2D, m: ScoreModel, slots: number, 
     ctx.font = font(800, size);
     const w = ctx.measureText(t).width;
     if (fx > x && fx + w > limitX) break;
-    factC(ctx, t, fx, baseline, size, labelC, valueC);
+    // Even the first fact must end by limitX (the bar's edge).
+    factC(ctx, fx + w > limitX ? fitText(ctx, t, Math.max(0, limitX - fx)) : t, fx, baseline, size, labelC, valueC);
     fx += w + 20;
   }
 }
@@ -966,19 +1049,24 @@ function drawGlassStack(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: Can
   rounded(ctx, 28, 558, 234, 120, 14);
   ctx.stroke();
   chromeC(ctx, 70, 220, 559);
+  disc3dC(ctx, 70, 592, 21, m.team.colour, m.team.short, logo);
   if (m.event) {
+    // Only the score line flips; logo + name chip stay (all-designs audit).
+    const teamChipC = broadcastColour(m.team.colour);
+    ctx.font = font(800, 17.5);
+    const teamFitted = fitText(ctx, m.team.name.toUpperCase(), 132);
+    const teamNameW = ctx.measureText(teamFitted).width;
+    ctx.fillStyle = teamChipC;
+    rounded(ctx, 96, 578, teamNameW + 18, 26, 13);
+    ctx.fill();
+    ctx.fillStyle = readableOn(teamChipC);
+    ctx.fillText(teamFitted, 105, 600);
     ctx.save();
     rounded(ctx, 36, 566, 218, 104, 12);
     ctx.clip();
-    flipZoneC(ctx, 36, 566, 218, 104, m.event);
+    flipZoneC(ctx, 36, 612, 218, 58, m.event);
     ctx.restore();
-    ctx.lineWidth = 1;
-    ctx.strokeStyle = 'rgba(255,255,255,0.25)';
-    rounded(ctx, 36, 566, 218, 104, 12);
-    ctx.stroke();
-    chromeC(ctx, 70, 220, 567);
   } else {
-    disc3dC(ctx, 70, 592, 21, m.team.colour, m.team.short, logo);
     // The batting side's name on a chip in its own colour, bold.
     const teamChipC = broadcastColour(m.team.colour);
     ctx.font = font(800, 17.5);
@@ -1790,7 +1878,7 @@ function drawVersus(ctx: CanvasRenderingContext2D, m: ScoreModel, _logo?: Canvas
     ctx.font = font(900, 40, true);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(m.event.label, 183, y + h / 2 + 2);
+    ctx.fillText(fitText(ctx, m.event.label, 270), 183, y + h / 2 + 2);
     ctx.textAlign = 'left';
     ctx.textBaseline = 'alphabetic';
   } else {
@@ -1993,22 +2081,25 @@ function drawEquation(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: Canva
   m.batters.forEach((b, i) => {
     const rowY = 594 + i * 30;
     if (b.onStrike) {
-      ctx.font = font(800, 18);
-      const nameW = ctx.measureText(b.name.toUpperCase()).width;
       ctx.font = font(900, 19);
       const runsW = ctx.measureText(String(b.runs)).width;
       ctx.font = font(600, 14);
       const ballsW = ctx.measureText(`(${b.balls})`).width;
+      ctx.font = font(800, 18);
+      // The pill ends before the centre block at 390: a long striker
+      // name shrinks instead of sliding underneath it.
+      const eqName = fitText(ctx, b.name.toUpperCase(), 380 - 140 - 20 - 7 - runsW - 7 - ballsW);
+      const nameW = ctx.measureText(eqName).width;
       const pillW = 20 + nameW + 7 + runsW + 7 + ballsW;
       rounded(ctx, 140, rowY - 19, pillW, 26, 13);
       ctx.fillStyle = p.bg;
       ctx.fill();
       let tx = 150;
-      ctx.font = font(800, 18);
+      // Font already fitted by fitText above — do not reset it here.
       ctx.fillStyle = '#FFFFFF';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'alphabetic';
-      ctx.fillText(b.name.toUpperCase(), tx, rowY);
+      ctx.fillText(eqName, tx, rowY);
       tx += nameW + 7;
       ctx.font = font(900, 19);
       ctx.fillText(String(b.runs), tx, rowY);
@@ -2125,20 +2216,9 @@ function drawProud(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasIm
   const line = chaseLineC(m);
   const y = 560;
   const h = 88;
-  // A FOUR or a SIX scrolls a band UNDERNEATH the bar first: the word
-  // repeated, left-aligned from x 250 so part of it hides behind the bar
-  // (the mid-scroll position the RN band passes through).
-  if (m.event && m.event.kind !== 'wicket') {
-    ctx.fillStyle = m.event.colour;
-    ctx.fillRect(-50, 552, 1380, 104);
-    ctx.fillStyle = readableOn(m.event.colour);
-    ctx.font = font(900, 44, true);
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(`${m.event.label} ${m.event.label} ${m.event.label} ${m.event.label} ${m.event.label}`, 250, 604);
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'alphabetic';
-  }
+  // FAISAL, 2026-12-14 (all-designs audit): no band beyond the bar —
+  // the animation must not grow the scoreboard. Every event flips the
+  // score plate below, inside the resting bar's exact bounds.
   // The bar: the light score plate left, the batters, the dark TARGET block,
   // the bowler on the bowling colour right.
   ctx.save();
@@ -2160,7 +2240,7 @@ function drawProud(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasIm
   ctx.fillRect(700, y, 128, h);
   // The light plate: score on white, "v opponent · venue" on a team-colour
   // strip under it. A wicket fills the plate with the wicket colour instead.
-  if (m.event && m.event.kind === 'wicket') {
+  if (m.event) {
     flipZoneC(ctx, 136, y, 216, h, m.event);
   } else {
     ctx.fillStyle = '#FFFFFF';
@@ -2313,7 +2393,7 @@ function drawTvBug(ctx: CanvasRenderingContext2D, m: ScoreModel): void {
     ctx.font = font(900, 52, true);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(m.event.label, centreX + centreW / 2, y0 + barH / 2 + 2);
+    ctx.fillText(fitText(ctx, m.event.label, centreW - 24), centreX + centreW / 2, y0 + barH / 2 + 2);
     ctx.textBaseline = 'alphabetic';
   } else {
     ctx.fillStyle = '#B9BEC9';
@@ -2346,9 +2426,12 @@ function drawTvBug(ctx: CanvasRenderingContext2D, m: ScoreModel): void {
     ctx.fillText(figures, bx + nameW + 10, y0 + 30);
   }
   let cx = bx;
-  const chips = m.chips.slice(-6);
-  chips.forEach((c, i) => {
-    const size = i === chips.length - 1 ? 32 : 30;
+  // Every ball of the over, shrinking to fit before the bowling badge
+  // (slice(-6) silently dropped the over's first balls with extras).
+  let chipSize = 30;
+  while (chipSize > 16 && chipsWidthC(ctx, m, chipSize) > x0 + w - 96 - bx) chipSize -= 2;
+  m.chips.forEach((c, i) => {
+    const size = i === m.chips.length - 1 ? chipSize + 2 : chipSize;
     cx += chip(ctx, c, cx, y0 + 44 - (size - 30) / 2, size) + 6;
   });
 
@@ -2427,7 +2510,7 @@ function drawPsl(ctx: CanvasRenderingContext2D, m: ScoreModel): void {
     ctx.font = font(900, 48, true);
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillText(m.event.label, mainX + 30, barTop + mainH / 2 + 2);
+    ctx.fillText(fitText(ctx, m.event.label, mainW - 60), mainX + 30, barTop + mainH / 2 + 2);
     ctx.textBaseline = 'alphabetic';
   } else {
     // The gloss sweep across the bar's face, clipped to its rounded shape.
@@ -2909,28 +2992,25 @@ function drawGlassMorph(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: Can
   ctx.lineWidth = 1;
   ctx.strokeStyle = 'rgba(255,255,255,0.15)';
   ctx.stroke();
-  // The score pane; the flip fills it, the glass rim stays.
+  // The score pane; only the score line flips — logo + name stay
+  // (all-designs audit), the glass rim stays.
+  rounded(ctx, 62, 554, 286, 84, 14);
+  ctx.fillStyle = 'rgba(255,255,255,0.13)';
+  ctx.fill();
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = 'rgba(255,255,255,0.32)';
+  ctx.stroke();
+  disc3dC(ctx, 102, 596, 27, m.team.colour, m.team.short, logo);
+  ctx.font = font(900, 12.5);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillText(fitText(ctx, m.team.name.toUpperCase(), 190), 142, 584);
   if (m.event) {
     ctx.save();
     rounded(ctx, 62, 554, 286, 84, 14);
     ctx.clip();
-    flipZoneC(ctx, 62, 554, 286, 84, m.event);
+    flipZoneC(ctx, 134, 588, 206, 44, m.event);
     ctx.restore();
-    rounded(ctx, 62, 554, 286, 84, 14);
-    ctx.lineWidth = 1;
-    ctx.strokeStyle = 'rgba(255,255,255,0.32)';
-    ctx.stroke();
   } else {
-    rounded(ctx, 62, 554, 286, 84, 14);
-    ctx.fillStyle = 'rgba(255,255,255,0.13)';
-    ctx.fill();
-    ctx.lineWidth = 1;
-    ctx.strokeStyle = 'rgba(255,255,255,0.32)';
-    ctx.stroke();
-    disc3dC(ctx, 102, 596, 27, m.team.colour, m.team.short, logo);
-    ctx.font = font(900, 12.5);
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillText(fitText(ctx, m.team.name.toUpperCase(), 190), 142, 584);
     ctx.font = font(900, 40);
     ctx.fillText(slashScore(m), 140, 624);
     const sw = ctx.measureText(slashScore(m)).width;
@@ -3306,10 +3386,11 @@ function drawBrutal(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasI
     brutalBlockC(ctx, 151, 536, 306, 90, m.event.colour);
     ctx.font = font(900, 42, true);
     ctx.textAlign = 'center';
+    const flipWord = fitText(ctx, m.event.label, 282);
     ctx.fillStyle = 'rgba(10,10,10,0.85)';
-    ctx.fillText(m.event.label, 304 + 3, 536 + 60 + 3);
+    ctx.fillText(flipWord, 304 + 3, 536 + 60 + 3);
     ctx.fillStyle = readableOn(m.event.colour);
-    ctx.fillText(m.event.label, 304, 536 + 60);
+    ctx.fillText(flipWord, 304, 536 + 60);
     ctx.textAlign = 'left';
   } else {
     brutalBlockC(ctx, 151, 536, 306, 90, tc);
@@ -3510,8 +3591,11 @@ function drawSlim(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasIma
     }
     ctx.font = font(b.onStrike ? 800 : 500, 16.5);
     ctx.fillStyle = p.text;
-    ctx.fillText(b.name.toUpperCase(), tx, 627);
-    tx += ctx.measureText(b.name.toUpperCase()).width;
+    // Each batter's name is budgeted so the line ends before the
+    // bowler divider at 900 (long names ran straight through it).
+    const slimName = fitText(ctx, b.name.toUpperCase(), 148);
+    ctx.fillText(slimName, tx, 627);
+    tx += ctx.measureText(slimName).width;
     if (b.onStrike) {
       ctx.fillText(' *', tx, 627);
       tx += ctx.measureText(' *').width;
@@ -3535,15 +3619,20 @@ function drawSlim(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasIma
     ctx.fillText(`  ${m.bowler.figures}`, bx, 627);
     bx += ctx.measureText(`  ${m.bowler.figures}`).width;
   }
-  m.chips.slice(-6).forEach((c, i) => {
-    ballDiscC(ctx, c, bx + 12 + 8 + i * 19, 619, 8, p);
+  const slimChips = m.chips.slice(-6);
+  const slimStep = slimChips.length > 1 ? Math.min(19, Math.max(13, (1172 - bx - 20) / (slimChips.length - 1))) : 19;
+  slimChips.forEach((c, i) => {
+    ballDiscC(ctx, c, bx + 20 + i * slimStep, 619, Math.min(8, slimStep / 2 - 1), p);
   });
-  // The fielding side: name and a miniature ring.
-  ctx.font = font(700, 13.5);
-  ctx.fillStyle = p.text;
-  ctx.textAlign = 'right';
-  ctx.fillText(fitText(ctx, m.opponentName.toUpperCase(), 130), 1180, 626);
-  ctx.textAlign = 'left';
+  // The fielding side: name and a miniature ring — the name only when
+  // the balls leave it room; the ring always stays.
+  if (bx + 20 + slimChips.length * slimStep < 1046) {
+    ctx.font = font(700, 13.5);
+    ctx.fillStyle = p.text;
+    ctx.textAlign = 'right';
+    ctx.fillText(fitText(ctx, m.opponentName.toUpperCase(), 130), 1180, 626);
+    ctx.textAlign = 'left';
+  }
   slimDiscC(ctx, 1208, 619, 14, m.opponentColour, m.opponent);
   // The facts whisper underneath — on their own slim off-white pill (audit
   // fix, 2026-12-09: the dark whisper text floated on the bare picture and
@@ -6727,7 +6816,7 @@ function drawArrow(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasIm
   }
   // Gold dividers.
   ctx.fillStyle = 'rgba(227,179,65,0.4)';
-  for (const dx of [344, 608, 892, 1012, 1068]) ctx.fillRect(dx, 586, 1, 76);
+  for (const dx of [344, 608, 868, 1012, 1068]) ctx.fillRect(dx, 586, 1, 76);
   // The batters.
   m.batters.forEach((b, i) => {
     const y = 610 + i * 38;
@@ -6742,7 +6831,7 @@ function drawArrow(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasIm
     }
     ctx.font = font(b.onStrike ? 900 : 600, 17);
     ctx.fillStyle = '#FFFFFF';
-    ctx.fillText(fitText(ctx, b.name.toUpperCase(), 150), 374, y);
+    ctx.fillText(fitText(ctx, b.name.toUpperCase(), 168), 374, y);
     ctx.font = font(600, 12.5);
     ctx.fillStyle = p.muted;
     ctx.textAlign = 'right';
@@ -6771,18 +6860,21 @@ function drawArrow(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasIm
   ctx.textAlign = 'center';
   ctx.fillText('THIS OVER', 750, 566);
   ctx.textAlign = 'left';
-  const shownChips = m.chips.slice(-6);
-  shownChips.forEach((c, i) => {
-    ballDiscC(ctx, c, 750 - (shownChips.length - 1) * 18.5 + i * 37, 628, 16, p);
+  // Every ball of the over (wides included), one row inside the zone.
+  const nChips = m.chips.length;
+  const spacing = nChips > 1 ? Math.min(37, 208 / (nChips - 1)) : 37;
+  const radius = Math.max(9, Math.min(16, spacing / 2 - 2));
+  m.chips.forEach((c, i) => {
+    ballDiscC(ctx, c, 750 - ((nChips - 1) * spacing) / 2 + i * spacing, 628, radius, p);
   });
   // The bowler block.
-  disc3dC(ctx, 916, 600, 10, oc, m.opponent);
-  ctx.font = font(800, 14.5);
+  disc3dC(ctx, 892, 600, 10, oc, m.opponent);
   ctx.fillStyle = '#FFFFFF';
-  ctx.fillText(fitText(ctx, (m.bowler?.name ?? m.opponentName).toUpperCase(), 72), 934, 608);
+  ctx.font = font(800, 15.5);
+  ctx.fillText(fitText(ctx, (m.bowler?.name ?? m.opponentName).toUpperCase(), 94), 910, 608);
   if (m.bowler) {
     ctx.font = font(900, 15);
-    ctx.fillText(m.bowler.figures, 904, 646);
+    ctx.fillText(m.bowler.figures, 880, 646);
   }
   // CRR + RRR cells.
   ctx.textAlign = 'center';
@@ -6799,22 +6891,27 @@ function drawArrow(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasIm
   ctx.fillStyle = '#FFFFFF';
   ctx.fillText(fitText(ctx, rrrValue, 40), 1094, 634);
   ctx.textAlign = 'left';
-  // The hanging Target tab.
+  // The hanging Target tab: grows with its text (a long toss line) but
+  // never past the bar's span; text shrinks to fit inside (FAISAL, 2026-12-11).
+  ctx.font = font(900, 16);
+  const hangTextW = ctx.measureText(hangText).width;
+  const hangW = Math.min(700, Math.max(164, hangTextW + 44));
+  const hangX = 750 - hangW / 2;
   ctx.beginPath();
-  ctx.moveTo(668, 678);
-  ctx.lineTo(832, 678);
-  ctx.lineTo(814, 704);
-  ctx.lineTo(686, 704);
+  ctx.moveTo(hangX, 678);
+  ctx.lineTo(hangX + hangW, 678);
+  ctx.lineTo(hangX + hangW - 18, 704);
+  ctx.lineTo(hangX + 18, 704);
   ctx.closePath();
   ctx.fillStyle = '#0A0F16';
   ctx.fill();
   ctx.lineWidth = 1.4;
   ctx.strokeStyle = gold;
   ctx.stroke();
-  ctx.font = font(900, 16);
+  if (hangTextW > hangW - 44 && hangTextW > 0) ctx.font = font(900, (16 * (hangW - 44)) / hangTextW);
   ctx.fillStyle = gold;
   ctx.textAlign = 'center';
-  ctx.fillText(fitText(ctx, hangText, 150), 750, 698);
+  ctx.fillText(fitText(ctx, hangText, hangW - 40), 750, 698);
   ctx.textAlign = 'left';
 }
 
@@ -7246,10 +7343,10 @@ function drawSwiss(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasIm
   disc3dC(ctx, 1190, 598, 24, m.opponentColour, m.opponent);
   // The rule between the rows.
   ctx.fillStyle = hair;
-  ctx.fillRect(62, 652, 1156, 1);
+  ctx.fillRect(62, 648, 1156, 1);
   // Bottom row: batters | bowler, black grotesque type.
   m.batters.forEach((b, i) => {
-    const y = 678 + i * 24;
+    const y = 670 + i * 20;
     ctx.font = font(b.onStrike ? 900 : 600, 15.5);
     ctx.fillStyle = '#111111';
     const nm = b.name.toUpperCase() + (b.onStrike ? ' *' : '');
@@ -7263,18 +7360,18 @@ function drawSwiss(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasIm
     ctx.fillText(`(${b.balls})`, 62 + nw + 10 + rw + 6, y);
   });
   ctx.fillStyle = hair;
-  ctx.fillRect(700, 662, 1, 30);
+  ctx.fillRect(700, 656, 1, 30);
   ctx.font = font(900, 8.5);
   ctx.fillStyle = '#E30613';
-  ctx.fillText('B O W L I N G', 716, 672);
+  ctx.fillText('B O W L I N G', 716, 666);
   ctx.font = font(800, 15.5);
   ctx.fillStyle = '#111111';
   const bn = (m.bowler?.name ?? m.opponentName).toUpperCase();
-  ctx.fillText(fitText(ctx, bn, 300), 716, 692);
+  ctx.fillText(fitText(ctx, bn, 300), 716, 688);
   if (m.bowler) {
     const bw = ctx.measureText(fitText(ctx, bn, 300)).width;
     ctx.font = font(900, 14.5);
-    ctx.fillText(m.bowler.figures, 716 + bw + 10, 692);
+    ctx.fillText(m.bowler.figures, 716 + bw + 10, 688);
   }
 }
 
@@ -7818,13 +7915,23 @@ function bowlerLineLegacyC(
   ink?: string,
   accent?: string,
   italic = false,
+  maxW = 0,
 ): number {
   const p = m.palette;
   const name = (m.bowler ? m.bowler.name : m.opponent).toUpperCase();
+  // With a width budget (the chips row owns the right end), the name
+  // shrinks to end before the figures instead of running under the
+  // balls (pills/ticker overlap, 2026-12-13 audit).
+  let figW = 0;
+  if (maxW > 0 && m.bowler) {
+    ctx.font = font(900, size, italic);
+    figW = ctx.measureText(` ${m.bowler.figures}`).width;
+  }
   ctx.font = font(700, size, italic);
   ctx.fillStyle = ink ?? p.text;
-  ctx.fillText(name, x, baseline);
-  let end = x + ctx.measureText(name).width;
+  const shown = maxW > 0 ? fitText(ctx, name, Math.max(30, maxW - figW)) : name;
+  ctx.fillText(shown, x, baseline);
+  let end = x + ctx.measureText(shown).width;
   if (m.bowler) {
     ctx.font = font(900, size, italic);
     ctx.fillStyle = accent ?? p.accent;
@@ -7836,16 +7943,28 @@ function bowlerLineLegacyC(
 }
 
 /** This over's chips right-aligned to end at rightX (top edge y). */
-function chipsRightC(ctx: CanvasRenderingContext2D, m: ScoreModel, rightX: number, y: number, size = 26): void {
-  const chips = m.chips;
-  if (!chips.length) return;
+function chipsWidthC(ctx: CanvasRenderingContext2D, m: ScoreModel, size: number): number {
+  if (!m.chips.length) return 0;
   ctx.font = font(900, size * 0.5);
-  const widths = chips.map((c) => Math.max(size, ctx.measureText(c.label).width + size * 0.5));
+  return m.chips.reduce((a, c) => a + Math.max(size, ctx.measureText(c.label).width + size * 0.5), 0) + (m.chips.length - 1) * 5;
+}
+
+function chipsRightC(ctx: CanvasRenderingContext2D, m: ScoreModel, rightX: number, y: number, size = 26, minX = 0): number {
+  const chips = m.chips;
+  if (!chips.length) return rightX;
+  // The row shrinks to its budget instead of marching left over the
+  // bowler's name when an over stretches with extras.
+  let eff = size;
+  while (eff > 14 && minX > 0 && chipsWidthC(ctx, m, eff) > rightX - minX) eff -= 2;
+  ctx.font = font(900, eff * 0.5);
+  const widths = chips.map((c) => Math.max(eff, ctx.measureText(c.label).width + eff * 0.5));
   let x = rightX - widths.reduce((a, b) => a + b, 0) - (chips.length - 1) * 5;
+  const left = x;
   chips.forEach((c, i) => {
-    chip(ctx, c, x, y, size);
-    x += (widths[i] ?? size) + 5;
+    chip(ctx, c, x, y + (size - eff) / 2, eff);
+    x += (widths[i] ?? eff) + 5;
   });
+  return left;
 }
 
 /** Floating capsules (Stadium / Neon Pills): team + score, batters, bowler + over —
@@ -7868,15 +7987,16 @@ function drawPills(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasIm
   ctx.lineWidth = 1.5;
   ctx.strokeStyle = p.panel;
   ctx.stroke();
+  legacyDiscC(ctx, 40 + 12 + 27, y0 + capH / 2, 27, tc, m.team.short, logo);
   const ev = m.event;
   if (ev) {
+    // Only the score+overs area flips; the logo disc stays (all-designs audit).
     ctx.save();
     rounded(ctx, 40, y0, cap1W, capH, capH / 2);
     ctx.clip();
-    flipZoneC(ctx, 40, y0, cap1W, capH, ev);
+    flipZoneC(ctx, 112, y0 + 8, cap1W - 80, capH - 16, ev);
     ctx.restore();
   } else {
-    legacyDiscC(ctx, 40 + 12 + 27, y0 + capH / 2, 27, tc, m.team.short, logo);
     ctx.fillStyle = p.text;
     ctx.font = font(900, 38);
     ctx.fillText(m.score, 40 + 12 + 54 + 12, y0 + 52);
@@ -7903,8 +8023,11 @@ function drawPills(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasIm
   ctx.lineWidth = 1.5;
   ctx.strokeStyle = p.panel;
   ctx.stroke();
-  bowlerLineLegacyC(ctx, m, cap3X + 22, y0 + 48, 18);
-  chipsRightC(ctx, m, FRAME.w - 56, y0 + capH / 2 - 14, 28);
+  let pillsChipSize = 28;
+  while (pillsChipSize > 18 && chipsWidthC(ctx, m, pillsChipSize) > cap3W - 250) pillsChipSize -= 2;
+  const pillsChipsW = chipsWidthC(ctx, m, pillsChipSize);
+  bowlerLineLegacyC(ctx, m, cap3X + 22, y0 + 48, 18, undefined, undefined, false, FRAME.w - 56 - pillsChipsW - 14 - (cap3X + 22));
+  chipsRightC(ctx, m, FRAME.w - 56, y0 + capH / 2 - 14, pillsChipSize, cap3X + 22);
 
   if (hasStrip) stripLegacyC(ctx, m, 40, y0 + capH + 6, FRAME.w - 80);
 }
@@ -7983,7 +8106,7 @@ function drawTicker(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasI
     ctx.font = font(b.onStrike ? 800 : 500, 20);
     ctx.fillStyle = p.text;
     const lead = b.onStrike ? '▸ ' : '';
-    const name = `${lead}${b.name.toUpperCase()} `;
+    const name = fitText(ctx, `${lead}${b.name.toUpperCase()} `, 252);
     ctx.fillText(name, px, base);
     px += ctx.measureText(name).width;
     ctx.font = font(900, 20);
@@ -7999,13 +8122,17 @@ function drawTicker(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasI
     ctx.font = font(700, 20);
     ctx.fillStyle = p.muted;
     const bn = m.bowler.name.toUpperCase();
-    ctx.fillText(bn, px, base);
-    px += ctx.measureText(bn).width;
+    ctx.font = font(900, 20);
+    const tickerFigW = ctx.measureText(` ${m.bowler.figures}`).width;
+    ctx.font = font(700, 20);
+    const bnShown = fitText(ctx, bn, Math.max(40, FRAME.w - 56 - chipsWidthC(ctx, m, 26) - 14 - px - tickerFigW));
+    ctx.fillText(bnShown, px, base);
+    px += ctx.measureText(bnShown).width;
     ctx.font = font(900, 20);
     ctx.fillStyle = p.accent;
     ctx.fillText(` ${m.bowler.figures}`, px, base);
   }
-  chipsRightC(ctx, m, FRAME.w - 56, y0 + 67 + 16, 26);
+  chipsRightC(ctx, m, FRAME.w - 56, y0 + 67 + 16, 26, px + 12);
 }
 
 /** One slanted segment of the Angled bar: a parallelogram leaning like the RN skew. */
@@ -8229,7 +8356,7 @@ function drawGlassBar(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: Canva
   ctx.fillRect(344, y0 + 10, 1.5, barH - 20);
   battersLegacyC(ctx, m, 368, 470, y0 + 35);
   ctx.fillRect(862, y0 + 10, 1.5, barH - 20);
-  bowlerLineLegacyC(ctx, m, 890, y0 + 36, 17);
+  bowlerLineLegacyC(ctx, m, 890, y0 + 36, 17, undefined, undefined, false, FRAME.w - 56 - 890);
   chipsRightC(ctx, m, FRAME.w - 56, y0 + 50, 26);
 
   if (hasStrip) stripLegacyC(ctx, m, 40, y0 + barH + 6, FRAME.w - 80);
@@ -8259,8 +8386,15 @@ function drawSplit(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasIm
   ctx.fill();
   ctx.restore();
 
+  if (logo) legacyDiscC(ctx, 40 + 20 + 24, y0 + 26, 24, tc, m.team.short, logo);
+  ctx.fillStyle = readableOn(tc);
+  ctx.globalAlpha = 0.92;
+  ctx.font = font(800, 16);
+  ctx.fillText(m.team.short.toUpperCase(), 62, y0 + 38);
+  ctx.globalAlpha = 1;
   const ev = m.event;
   if (ev) {
+    // Only the score line flips; logo + short stay (all-designs audit).
     ctx.save();
     ctx.beginPath();
     ctx.moveTo(40, y0);
@@ -8269,28 +8403,26 @@ function drawSplit(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasIm
     ctx.lineTo(40, y0 + barH);
     ctx.closePath();
     ctx.clip();
-    flipZoneC(ctx, 40, y0, leftW, barH, ev);
+    flipZoneC(ctx, 54, y0 + 48, leftW - 70, barH - 56, ev);
     ctx.restore();
   } else {
-    if (logo) legacyDiscC(ctx, 40 + 20 + 24, y0 + 26, 24, tc, m.team.short, logo);
-    ctx.fillStyle = readableOn(tc);
-    ctx.globalAlpha = 0.92;
-    ctx.font = font(800, 16);
-    ctx.fillText(m.team.short.toUpperCase(), 62, y0 + 68);
-    ctx.globalAlpha = 1;
     ctx.font = font(900, 40);
-    ctx.fillText(m.score, 62, y0 + 98);
+    ctx.fillText(fitText(ctx, m.score, leftW - 44), 62, y0 + 92);
   }
 
   // The dark half: batters + overs + the fact on the first line, bowler + over below.
   const rx = 40 + leftW + 26;
   let bx = rx;
   const base1 = y0 + 40;
+  const splitFact = factWindowC(m, 1)[0];
+  ctx.font = font(800, 20);
+  const splitFactW = splitFact ? Math.min(300, ctx.measureText(splitFact.text).width + 24) : 0;
+  const splitNameBudget = Math.max(120, (FRAME.w - 56 - splitFactW - rx - 110) / Math.max(1, m.batters.length));
   m.batters.forEach((b) => {
     ctx.font = font(b.onStrike ? 800 : 500, 20);
     ctx.fillStyle = p.text;
     const lead = b.onStrike ? '▸ ' : '';
-    const name = `${lead}${b.name.toUpperCase()} `;
+    const name = fitText(ctx, `${lead}${b.name.toUpperCase()} `, splitNameBudget);
     ctx.fillText(name, bx, base1);
     bx += ctx.measureText(name).width;
     ctx.font = font(900, 20);
@@ -8311,7 +8443,7 @@ function drawSplit(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasIm
     ctx.font = font(800, 20);
     ctx.fillStyle = fact.key === 'need' || fact.urgent ? p.accent : p.text;
     ctx.textAlign = 'right';
-    ctx.fillText(fact.text, FRAME.w - 56, base1);
+    ctx.fillText(fitText(ctx, fact.text, Math.max(60, FRAME.w - 56 - bx - 90)), FRAME.w - 56, base1);
     ctx.textAlign = 'left';
   }
   bowlerLineLegacyC(ctx, m, rx, y0 + 78, 17);
@@ -8328,7 +8460,7 @@ function drawStack(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasIm
   const x0 = 40;
   const headerH = 74;
   const bandH = 68;
-  const lowerH = 96;
+  const lowerH = 106;
   const cardH = headerH + bandH + lowerH;
   const y0 = FRAME.h - 28 - cardH;
   const tc = broadcastColour(m.team.colour);
@@ -8479,7 +8611,7 @@ function drawTab(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasImag
   ctx.fill();
   ctx.restore();
   battersLegacyC(ctx, m, 60, 700, y0 + tagH + 33);
-  bowlerLineLegacyC(ctx, m, 800, y0 + tagH + 30, 17);
+  bowlerLineLegacyC(ctx, m, 800, y0 + tagH + 30, 17, undefined, undefined, false, FRAME.w - 56 - 800);
   chipsRightC(ctx, m, FRAME.w - 56, y0 + tagH + 44, 26);
 
   // The tag.
@@ -8534,7 +8666,7 @@ function drawRibbon(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasI
   ctx.fillStyle = p.accent;
   ctx.fillRect(40, y0 + banH - 8 + plateH - 4, FRAME.w - 80, 4);
   battersLegacyC(ctx, m, 60, 700, y0 + banH - 8 + 40);
-  bowlerLineLegacyC(ctx, m, 800, y0 + banH - 8 + 36, 17);
+  bowlerLineLegacyC(ctx, m, 800, y0 + banH - 8 + 36, 17, undefined, undefined, false, FRAME.w - 56 - 800);
   chipsRightC(ctx, m, FRAME.w - 56, y0 + banH - 8 + 50, 26);
 
   // The banner: gold gradient, notch triangles at both ends.
@@ -8653,7 +8785,7 @@ function drawNeonLine(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: Canva
   }
   tx += scoreW + 110;
   battersLegacyC(ctx, m, tx, 400, y0 + 35);
-  bowlerLineLegacyC(ctx, m, 880, y0 + 33, 17);
+  bowlerLineLegacyC(ctx, m, 880, y0 + 33, 17, undefined, undefined, false, FRAME.w - 56 - 880);
   chipsRightC(ctx, m, FRAME.w - 56, y0 + 48, 26);
 
   if (hasStrip) stripLegacyC(ctx, m, 40, y0 + barH + 6, FRAME.w - 80);
@@ -8715,24 +8847,29 @@ function drawBlocks(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasI
   ctx.font = font(900, 30);
   ctx.fillText(oversText, tx + 16, y0 + 62);
   tx += oversTileW + 5;
-  // The two batters on panel tiles.
-  m.batters.forEach((b, i) => {
-    const line = `${b.name.toUpperCase()} ${b.runs} (${b.balls})`;
-    ctx.font = font(b.onStrike ? 800 : 600, 21);
-    const w = Math.max(195, ctx.measureText(line).width + 34);
-    tile(tx, w, p.panel, i === 0 || b.onStrike ? 'ON STRIKE' : 'BATTER', p.text);
-    ctx.fillStyle = p.text;
-    ctx.fillText(line, tx + 16, y0 + 58);
-    tx += w + 5;
-  });
-  // THIS OVER
+  // The two batters + THIS OVER share what is left of the frame: the
+  // tiles used to size to content and march off the right edge with
+  // long names (2026-12-13 audit: THIS OVER clipped by the frame).
+  // Batter lines shrink to their tile; chips shrink to theirs.
   ctx.font = font(900, 13);
   const chipsW = m.chips.reduce((a, c) => a + Math.max(26, ctx.measureText(c.label).width + 13), 0) + Math.max(0, m.chips.length - 1) * 5;
-  const overTileW = Math.max(195, chipsW + 34);
+  const restW = FRAME.w - 40 - tx;
+  const overTileW = Math.min(Math.max(170, chipsW + 34), Math.max(150, restW * 0.36));
+  const batterTileW = Math.max(150, (restW - overTileW - 10) / Math.max(1, m.batters.length));
+  m.batters.forEach((b, i) => {
+    const line = `${b.name.toUpperCase()} ${b.runs} (${b.balls})`;
+    tile(tx, batterTileW, p.panel, i === 0 || b.onStrike ? 'ON STRIKE' : 'BATTER', p.text);
+    ctx.fillStyle = p.text;
+    ctx.font = font(b.onStrike ? 800 : 600, 21);
+    ctx.fillText(fitText(ctx, line, batterTileW - 28), tx + 16, y0 + 58);
+    tx += batterTileW + 5;
+  });
   tile(tx, overTileW, p.bg, 'THIS OVER', p.text);
+  let chipSize = 26;
+  while (chipSize > 14 && chipsWidthC(ctx, m, chipSize) > overTileW - 28) chipSize -= 2;
   let cx = tx + 16;
   m.chips.forEach((c) => {
-    cx += chip(ctx, c, cx, y0 + 40, 26) + 5;
+    cx += chip(ctx, c, cx, y0 + 40 + (26 - chipSize) / 2, chipSize) + 5;
   });
 }
 
@@ -8749,7 +8886,7 @@ function drawBadge(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasIm
   const barX = discCx + discR - 40;
   shadowRect(ctx, barX, barY, FRAME.w - 40 - barX, barH, barH / 2, p.bg, 12, 6);
   battersLegacyC(ctx, m, barX + 56, 620, barY + 34);
-  bowlerLineLegacyC(ctx, m, 900, barY + 32, 17);
+  bowlerLineLegacyC(ctx, m, 900, barY + 32, 17, undefined, undefined, false, FRAME.w - 56 - 900);
   chipsRightC(ctx, m, FRAME.w - 56, barY + 46, 24);
 
   // The disc stands over the bar's left end.
@@ -8767,24 +8904,25 @@ function drawBadge(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasIm
   ctx.lineWidth = 5;
   ctx.strokeStyle = p.accent;
   ctx.stroke();
+  if (logo) {
+    legacyDiscC(ctx, discCx, discCy - 24, 30, tc, m.team.short, logo);
+  } else {
+    ctx.fillStyle = readableOn(tc);
+    ctx.font = font(800, 17);
+    ctx.textAlign = 'center';
+    ctx.fillText(m.team.short.toUpperCase(), discCx, discCy - 16);
+    ctx.textAlign = 'left';
+  }
   const ev = m.event;
   if (ev) {
+    // Only the score+overs half flips; the logo stays (all-designs audit).
     ctx.save();
     ctx.beginPath();
     ctx.arc(discCx, discCy, discR - 4, 0, Math.PI * 2);
     ctx.clip();
-    flipZoneC(ctx, discCx - discR, discCy - 24, discR * 2, 48, ev);
+    flipZoneC(ctx, discCx - 54, discCy + 4, 108, 44, ev);
     ctx.restore();
   } else {
-    if (logo) {
-      legacyDiscC(ctx, discCx, discCy - 24, 30, tc, m.team.short, logo);
-    } else {
-      ctx.fillStyle = readableOn(tc);
-      ctx.font = font(800, 17);
-      ctx.textAlign = 'center';
-      ctx.fillText(m.team.short.toUpperCase(), discCx, discCy - 16);
-      ctx.textAlign = 'left';
-    }
     ctx.fillStyle = readableOn(tc);
     ctx.font = font(900, 34);
     ctx.textAlign = 'center';
@@ -8921,7 +9059,7 @@ function drawLowerThird(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: Can
     ctx.fillText(`${m.overs} OV`, 68 + scoreW + 10, y0 + tagH + 54);
   }
   battersLegacyC(ctx, m, 68 + scoreW + 130, 380, y0 + tagH + 35);
-  bowlerLineLegacyC(ctx, m, 900, y0 + tagH + 33, 17);
+  bowlerLineLegacyC(ctx, m, 900, y0 + tagH + 33, 17, undefined, undefined, false, FRAME.w - 56 - 900);
   chipsRightC(ctx, m, FRAME.w - 56, y0 + tagH + 48, 26);
 
   // The dark tag over the plate's top-left.
@@ -9007,7 +9145,7 @@ function drawGradient(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: Canva
   }
   ctx.restore();
   battersLegacyC(ctx, m, sx + scoreW + 170, 380, y0 + 35);
-  bowlerLineLegacyC(ctx, m, 920, y0 + 33, 17);
+  bowlerLineLegacyC(ctx, m, 920, y0 + 33, 17, undefined, undefined, false, FRAME.w - 56 - 920);
   chipsRightC(ctx, m, FRAME.w - 56, y0 + 48, 26);
 
   if (hasStrip) stripLegacyC(ctx, m, 40, y0 + barH + 6, FRAME.w - 80);

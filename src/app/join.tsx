@@ -3,11 +3,13 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useRef, useState } from 'react';
-import { Pressable, StyleSheet, TextInput as RNTextInput, View, type TextInputInstance } from 'react-native';
+import { Pressable, StyleSheet, TextInput as RNTextInput, useWindowDimensions, View, type TextInputInstance } from 'react-native';
 import { joinTarget } from '@/team/joinTarget';
 import { useRole } from '@/store/role';
 import { useRecentJoins } from '@/team/recent';
 import { QrScanner } from '@/team/QrScanner';
+import { claimBack } from '@/ui/backClaim';
+import { useBackLayer } from '@/ui/useBackLayer';
 import { Screen } from '@/ui/kit';
 import { Text } from '@/ui/Text';
 import { radius, space, useColors } from '@/ui/tokens';
@@ -55,6 +57,14 @@ function TopBar({ title, onBack }: { title: string; onBack: () => void }) {
  */
 export default function Join() {
   const c = useColors();
+  const { width } = useWindowDimensions();
+  // Fixed 46/30 boxes totalled 321/345pt: on a 360pt phone (320pt inside
+  // the page padding) the second row overflowed and its end boxes were
+  // cut. Size both rows from the width actually available, capped at the
+  // design size on wider phones.
+  const available = Math.min(width, 720) - space(10);
+  const box6 = Math.max(28, Math.min(46, Math.floor((available - 9 * 5) / 6)));
+  const box10 = Math.max(18, Math.min(30, Math.floor((available - 5 * 9) / 10)));
   const [code, setCode] = useState('');
   const [scan, setScan] = useState(false);
   const [note, setNote] = useState<string | null>(null);
@@ -66,6 +76,28 @@ export default function Join() {
   const [sel, setSel] = useState({ start: 0, end: 0 });
   const inputRef = useRef<TextInputInstance>(null);
   const recent = useRecentJoins();
+  // One navigation out of this screen: Join/Rejoin/See-live/Back
+  // were all unclaimed, so a double tap (or Back-then-Join) replaced
+  // twice and the second replace hijacked wherever the first went.
+  const wentRef = useRef(false);
+  const claimNav = () => {
+    if (wentRef.current) return false;
+    wentRef.current = true;
+    return true;
+  };
+  // 43C: peek wentRef before claiming Back — claimBack() first ate
+  // the global claim when claimNav then refused (retry dead for 1 s),
+  // and claimNav first would eat the one navigation for good when
+  // claimBack refused. Neither claim is consumed on a refusal.
+  const goBack = () => { if (wentRef.current) return; if (!claimBack()) return; if (claimNav()) { if (router.canGoBack()) router.back(); else router.replace('/'); } }; // 51C: deep-linked join had no stack — Back claimed and did nothing
+  // 49C: hardware back eats once navigated, else peels the scan view
+  // with its TopBar claim, else pops as usual.
+  useBackLayer(() => {
+    if (wentRef.current) return true;
+    if (!scan) return false;
+    if (claimBack()) setScan(false);
+    return true;
+  });
   // The viewer role never joins for scoring — and never needs a code to watch —
   // so instead of this form it gets the no-code notice further down.
   const { role } = useRole();
@@ -84,7 +116,7 @@ export default function Join() {
       setNote('That code does not look right. The scoring code is all 16 letters — a shorter code is a watch code, and watching needs no code.');
       return;
     }
-    router.replace(to as never);
+    if (claimNav()) router.replace(to as never);
   };
 
   // The viewer face of this route: no code boxes, no scanner — watching needs
@@ -93,7 +125,7 @@ export default function Join() {
     return (
       <Screen>
         <StatusBar style="light" />
-        <TopBar title="Watch a Match" onBack={() => router.back()} />
+        <TopBar title="Watch a Match" onBack={goBack} />
         <View style={{ alignItems: 'center', paddingTop: space(7), gap: space(4) }}>
           <View style={{ width: 92, height: 92, borderRadius: 46, backgroundColor: '#E9EDF7', alignItems: 'center', justifyContent: 'center' }}>
             <Ionicons name="play-circle" size={46} color={TILE_NAVY} />
@@ -109,7 +141,7 @@ export default function Join() {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="See live matches"
-            onPress={() => router.replace('/viewer' as never)}
+            onPress={() => { if (claimNav()) router.replace('/viewer' as never); }}
             style={({ pressed }) => ({ minHeight: 54, borderRadius: radius.pill, overflow: 'hidden', opacity: pressed ? 0.85 : 1, shadowColor: '#000', shadowOpacity: 0.16, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 4 })}
           >
             <LinearGradient pointerEvents="none" colors={[c.primaryTop, c.primaryBottom]} style={StyleSheet.absoluteFill} />
@@ -128,7 +160,7 @@ export default function Join() {
       <Screen scroll={false}>
         {/* This screen's own top bar is navy, so the status bar reads light over it. */}
         <StatusBar style="light" />
-        <TopBar title="Scan QR Code" onBack={() => setScan(false)} />
+        <TopBar title="Scan QR Code" onBack={() => { if (claimBack()) setScan(false); }} />
         <View style={{ flex: 1, marginHorizontal: -space(5), marginBottom: -space(5) }}>
           <QrScanner fill onCode={go} onClose={() => setScan(false)} />
         </View>
@@ -163,7 +195,7 @@ export default function Join() {
   return (
     <Screen>
       <StatusBar style="light" />
-      <TopBar title="Enter Match Code" onBack={() => router.back()} />
+      <TopBar title="Enter Match Code" onBack={goBack} />
 
       <View style={{ alignItems: 'center', paddingTop: space(7), gap: space(4) }}>
         <View style={{ width: 92, height: 92, borderRadius: 46, backgroundColor: '#E9EDF7', alignItems: 'center', justifyContent: 'center' }}>
@@ -177,10 +209,10 @@ export default function Join() {
       {/* Segmented boxes in the real code shape; one hidden input does the typing. */}
       <Pressable accessibilityRole="button" accessibilityLabel="Match code boxes" onPress={() => inputRef.current?.focus()} style={{ alignItems: 'center', gap: space(3), paddingTop: space(6) }}>
         <View style={{ flexDirection: 'row', gap: 9 }}>
-          {Array.from({ length: 6 }, (_, i) => box(i, 46, 20))}
+          {Array.from({ length: 6 }, (_, i) => box(i, box6, box6 >= 44 ? 20 : 17))}
         </View>
         <View style={{ flexDirection: 'row', gap: 5 }}>
-          {Array.from({ length: 10 }, (_, i) => box(i + 6, 30, 15))}
+          {Array.from({ length: 10 }, (_, i) => box(i + 6, box10, box10 >= 29 ? 15 : 13))}
         </View>
         <RNTextInput
           ref={inputRef}
@@ -263,7 +295,7 @@ export default function Join() {
         <View style={{ marginTop: space(7), gap: space(1) }}>
           <Text style={{ fontWeight: '800', marginBottom: space(1) }}>Rejoin</Text>
           {recent.map((r) => (
-            <Pressable accessibilityRole="button" accessibilityLabel={`Rejoin ${r.title}`} key={r.code} onPress={() => router.replace(`/remote/${r.code}` as never)} style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 8 }}>
+            <Pressable accessibilityRole="button" accessibilityLabel={`Rejoin ${r.title}`} key={r.code} onPress={() => { if (claimNav()) router.replace(`/remote/${r.code}` as never); }} style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 8 }}>
               <Ionicons name="refresh-circle" size={24} color={c.primary} />
               <View style={{ flex: 1 }}>
                 <Text style={{ fontWeight: '700' }}>{r.title}</Text>

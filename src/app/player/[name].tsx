@@ -1,13 +1,15 @@
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Pressable, View } from 'react-native';
 import { battingAverage, economy, playerStats, strikeRate } from '@/engine/stats';
 import { mergeLinkedStats } from '@/engine/career';
 import { usePlayerLinks } from '@/team/playerLinks';
 import { PlayerVideos } from '@/scoring/PlayerVideos';
 import { stateOf, useMatches } from '@/store/matches';
+import { claimBack } from '@/ui/backClaim';
+import { useOpenClaim } from '@/ui/MatchCards';
 import { Empty, Screen, Segmented } from '@/ui/kit';
 import { Rise } from '@/ui/Motion';
 import { Text } from '@/ui/Text';
@@ -18,14 +20,34 @@ import { space, useColors } from '@/ui/tokens';
 const same = (a: string, b: string) => a.trim().replace(/\s+/g, ' ').toLowerCase() === b.trim().replace(/\s+/g, ' ').toLowerCase();
 
 /** One player across every match on this phone: their numbers, then their videos. */
-export default function Player() {
+function Player() {
   const { name: raw, match: fromMatch } = useLocalSearchParams<{ name: string; match?: string }>();
-  const name = decodeURIComponent(raw ?? '');
+  // 51C: a name carrying '%' ("100%") made decodeURIComponent throw and
+  // the whole screen land on the error boundary; keep the raw param then.
+  let name = raw ?? '';
+  try { name = decodeURIComponent(name); } catch { /* keep raw */ }
   const c = useColors();
+  const claimOpen = useOpenClaim(); // 34C: stats-card double-push
   const all = useMatches();
-  const goBack = () => (router.canGoBack() ? router.back() : router.replace('/'));
+  const goBack = () => { if (!claimBack()) return; if (router.canGoBack()) router.back(); else router.replace('/'); };
   // Opened from a match: that match first, with a switch to every match.
   const [scope, setScope] = useState<'match' | 'all'>(fromMatch ? 'match' : 'all');
+  // Locked while a PlayerVideos cut runs (its busyRef, reported
+  // synchronously): switching scope mid-cut changed matchId under the
+  // cut and landed its spinner/note under the other scope's list —
+  // the Batting/Bowling lock, one level up. The ref, not the state:
+  // a fast cut-then-switch beats the render that disables the switch.
+  const [videosBusy, setVideosBusy] = useState(false);
+  const videosBusyRef = useRef(false);
+  // Counted, not a plain flag: a cut outliving its PlayerVideos
+  // instance (player renamed mid-cut) releases after a remounted
+  // instance's cut has claimed, and must not unlock that cut.
+  const videosBusyCount = useRef(0);
+  const onVideosBusy = (busy: boolean) => {
+    videosBusyCount.current = Math.max(0, videosBusyCount.current + (busy ? 1 : -1));
+    videosBusyRef.current = videosBusyCount.current > 0;
+    setVideosBusy(videosBusyRef.current);
+  };
   const matchId = scope === 'match' ? fromMatch : undefined;
   const matches = useMemo(() => (matchId ? all.filter((m) => m.setup.id === matchId) : all), [all, matchId]);
   const links = usePlayerLinks();
@@ -75,7 +97,8 @@ export default function Player() {
           {fromMatch ? (
             <Segmented<'match' | 'all'>
               value={scope}
-              onChange={setScope}
+              disabled={videosBusy}
+              onChange={(v) => { if (!videosBusyRef.current) setScope(v); }}
               options={[
                 { value: 'match', label: 'This match' },
                 { value: 'all', label: 'All matches' },
@@ -110,13 +133,13 @@ export default function Player() {
         </LinearGradient>
       </Rise>
       <Rise i={1}>
-        <PlayerVideos name={s.name} {...(matchId ? { matchId } : {})} />
+        <PlayerVideos name={s.name} {...(matchId ? { matchId } : {})} onBusyChange={onVideosBusy} />
       </Rise>
       {/* His career stats as a shareable card (item 58). */}
       <Pressable
         accessibilityRole="button"
         accessibilityLabel="Share stats card"
-        onPress={() => router.push(`/player-card/${encodeURIComponent(s.name)}` as never)}
+        onPress={() => { if (claimOpen()) router.push(`/player-card/${encodeURIComponent(s.name)}` as never); }}
         style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: '#101B3A', borderRadius: 999, paddingVertical: 12 }}
       >
         <Ionicons name="share-social-outline" size={17} color="#FFC93C" />
@@ -126,4 +149,13 @@ export default function Player() {
       </View>
     </Screen>
   );
+}
+
+/**
+ * 44C: identity keying (see the other param screens): a param swap
+ * reuses this component, carrying the previous identity's state in.
+ */
+export default function PlayerRoute() {
+  const params = useLocalSearchParams<{ name?: string; match?: string }>();
+  return <Player key={`${params.name ?? ''}|${params.match ?? ''}`} />;
 }

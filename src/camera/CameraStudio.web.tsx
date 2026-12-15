@@ -3,11 +3,15 @@ import { router } from 'expo-router';
 import { failureText } from './failureText';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
+import { claimBack, markBack } from '@/ui/backClaim';
+import { OpenAbsorb } from '@/ui/Sheet';
 import { Text, TextInput } from '@/ui/Text';
 import { deliveries, scoreModel } from '@/design/scoreModel';
 import { useScoreboardSize } from '@/design/scoreboardSize';
 import { usePoll } from '@/live/poll';
+import { useBroadcastAds } from '@/store/broadcastAds';
 import { ScoringPanel } from '@/scoring/ScoringPanel';
+import { ScoreHeader } from '@/scoring/ScoreHeader';
 import { stateOf, type StoredMatch } from '@/store/matches';
 import { drawScore, FRAME } from './drawScore';
 import { OverlayCapture } from './OverlayCapture';
@@ -38,6 +42,19 @@ export function CameraStudio({ match }: { match: StoredMatch }) {
   const socket = useRef<WebSocket | null>(null);
   const recorder = useRef<MediaRecorder | null>(null);
   const wantLive = useRef(false);
+  // Go→Stop swap (36C): connecting flips the button to Stop live in the
+  // same spot at once, so a Go-live double tap stopped the live it just
+  // started. One shared 1 s claim; stamped 600 ms back at mount so the
+  // Open-camera double tap is eaten for the first 400 ms too.
+  const lastLiveTap = useRef(Number.POSITIVE_INFINITY); // until the mount stamp below (37C: 0 read as long ago)
+  // 38C: see CameraStudio — `if (!current)` never stamped past Infinity.
+  useEffect(() => { if (!Number.isFinite(lastLiveTap.current)) lastLiveTap.current = Date.now() - 600; }, []);
+  const claimLiveTap = () => {
+    const now = Date.now();
+    if (now - lastLiveTap.current < 1000) return false;
+    lastLiveTap.current = now;
+    return true;
+  };
   const retry = useRef<number | undefined>(undefined);
 
   const state = useMemo(() => stateOf(match), [match]);
@@ -46,12 +63,19 @@ export function CameraStudio({ match }: { match: StoredMatch }) {
   const ownPoll = usePoll(match.setup.id);
   const poll = ownPoll ?? match.poll ?? null;
   const boardSize = useScoreboardSize();
+  const adsState = useBroadcastAds();
   const model = useMemo(() => scoreModel(state, match.designId, match.teamColours, match.venue ?? null), [state, match.designId, match.teamColours, match.venue]);
   const modelRef = useRef(model);
   // The paint loop reads the latest scoreboard through this ref; sync it after render.
   useEffect(() => {
     modelRef.current = model;
   }, [model]);
+  // Same for the scoreboard size: the canvas fallback bar must honour
+  // Chhota/Bara (fit-capped) exactly like the captured picture does.
+  const boardFactorRef = useRef(boardSize.factor);
+  useEffect(() => {
+    boardFactorRef.current = boardSize.factor;
+  }, [boardSize.factor]);
   // The canvas fallback's flip window: the model's event describes the last ball
   // forever, so the fallback bar may only show it for a few seconds after the ball
   // that caused it — the same timing the RN bar applies itself.
@@ -175,7 +199,7 @@ export function CameraStudio({ match }: { match: StoredMatch }) {
       if (overlayImg.current) ctx.drawImage(overlayImg.current, 0, 0, FRAME.w, FRAME.h);
       else {
         const m = modelRef.current;
-        drawScore(ctx, now < flipUntil.current ? m : { ...m, event: null }, logoImg.current);
+        drawScore(ctx, now < flipUntil.current ? m : { ...m, event: null }, logoImg.current, boardFactorRef.current);
       }
       frame = requestAnimationFrame(draw);
     };
@@ -194,6 +218,10 @@ export function CameraStudio({ match }: { match: StoredMatch }) {
 
   const connect = (url: string) => {
     if (!canvas.current) return;
+    // One socket/recorder at a time: a reconnect racing a manual start used
+    // to leave two recorders sending into two sockets.
+    if (socket.current && socket.current.readyState <= WebSocket.OPEN) return;
+    window.clearTimeout(retry.current);
     setStatus({ kind: 'connecting' });
     const ws = new WebSocket(url);
     ws.binaryType = 'arraybuffer';
@@ -205,7 +233,16 @@ export function CameraStudio({ match }: { match: StoredMatch }) {
       const type = ['video/webm;codecs=vp8,opus', 'video/webm;codecs=vp9,opus', 'video/webm'].find((t) => MediaRecorder.isTypeSupported(t));
       const rec = new MediaRecorder(out, { ...(type ? { mimeType: type } : {}), videoBitsPerSecond: 4_500_000, audioBitsPerSecond: 128_000 });
       rec.ondataavailable = (e) => {
-        if (e.data.size > 0 && ws.readyState === WebSocket.OPEN) ws.send(e.data);
+        if (e.data.size === 0 || ws.readyState !== WebSocket.OPEN) return;
+        // Bounded send buffer: on a slow relay the socket queue otherwise
+        // grows without limit until the tab dies. Dropping a WebM chunk
+        // would corrupt the stream, so close and reconnect with a fresh
+        // recorder (the onclose retry below) instead.
+        if (ws.bufferedAmount > 8 * 1024 * 1024) {
+          try { ws.close(); } catch { /* already closing */ }
+          return;
+        }
+        ws.send(e.data);
       };
       rec.start(1000);
       recorder.current = rec;
@@ -220,6 +257,7 @@ export function CameraStudio({ match }: { match: StoredMatch }) {
       }
     };
     ws.onclose = (e) => {
+      if (socket.current !== ws) return; // stale socket from an older attempt
       stopRecorder();
       if (socket.current === ws) socket.current = null;
       if (e.code === 4001) {
@@ -238,15 +276,18 @@ export function CameraStudio({ match }: { match: StoredMatch }) {
   };
 
   const startLive = () => {
+    if (!claimLiveTap()) return;
     if (!relay) {
       setAskRelay(true);
       return;
     }
+    if (wantLive.current && socket.current) return;
     wantLive.current = true;
     connect(relay);
   };
 
   const stopLive = () => {
+    if (!claimLiveTap()) return;
     wantLive.current = false;
     window.clearTimeout(retry.current);
     stopRecorder();
@@ -275,7 +316,7 @@ export function CameraStudio({ match }: { match: StoredMatch }) {
   return (
     <View style={{ flex: 1, backgroundColor: '#000' }}>
       <video ref={video} playsInline muted autoPlay style={{ display: 'none' }} />
-      <OverlayCapture state={state} designId={match.designId} teamColours={match.teamColours} upright={false} onImage={onImage} poll={poll} barScale={boardSize.factor} />
+      <OverlayCapture state={state} designId={match.designId} teamColours={match.teamColours} upright={false} onImage={onImage} poll={poll} pollSpot={adsState.pollSpot} barScale={boardSize.factor} />
       <canvas
         ref={canvas}
         width={OUT.w}
@@ -290,7 +331,7 @@ export function CameraStudio({ match }: { match: StoredMatch }) {
       {/* Top bar (hidden while the split is open, like the phone's chrome) */}
       {!split ? (
       <View style={{ position: 'absolute', top: 10, left: 10, right: 10, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-        <Ctl label="←" onPress={() => router.back()} />
+        <Ctl label="←" onPress={() => { if (!claimBack()) return; if (router.canGoBack()) router.back(); else router.replace('/'); }} />
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: 'rgba(0,0,0,0.55)', paddingHorizontal: 12, paddingVertical: 7, borderRadius: 999 }}>
           <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: status.kind === 'live' ? '#FF3B30' : status.kind === 'connecting' ? '#FFCC00' : '#8E8E93' }} />
           <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 13 }}>
@@ -320,12 +361,13 @@ export function CameraStudio({ match }: { match: StoredMatch }) {
           <ScoringSplit match={match} state={state} streaming={live} onClose={() => setScoring(false)} />
         </View>
       ) : scoring ? (
-        <View style={{ position: 'absolute', ...panelStyle, backgroundColor: 'rgba(12,20,17,0.93)', borderTopLeftRadius: 20, borderTopRightRadius: 20 }}>
+        <View style={{ position: 'absolute', ...panelStyle, backgroundColor: '#F7F5EF', borderTopLeftRadius: 20, borderTopRightRadius: 20 }}>
           <ScrollView contentContainerStyle={{ padding: 14, gap: 10 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-              <Text style={{ color: '#ECF3EE', fontWeight: '900', fontSize: 18, flex: 1 }}>Scoring</Text>
-              <Ctl label="Hide ▾" onPress={() => setScoring(false)} />
+              <Text style={{ color: '#7A8699', fontWeight: '600', fontSize: 12, flex: 1 }}>Connected</Text>
+              <Ctl label="Hide ▾" onPress={() => { markBack(); setScoring(false); }} />
             </View>
+            <ScoreHeader match={match} state={state} compact />
             <ScoringPanel match={match} state={state} compact cameraOpen />
           </ScrollView>
         </View>
@@ -342,6 +384,9 @@ export function CameraStudio({ match }: { match: StoredMatch }) {
             <Text style={{ color: '#56645C' }}>Run Start-Live on the laptop and paste the code it shows (wss://…). Once is enough.</Text>
             <RelayInput
               onSave={(v) => {
+                // Stamp the live claim (36C): connecting swaps Go live
+                // to Stop live in the same spot behind this overlay.
+                lastLiveTap.current = Date.now();
                 saveRelay(v);
                 setRelay(v);
                 setAskRelay(false);
@@ -351,6 +396,7 @@ export function CameraStudio({ match }: { match: StoredMatch }) {
               onCancel={() => setAskRelay(false)}
             />
           </View>
+          <OpenAbsorb open />
         </View>
       ) : null}
     </View>

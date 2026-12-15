@@ -13,7 +13,8 @@ import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { Stack, router, type ErrorBoundaryProps } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
-import { AppState, Pressable, View } from 'react-native';
+import { AppState, BackHandler, Platform, Pressable, View } from 'react-native';
+import { cameraBackOwned, claimBack, runBackLayer } from '@/ui/backClaim';
 import { Text } from '@/ui/Text';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { allMatches, loadMatches } from '@/store/matches';
@@ -87,6 +88,63 @@ export default function RootLayout() {
   // app itself appears once they are in. The intro stays mounted in one place throughout.
   const ready = fontsLoaded || !!fontError;
 
+  // Plain-screen hardware back (48C, the residual 47C left after scoping
+  // the camera): Android back popped with no claim, so a fast second
+  // press popped the screen underneath too, and a press right after a
+  // sheet close / programmatic pop (markBack) was not eaten the way an
+  // in-screen Back tap is. One claim handler here covers every plain
+  // screen instead of a per-screen sweep. Registration order is the
+  // whole trick: RN calls handlers last-registered first, and Expo
+  // Router's NavigationContainer registers its own — this handler must
+  // sit on top of it. 51C: it registers at once AND re-registers a tick
+  // later (the tick covers whichever order the container's effect ran
+  // in), and re-runs when `ready` flips, because the Stack — and so the
+  // container — only mounts once the fonts land; the old per-pathname
+  // tick left a window on every navigation where the container's
+  // handler was on top and popped unclaimed, past the busy layer, and
+  // before the first navigation it could sit on top for good. Nothing
+  // in the handler is pathname-shaped any more, so it never needs
+  // re-registering for a navigation: the camera falls through by its
+  // noted ownership alone (50C) — the old /camera/ pathname exemption
+  // also exempted the camera route's match-not-found face (no studio
+  // mounted, nothing owning back), whose press the container popped
+  // unclaimed. A focused studio's guarded states (preparing, Adjust,
+  // scoring, modals) all arise after its focus effect notes ownership;
+  // before that, this handler's claim-and-pop is the same outcome its
+  // own handler gives. Modal sheets/dialogs still own Android back
+  // through onRequestClose (the native dialog takes the press before
+  // JS handlers). Nothing behind the screen returns false before
+  // claiming, so the system default (exit) is never eaten by a recent
+  // markBack. 49C, the per-screen sweep 42C flagged: the focused
+  // screen's registered back layer (useBackLayer) is asked before the
+  // pop, so a busy lock eats the press and a non-modal layer (wizard
+  // step, join scan view, viewer preview, selection mode) peels —
+  // exactly what the in-screen Back does. The layer is asked before
+  // canGoBack because a tab root (viewer preview, matches selection)
+  // has nothing behind it yet still has a layer to peel; the claim
+  // still sits after canGoBack, so exit is never eaten by a recent
+  // markBack.
+  useEffect(() => {
+    if (Platform.OS !== 'android') return undefined;
+    const handler = () => {
+      if (cameraBackOwned()) return false;
+      if (runBackLayer()) return true;
+      if (!router.canGoBack()) return false;
+      if (!claimBack()) return true;
+      router.back();
+      return true;
+    };
+    let sub = BackHandler.addEventListener('hardwareBackPress', handler);
+    const t = setTimeout(() => {
+      sub.remove();
+      sub = BackHandler.addEventListener('hardwareBackPress', handler);
+    }, 0);
+    return () => {
+      clearTimeout(t);
+      sub.remove();
+    };
+  }, [ready]);
+
   return (
     <SafeAreaProvider>
       {/* The app is light only (no dark mode), so the bar always takes dark icons. */}
@@ -105,7 +163,11 @@ export default function RootLayout() {
             <Pressable
               accessibilityLabel={canGoBack ? 'Back' : 'Home'}
               hitSlop={10}
-              onPress={() => (canGoBack ? router.back() : router.replace('/'))}
+              onPress={() => {
+                if (!claimBack()) return;
+                if (canGoBack) router.back();
+                else router.replace('/');
+              }}
               style={{ width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center', marginRight: 6 }}
             >
               <Ionicons name={canGoBack ? 'arrow-back' : 'home-outline'} size={22} color={c.text} />
@@ -119,42 +181,56 @@ export default function RootLayout() {
       >
         <Stack.Screen name="index" options={{ title: 'Cricket with Moosa', headerShown: false, animation: 'fade' }} />
         <Stack.Screen name="new" options={{ title: 'New match', headerShown: false, animation: 'fade' }} />
-        <Stack.Screen name="voice" options={{ title: 'My voice' }} />
-        <Stack.Screen name="privacy" options={{ title: 'Privacy policy' }} />
-        <Stack.Screen name="settings" options={{ title: 'Settings' }} />
+        <Stack.Screen name="voice" options={{ title: 'My voice', headerShown: false }} />
+        <Stack.Screen name="privacy" options={{ title: 'Privacy policy', headerShown: false }} />
+        <Stack.Screen name="settings" options={{ title: 'Settings', headerShown: false }} />
         <Stack.Screen name="videos" options={{ title: 'Videos', headerShown: false }} />
         <Stack.Screen name="design" options={{ title: 'Scoreboard design', headerShown: false, animation: 'fade' }} />
         <Stack.Screen name="join" options={{ title: 'Join', headerShown: false }} />
         <Stack.Screen name="authorize" options={{ headerShown: false, animation: 'none' }} />
-        <Stack.Screen name="stats" options={{ title: 'Player rankings' }} />
+        <Stack.Screen name="stats" options={{ title: 'Player rankings', headerShown: false }} />
         <Stack.Screen name="matches" options={{ title: 'Matches', headerShown: false, animation: 'fade' }} />
         <Stack.Screen name="future" options={{ title: 'Future Events', headerShown: false, animation: 'fade' }} />
         <Stack.Screen name="teams" options={{ title: 'Teams', headerShown: false, animation: 'fade' }} />
         <Stack.Screen name="teams/new" options={{ title: 'Create Team', headerShown: false, animation: 'fade' }} />
-        <Stack.Screen name="teams/[id]" options={{ title: 'Team' }} />
-        <Stack.Screen name="tournaments/new" options={{ title: 'New tournament' }} />
-        <Stack.Screen name="player/[name]" options={{ title: 'Player' }} />
-        <Stack.Screen name="pro" options={{ title: 'Pro' }} />
-        <Stack.Screen name="highlights/index" options={{ title: 'Highlights' }} />
+        <Stack.Screen name="teams/[id]" options={{ title: 'Team', headerShown: false }} />
+        <Stack.Screen name="tournaments/new" options={{ title: 'New tournament', headerShown: false }} />
+        <Stack.Screen name="player/[name]" options={{ title: 'Player', headerShown: false }} />
+        <Stack.Screen name="pro" options={{ title: 'Pro', headerShown: false }} />
+        <Stack.Screen name="highlights/index" options={{ title: 'Highlights', headerShown: false }} />
         <Stack.Screen name="tournaments/index" options={{ title: 'Tournaments', headerShown: false, animation: 'fade' }} />
         <Stack.Screen name="toss/[id]" options={{ title: 'Toss', headerShown: false, animation: 'fade' }} />
-        <Stack.Screen name="match/[id]" options={{ title: 'Scoring' }} />
-        <Stack.Screen name="live/[code]" options={{ title: 'Live' }} />
+        <Stack.Screen name="match/[id]" options={{ title: 'Scoring', headerShown: false }} />
+        <Stack.Screen name="live/[code]" options={{ title: 'Live', headerShown: false }} />
         <Stack.Screen name="overlay/[code]" options={{ headerShown: false, contentStyle: { backgroundColor: 'transparent' } }} />
-        <Stack.Screen name="remote/[code]" options={{ title: 'Join' }} />
+        <Stack.Screen name="remote/[code]" options={{ title: 'Join', headerShown: false }} />
         <Stack.Screen name="camera/[id]" options={{ headerShown: false }} />
-        <Stack.Screen name="scorecard/[id]" options={{ title: 'Scorecard' }} />
+        <Stack.Screen name="scorecard/[id]" options={{ title: 'Scorecard', headerShown: false }} />
         <Stack.Screen name="poster/[id]" options={{ title: 'Match Poster', headerShown: false }} />
-        <Stack.Screen name="edit/[id]" options={{ title: 'Edit match' }} />
-        <Stack.Screen name="players/[id]" options={{ title: 'Players' }} />
-        <Stack.Screen name="highlights/[id]" options={{ title: 'Highlights' }} />
-        <Stack.Screen name="tournaments/[id]" options={{ title: 'Tournament' }} />
+        <Stack.Screen name="edit/[id]" options={{ title: 'Edit match', headerShown: false }} />
+        <Stack.Screen name="players/[id]" options={{ title: 'Players', headerShown: false }} />
+        <Stack.Screen name="highlights/[id]" options={{ title: 'Highlights', headerShown: false }} />
+        <Stack.Screen name="tournaments/[id]" options={{ title: 'Tournament', headerShown: false }} />
         <Stack.Screen name="role" options={{ title: 'Choose your role', headerShown: false, animation: 'fade' }} />
         <Stack.Screen name="viewer/index" options={{ title: 'Watch', headerShown: false, animation: 'fade' }} />
         <Stack.Screen name="viewer/team" options={{ title: 'My Team', headerShown: false, animation: 'fade' }} />
         <Stack.Screen name="viewer/card" options={{ title: 'My Stats Card', headerShown: false, animation: 'fade' }} />
         <Stack.Screen name="directory/index" options={{ title: 'Tournaments', headerShown: false, animation: 'fade' }} />
         <Stack.Screen name="directory/[code]" options={{ title: 'Tournament', headerShown: false, animation: 'fade' }} />
+        {/* 50C: these two were in neither this list nor their own files,
+            so the native header (and its busy-bypassing back) showed
+            above their own title row, unlike every sibling screen. */}
+        <Stack.Screen name="team-sheet/[id]" options={{ title: 'Team sheet', headerShown: false, animation: 'fade' }} />
+        <Stack.Screen name="tournament-poster/[id]" options={{ title: 'Tournament Poster', headerShown: false, animation: 'fade' }} />
+        {/* 51C: every route is headerless HERE, in the layout — in-file
+            Stack.Screen options only apply once that return renders, so
+            a not-found/loading return without one (match/[id]) showed
+            the native header and its claim-only back above the screen's
+            own. These three were not listed at all. test-live keeps its
+            deliberate native header. */}
+        <Stack.Screen name="dashboard" options={{ title: 'Dashboard', headerShown: false, animation: 'fade' }} />
+        <Stack.Screen name="fixtures-poster/[id]" options={{ title: 'Fixtures Poster', headerShown: false, animation: 'fade' }} />
+        <Stack.Screen name="player-card/[name]" options={{ title: 'Player Card', headerShown: false, animation: 'fade' }} />
         <Stack.Screen name="test-live" options={{ title: 'Live test (laptop)' }} />
       </Stack>
       ) : (
@@ -188,7 +264,7 @@ export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
       <Pressable accessibilityRole="button" accessibilityLabel="Try again" onPress={() => void retry()} style={{ backgroundColor: c.primary, paddingHorizontal: 22, paddingVertical: 12, borderRadius: 999, marginTop: 8 }}>
         <Text style={{ color: c.onPrimary, fontWeight: '800' }}>Try again</Text>
       </Pressable>
-      <Pressable accessibilityRole="button" accessibilityLabel="Go to Home" onPress={() => router.replace('/')} style={{ paddingHorizontal: 22, paddingVertical: 10 }}>
+      <Pressable accessibilityRole="button" accessibilityLabel="Go to Home" onPress={() => { if (claimBack()) router.replace('/'); }} style={{ paddingHorizontal: 22, paddingVertical: 10 }}>
         <Text style={{ color: c.primary, fontWeight: '700' }}>Go to Home</Text>
       </Pressable>
     </View>

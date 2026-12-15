@@ -10,8 +10,11 @@ export function failureText(raw: string): string {
     const head = raw.split(':')[0]?.trim() ?? raw;
     return r.startsWith('camera did not open') ? `${head}. Close the app and open it again.` : head;
   }
-  if (/auth|403|401|forbidden|unauthori[sz]ed|key/.test(r)) return 'The stream key is wrong or old. Add a new key and try again.';
-  if (/timeout|timed out|refused|unreachable|network|host|dns|socket|broken pipe|reset|eof/.test(r)) {
+  // Phone-side failures must not blame the key/internet: the encoder or camera
+  // not starting is fixed by reopening the app, not by pasting a new key.
+  if (/camera|encoder|preview|lens|this phone/.test(r)) return 'The camera could not start on this phone. Close the app, open it again, then go live.';
+  if (/auth|403|401|forbidden|unauthori[sz]ed|key|ghalat/.test(r)) return 'The stream key is wrong or old. Add a new key and try again.';
+  if (/timeout|timed out|refused|unreachable|network|host|dns|socket|broken pipe|reset|eof|stalled|reconnect/.test(r)) {
     return 'Could not reach the server. Check your internet, then go live again.';
   }
   if (/endpoint|url|malformed|invalid/.test(r)) return 'The live address is not right. Check the stream key in settings.';
@@ -26,7 +29,18 @@ export function failureText(raw: string): string {
  */
 export function highlightsFailureText(raw: string): string {
   const r = raw.toLowerCase();
-  if (/recording not found|no such file|not found/.test(r)) return 'The recording file is missing from this phone.';
+  // ENOENT escaping the cutter is its output side (a missing input
+  // piece reads as "recording not found" — the cutter filters
+  // unreadable pieces before muxing): blaming a deleted recording
+  // sent the scorer looking for a file that is right there.
+  if (/enoent|no such file or directory/.test(r)) return 'This phone would not let the app save the video. Check free space, then try again.';
+  if (/recording not found|no such file|not found/.test(r)) return 'The recording file is not on this phone — it was deleted, or the recording never finished. Highlights can only be made on the camera phone where the match was recorded.';
+  // A full disk read as "try again": the scorer retried onto the
+  // same full storage and got the same line, with no word that
+  // freeing space is the fix.
+  if (/no space left|enospc|storage (is )?full|disk full|disk quota exceeded|edquot/.test(r)) return 'There is not enough free space on this phone to make the video. Delete some videos or files, then try again.';
+  if (/permission denied|eacces|operation not permitted|eperm|read-only file system|erofs|not a directory|enotdir|file name too long|enametoolong|too many levels of symbolic links|eloop/.test(r)) return 'This phone would not let the app save the video. Check free space, then try again.';
+  if (/nothing in those moments/.test(r)) return 'Those moments are not in the recording on this phone, so the video could not be made.';
   if (/no video in recording/.test(r)) return 'The recording has no video in it.';
   return 'Could not make the video. Please try again.';
 }

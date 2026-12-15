@@ -1,9 +1,10 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { PanResponder, Pressable, View } from 'react-native';
+import { PanResponder, Pressable, ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { markBack } from '@/ui/backClaim';
 import { Text } from '@/ui/Text';
-import { DEFAULT_GRADE, GRADE_KEYS, isNeutralGrade, type GradeValues } from './grade';
+import { GRADE_KEYS, isNeutralGrade, resetGrade, type GradeValues } from './grade';
 
 const NAVY = 'rgba(13,20,40,0.96)';
 const GOLD = '#FFC93C';
@@ -14,6 +15,8 @@ type GradeKey = (typeof GRADE_KEYS)[number];
 const TOOLS: { key: GradeKey; label: string; icon: keyof typeof Ionicons.glyphMap }[] = [
   { key: 'exposure', label: 'Exposure', icon: 'sunny-outline' },
   { key: 'brightness', label: 'Brightness', icon: 'sunny' },
+  { key: 'highlights', label: 'Highlights', icon: 'flash-outline' },
+  { key: 'shadows', label: 'Shadows', icon: 'moon-outline' },
   { key: 'contrast', label: 'Contrast', icon: 'contrast' },
   { key: 'saturation', label: 'Saturation', icon: 'color-palette-outline' },
   { key: 'warmth', label: 'Warmth', icon: 'thermometer-outline' },
@@ -35,21 +38,26 @@ interface Measurable {
   measureInWindow: (cb: (x: number, y: number, w: number, h: number) => void) => void;
 }
 
-function GradeScale({ value, onChange }: { value: number; onChange: (v: number) => void }) {
+function GradeScale({ label, value, disabled, onChange }: { label: string; value: number; disabled: boolean; onChange: (v: number) => void }) {
   const trackRef = useRef<Measurable | null>(null);
   const frame = useRef({ x: 0, w: 0 });
   // The responder is created once and must survive the re-render every value
   // change causes, so it calls the latest onChange through a ref.
   const onChangeRef = useRef(onChange);
+  const disabledRef = useRef(disabled);
   useEffect(() => {
     onChangeRef.current = onChange;
-  }, [onChange]);
+    disabledRef.current = disabled;
+  }, [onChange, disabled]);
   const measure = () => {
     trackRef.current?.measureInWindow((x, _y, w) => {
       frame.current = { x, w };
     });
   };
   const apply = (pageX: number) => {
+    // Locked: the scale is for looking at the value, not changing it. (The
+    // studio refuses locked changes too — this just keeps the drag inert.)
+    if (disabledRef.current) return;
     const { x, w } = frame.current;
     if (w <= 0) return;
     const fraction = Math.min(1, Math.max(0, (pageX - x) / w));
@@ -75,8 +83,12 @@ function GradeScale({ value, onChange }: { value: number; onChange: (v: number) 
   /* eslint-enable react-hooks/refs */
   const fill = (value + 100) / 200;
   return (
-    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, opacity: disabled ? 0.45 : 1 }}>
       <View
+        accessibilityRole="adjustable"
+        accessibilityLabel={`${label} slider`}
+        accessibilityState={{ disabled }}
+        accessibilityValue={{ min: -100, max: 100, now: value }}
         ref={(node) => {
           trackRef.current = node;
         }}
@@ -130,14 +142,23 @@ function GradeScale({ value, onChange }: { value: number; onChange: (v: number) 
  * `adjustOpen` flag and shows the clean picture above this panel, so nothing
  * distracts while grading. Closing it (the cross) brings every control back
  * exactly as it was; nothing about the stream changes either way.
+ *
+ * The Lock pill (FAISAL, 2026-12-12) freezes every adjustment: while locked the
+ * scale is dimmed and inert and Reset is disabled too — a locked look can only
+ * change after a deliberate unlock. Tools can still be tapped to SEE each value.
+ * The lock persists (see grade.ts), so it survives closing the panel and the app.
  */
 export function AdjustPanel({
   grade,
+  locked,
   onChange,
+  onToggleLock,
   onClose,
 }: {
   grade: GradeValues;
+  locked: boolean;
   onChange: (grade: GradeValues) => void;
+  onToggleLock: () => void;
   onClose: () => void;
 }) {
   const insets = useSafeAreaInsets();
@@ -165,11 +186,23 @@ export function AdjustPanel({
       <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 6 }}>
         <Ionicons name="options" size={19} color={GOLD} />
         <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 16, flex: 1, marginLeft: 8 }}>Adjust</Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={locked ? 'Unlock adjustments' : 'Lock adjustments'}
+          accessibilityState={{ selected: locked }}
+          onPress={onToggleLock}
+          style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 999, backgroundColor: locked ? GOLD : 'rgba(255,255,255,0.14)', opacity: pressed ? 0.7 : 1, marginRight: 10 })}
+        >
+          <Ionicons name={locked ? 'lock-closed' : 'lock-open-outline'} size={14} color={locked ? '#111' : '#FFF'} />
+          <Text style={{ color: locked ? '#111' : '#FFF', fontWeight: '800', fontSize: 12 }}>{locked ? 'Locked' : 'Lock'}</Text>
+        </Pressable>
         {!isNeutralGrade(grade) ? (
           <Pressable
             accessibilityLabel="Reset adjustments"
-            onPress={() => onChange({ ...DEFAULT_GRADE })}
-            style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 999, backgroundColor: 'rgba(255,255,255,0.14)', opacity: pressed ? 0.7 : 1, marginRight: 10 })}
+            accessibilityState={{ disabled: locked }}
+            disabled={locked}
+            onPress={() => onChange(resetGrade(grade, locked))}
+            style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 999, backgroundColor: 'rgba(255,255,255,0.14)', opacity: locked ? 0.35 : pressed ? 0.7 : 1, marginRight: 10 })}
           >
             <Ionicons name="refresh" size={14} color="#FFF" />
             <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 12 }}>Reset</Text>
@@ -177,7 +210,7 @@ export function AdjustPanel({
         ) : null}
         <Pressable
           accessibilityLabel="Close adjust"
-          onPress={onClose}
+          onPress={() => { markBack(); onClose(); }}
           hitSlop={8}
           style={({ pressed }) => ({ width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center', backgroundColor: RED, opacity: pressed ? 0.7 : 1 })}
         >
@@ -185,8 +218,12 @@ export function AdjustPanel({
         </Pressable>
       </View>
       {/* The tool row: icon, label under it; gold for the one being adjusted,
-          a small gold dot on any tool whose value is off neutral. */}
-      <View style={{ flexDirection: 'row' }}>
+          a small gold dot on any tool whose value is off neutral. Seven tools
+          now, so the row scrolls sideways on a narrow phone instead of
+          squeezing labels until they truncate; on a wide screen they spread
+          evenly across the panel. Tapping a tool while locked only shows its
+          value on the (inert) scale — it changes nothing. */}
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ flexGrow: 1 }}>
         {TOOLS.map((t) => {
           const active = t.key === selected;
           const colour = active ? GOLD : 'rgba(255,255,255,0.75)';
@@ -197,7 +234,7 @@ export function AdjustPanel({
               accessibilityLabel={t.label}
               accessibilityState={{ selected: active }}
               onPress={() => setSelected(t.key)}
-              style={({ pressed }) => ({ flex: 1, alignItems: 'center', paddingTop: 8, paddingBottom: 6, opacity: pressed ? 0.7 : 1 })}
+              style={({ pressed }) => ({ flex: 1, minWidth: 68, alignItems: 'center', paddingTop: 8, paddingBottom: 6, opacity: pressed ? 0.7 : 1 })}
             >
               <View>
                 <Ionicons name={t.icon} size={25} color={colour} />
@@ -205,15 +242,22 @@ export function AdjustPanel({
                   <View style={{ position: 'absolute', top: -3, right: -6, width: 7, height: 7, borderRadius: 4, backgroundColor: GOLD }} />
                 ) : null}
               </View>
-              <Text style={{ color: colour, fontWeight: active ? '800' : '600', fontSize: 11, marginTop: 5 }}>{t.label}</Text>
+              <Text numberOfLines={1} style={{ color: colour, fontWeight: active ? '800' : '600', fontSize: 11, marginTop: 5 }}>{t.label}</Text>
               <View style={{ marginTop: 5, height: 3, width: 26, borderRadius: 2, backgroundColor: active ? GOLD : 'transparent' }} />
             </Pressable>
           );
         })}
-      </View>
-      {/* The one scale, for the selected tool only. Keyed by tool so each tool
-          starts its drag from its own value, not the previous tool's. */}
-      <GradeScale key={tool.key} value={grade[tool.key]} onChange={(v) => onChange({ ...grade, [tool.key]: v })} />
+      </ScrollView>
+      {/* The one scale, for the selected tool only. Keyed by tool (and lock) so
+          each tool starts its drag from its own value, not the previous tool's,
+          and locking remounts it inert. */}
+      <GradeScale
+        key={`${tool.key}-${locked ? 'locked' : 'open'}`}
+        label={tool.label}
+        value={grade[tool.key]}
+        disabled={locked}
+        onChange={(v) => onChange({ ...grade, [tool.key]: v })}
+      />
     </View>
   );
 }

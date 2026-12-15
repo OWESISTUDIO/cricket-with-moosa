@@ -1,6 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Stack, router } from 'expo-router';
 import { Pressable, View } from 'react-native';
+import { claimBack } from '@/ui/backClaim';
 import { Card, Screen } from '@/ui/kit';
 import { Text } from '@/ui/Text';
 import { radius, space, useColors } from '@/ui/tokens';
@@ -25,7 +26,7 @@ const SECTIONS: { h: string; p: string[] }[] = [
     h: 'What YouTube and Facebook access is used for',
     p: [
       'YouTube (scope youtube): only to create a live broadcast on your channel when you press Live, connect the video to it, and end it when you stop.',
-      'Facebook (public_profile, publish_video, pages_show_list, pages_read_engagement, pages_manage_posts): to show your name and the Pages you manage so you can choose where to go live, to create the live video there, and to end it when you stop.',
+      'Facebook (public_profile, publish_video, pages_show_list, pages_read_engagement, pages_read_user_content, pages_manage_posts, pages_manage_engagement): to show your name and the Pages you manage so you can choose where to go live, to create the live video there and end it when you stop, and — only on the camera phone, never in the stream — to show the live\'s comments and let you reply to them.',
       'The app does not read your messages, friends, comments or other posts, does not post anything except the live video you start, and does not share or sell any data.',
       "The app's use of information received from Google APIs follows the Google API Services User Data Policy, including the Limited Use requirements.",
     ],
@@ -48,7 +49,7 @@ const SECTIONS: { h: string; p: string[] }[] = [
 /** Privacy policy and data deletion instructions (needed for Google and Meta verification). */
 export default function Privacy() {
   const c = useColors();
-  const goBack = () => (router.canGoBack() ? router.back() : router.replace('/'));
+  const goBack = () => { if (!claimBack()) return; if (router.canGoBack()) router.back(); else router.replace('/'); };
   return (
     <Screen>
       <Stack.Screen options={{ headerShown: false }} />

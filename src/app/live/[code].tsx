@@ -1,7 +1,9 @@
 import { Stack, router, useLocalSearchParams } from 'expo-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Ionicons } from '@expo/vector-icons';
 import { Linking, Platform, Pressable, Share, View } from 'react-native';
+import { claimBack } from '@/ui/backClaim';
+import { useBackLayer } from '@/ui/useBackLayer';
 import { Text } from '@/ui/Text';
 import { useLive } from '@/live/useLive';
 import { PollCard } from '@/live/PollCard';
@@ -18,6 +20,7 @@ import type { SnapshotHighlight } from '@/live/sync';
 import { winProbability } from '@/engine/winProb';
 import { MatchCentre, type CentreTab } from '@/scoring/MatchCentre';
 import { Card, Empty, LiveBadge, Loading, Screen, Segmented, TeamDot } from '@/ui/kit';
+import { useOpenClaim } from '@/ui/MatchCards';
 import { radius, space, useColors } from '@/ui/tokens';
 
 /** The app's navy (AppHeader, MatchCards) — the pre-start panel's header band. */
@@ -76,20 +79,32 @@ function DetailRow({
 }
 
 /** Anyone with the link: works in a browser and inside the app. */
-export default function LiveViewer() {
+function LiveViewer() {
   const { code } = useLocalSearchParams<{ code: string }>();
   const c = useColors();
   const live = useLive(code);
   const [tab, setTab] = useState<CentreTab>('overview');
   // Captured once per mount (lazy init) for the pre-start panel's Aaj/Kal day label.
   const [now] = useState(() => Date.now());
-  const goBack = () => (router.canGoBack() ? router.back() : router.replace('/'));
+  // One share at a time, Back locked while it runs: this Pressable
+  // had no claim at all, so a double tap opened two share sheets.
+  const shareBusyRef = useRef(false);
+  useBackLayer(() => shareBusyRef.current); // 49C: hardware back honours the same busy lock as in-screen Back
+  const [shareBusy, setShareBusy] = useState(false);
+  const claimOpen = useOpenClaim(); // 35C: Watch/moment external-open double tap
+  const goBack = () => { if (shareBusyRef.current) return; if (!claimBack()) return; if (router.canGoBack()) router.back(); else router.replace('/'); };
   // Viewer poll: this device's voter id, its remembered vote on the current poll,
   // and the way back to the host with a new vote.
   const voterId = useVoterId();
   const voteSender = usePollVoteSender(code);
   const pollId = live.status === 'live' ? live.snapshot.poll?.id : undefined;
   const [myVote, setMyVote] = useState<number | null>(null);
+  // Synchronous twin of myVote, keyed by poll: state lands after render,
+  // so tapping two options fast cast BOTH votes (the second overwriting
+  // the first on the host and in storage) despite vote-once. It also
+  // stops the remembered-vote load below from wiping a vote cast while
+  // that load was still in flight, which re-opened voting.
+  const votedPollRef = useRef<string | null>(null);
   // A new poll means a new vote: forget the old one while rendering (the documented
   // replacement for resetting it in an effect), then load this poll's remembered vote.
   const [prevPollId, setPrevPollId] = useState(pollId);
@@ -101,14 +116,17 @@ export default function LiveViewer() {
     if (!code || !pollId) return;
     let alive = true;
     void loadMyVote(code, pollId).then((v) => {
-      if (alive) setMyVote(v);
+      if (!alive || votedPollRef.current === pollId) return;
+      if (v !== null) votedPollRef.current = pollId;
+      setMyVote(v);
     });
     return () => {
       alive = false;
     };
   }, [code, pollId]);
   const castVote = (option: number) => {
-    if (!code || !pollId || !voterId || myVote !== null) return;
+    if (!code || !pollId || !voterId || myVote !== null || votedPollRef.current === pollId) return;
+    votedPollRef.current = pollId;
     setMyVote(option);
     void saveMyVote(code, pollId, option);
     voteSender.castVote(pollId, option, voterId);
@@ -198,14 +216,24 @@ export default function LiveViewer() {
       setEmbedStart(m.t ?? 0);
       if (Platform.OS === 'web') window.scrollTo({ top: 0, behavior: 'smooth' });
     } else {
-      void Linking.openURL(youTubeWatchUrl(ytId, m.t));
+      if (claimOpen()) void Linking.openURL(youTubeWatchUrl(ytId, m.t));
     }
   };
   // The viewer's WhatsApp share (item 90): score/result text with the
   // YouTube link when this match is streamed there, via the system sheet —
   // the same machinery the organizer's share uses.
-  const shareScore = () => {
-    void Share.share({ message: viewerShareText(state, liveUrl(code ?? ''), ytId ? (watch?.[0] ?? null) : null, snapshot.events) }).catch(() => undefined);
+  const shareScore = async () => {
+    if (shareBusyRef.current) return;
+    shareBusyRef.current = true;
+    setShareBusy(true);
+    try {
+      await Share.share({ message: viewerShareText(state, liveUrl(code ?? ''), ytId ? (watch?.[0] ?? null) : null, snapshot.events) });
+    } catch {
+      // Dismissed sheet; nothing to say.
+    } finally {
+      shareBusyRef.current = false;
+      setShareBusy(false);
+    }
   };
   // Before the first ball, an early viewer gets the pre-start panel (when and where the
   // match starts); the first ball retires it and the normal live view takes over.
@@ -214,7 +242,7 @@ export default function LiveViewer() {
     <Screen nav="matches">
       <Stack.Screen options={{ headerShown: false }} />
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: space(5), marginBottom: space(4) }}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Back" hitSlop={10} onPress={goBack} style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Back" hitSlop={10} disabled={shareBusy} onPress={goBack} style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
           <Ionicons name="arrow-back" size={24} color={c.text} />
         </Pressable>
         <Text style={{ color: c.text, fontSize: 26, fontWeight: '800', letterSpacing: -0.4 }} numberOfLines={1}>
@@ -305,13 +333,13 @@ export default function LiveViewer() {
       {watch && (watch[0] || watch[1]) ? (
         <View style={{ flexDirection: 'row', gap: space(2) }}>
           {watch[0] && !showPlayer ? (
-            <Pressable accessibilityRole="button" accessibilityLabel="Watch on YouTube" onPress={() => void Linking.openURL(watch[0])} style={({ pressed }) => ({ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 13, borderRadius: 999, backgroundColor: '#FF0000', opacity: pressed ? 0.85 : 1 })}>
+            <Pressable accessibilityRole="button" accessibilityLabel="Watch on YouTube" onPress={() => { if (claimOpen()) void Linking.openURL(watch[0]); }} style={({ pressed }) => ({ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 13, borderRadius: 999, backgroundColor: '#FF0000', opacity: pressed ? 0.85 : 1 })}>
               <Ionicons name="logo-youtube" size={18} color="#FFF" />
               <Text style={{ color: '#FFF', fontWeight: '800' }}>Watch on YouTube</Text>
             </Pressable>
           ) : null}
           {watch[1] ? (
-            <Pressable accessibilityRole="button" accessibilityLabel="Watch on Facebook" onPress={() => void Linking.openURL(watch[1])} style={({ pressed }) => ({ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 13, borderRadius: 999, backgroundColor: '#1877F2', opacity: pressed ? 0.85 : 1 })}>
+            <Pressable accessibilityRole="button" accessibilityLabel="Watch on Facebook" onPress={() => { if (claimOpen()) void Linking.openURL(watch[1]); }} style={({ pressed }) => ({ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 13, borderRadius: 999, backgroundColor: '#1877F2', opacity: pressed ? 0.85 : 1 })}>
               <Ionicons name="logo-facebook" size={18} color="#FFF" />
               <Text style={{ color: '#FFF', fontWeight: '800' }}>Watch on Facebook</Text>
             </Pressable>
@@ -320,7 +348,7 @@ export default function LiveViewer() {
       ) : null}
       {/* The viewer's own share (item 90): the score as a WhatsApp-ready
           message, with the YouTube link when the match is streamed there. */}
-      <Pressable accessibilityRole="button" accessibilityLabel={state.result ? 'Share result on WhatsApp' : 'Share score on WhatsApp'} onPress={shareScore} style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 12, borderRadius: 999, backgroundColor: '#1E7A4C', opacity: pressed ? 0.85 : 1 })}>
+      <Pressable accessibilityRole="button" accessibilityLabel={state.result ? 'Share result on WhatsApp' : 'Share score on WhatsApp'} disabled={shareBusy} onPress={() => void shareScore()} style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 12, borderRadius: 999, backgroundColor: '#1E7A4C', opacity: shareBusy ? 0.6 : pressed ? 0.85 : 1 })}>
         <Ionicons name="logo-whatsapp" size={18} color="#FFF" />
         <Text style={{ color: '#FFF', fontWeight: '800' }}>{state.result ? 'Share result on WhatsApp' : 'Share score on WhatsApp'}</Text>
       </Pressable>
@@ -465,4 +493,16 @@ export default function LiveViewer() {
       ) : null}
     </Screen>
   );
+}
+
+/**
+ * 44C: identity keying. A param swap reuses this route's component, so
+ * the previous identity's open sheets, drafts, busy claims and armed
+ * picks carried into the new one (43C keyed the panels inside the
+ * match/remote screens; the screens themselves were still unkeyed).
+ * Keying by the route param remounts clean on a swap and only then.
+ */
+export default function LiveViewerRoute() {
+  const params = useLocalSearchParams<{ code?: string }>();
+  return <LiveViewer key={params.code ?? ''} />;
 }

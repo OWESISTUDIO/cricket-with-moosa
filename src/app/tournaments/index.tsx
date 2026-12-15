@@ -6,6 +6,8 @@ import type { Tournament } from '@/engine/tournament';
 import { tournamentStatus, type TournamentStatus } from '@/home/sections';
 import { stateOf, useMatches, type StoredMatch } from '@/store/matches';
 import { useTournaments } from '@/store/tournaments';
+import { claimBack } from '@/ui/backClaim';
+import { useOpenClaim } from '@/ui/MatchCards';
 import { Button, Empty, Screen } from '@/ui/kit';
 import { Squish } from '@/ui/Motion';
 import { Text, TextInput } from '@/ui/Text';
@@ -64,12 +66,13 @@ function tournamentDates(t: Tournament, byId: Map<string, StoredMatch>): string 
 /** One tournament as the design's card: trophy, name, its real dates, status, View Details. */
 function TournamentCard({ t, status, dates }: { t: Tournament; status: TournamentStatus; dates: string }) {
   const c = useColors();
+  const claimOpen = useOpenClaim(); // 34C: card double-push
   const chip = CHIP[status];
   return (
     <Squish
       accessibilityRole="button"
       accessibilityLabel={`${t.name}, ${chip.label.toLowerCase()}`}
-      onPress={() => router.push(`/tournaments/${t.id}`)}
+      onPress={() => { if (claimOpen()) router.push(`/tournaments/${t.id}`); }}
       scaleTo={0.98}
       style={{ backgroundColor: c.surface, borderWidth: 1, borderColor: c.line, borderRadius: radius.lg, padding: space(4) }}
     >
@@ -109,6 +112,7 @@ function TournamentCard({ t, status, dates }: { t: Tournament; status: Tournamen
  */
 export default function Tournaments() {
   const c = useColors();
+  const claimOpen = useOpenClaim(); // 34C: Today/directory/New double-push
   const tournaments = useTournaments();
   const matches = useMatches();
   const [q, setQ] = useState('');
@@ -122,7 +126,7 @@ export default function Tournaments() {
   const rows = tournaments
     .map((t) => ({ t, status: tournamentStatus(t, stateFor), dates: tournamentDates(t, byId) }))
     .filter((r) => (filter === 'all' || r.status === filter) && (!needle || r.t.name.toLowerCase().includes(needle)));
-  const goBack = () => (router.canGoBack() ? router.back() : router.replace('/'));
+  const goBack = () => { if (!claimBack()) return; if (router.canGoBack()) router.back(); else router.replace('/'); };
 
   return (
     <Screen nav="tournaments">
@@ -134,7 +138,7 @@ export default function Tournaments() {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Today — organizer dashboard"
-          onPress={() => router.push('/dashboard' as never)}
+          onPress={() => { if (claimOpen()) router.push('/dashboard' as never); }}
           style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#101B3A', borderRadius: radius.pill, paddingHorizontal: 12, paddingVertical: 8, opacity: pressed ? 0.85 : 1 })}
         >
           <Ionicons name="today" size={15} color="#FFC93C" />
@@ -146,7 +150,7 @@ export default function Tournaments() {
       <Pressable
         accessibilityRole="button"
         accessibilityLabel="Public tournament directory"
-        onPress={() => router.push('/directory' as never)}
+        onPress={() => { if (claimOpen()) router.push('/directory' as never); }}
         style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 1, borderColor: c.line, backgroundColor: c.surface, borderRadius: radius.lg, paddingHorizontal: 14, paddingVertical: 11, marginBottom: space(3), opacity: pressed ? 0.85 : 1 })}
       >
         <Ionicons name="globe-outline" size={19} color="#B8860B" />
@@ -195,7 +199,7 @@ export default function Tournaments() {
           emoji="🏆"
           title="No tournaments yet"
           text="Start one from the red NEW card on Home."
-          action={<Button title="New tournament" onPress={() => router.push('/tournaments/new' as never)} />}
+          action={<Button title="New tournament" onPress={() => { if (claimOpen()) router.push('/tournaments/new' as never); }} />}
         />
       ) : rows.length ? (
         <View style={{ gap: space(3) }}>

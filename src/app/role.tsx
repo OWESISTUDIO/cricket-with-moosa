@@ -1,9 +1,11 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Stack, router } from 'expo-router';
+import { useRef } from 'react';
 import { Pressable, View } from 'react-native';
 import { Text } from '@/ui/Text';
 import { setRole, useRole } from '@/store/role';
 import { Screen } from '@/ui/kit';
+import { markBack } from '@/ui/backClaim';
 import { radius, space, useColors } from '@/ui/tokens';
 
 /**
@@ -15,8 +17,21 @@ import { radius, space, useColors } from '@/ui/tokens';
 export default function RoleChoice() {
   const c = useColors();
   const { role } = useRole();
+  // First tap wins: tapping Organizer then Viewer fast raced two
+  // setRole writes and two router.replace calls.
+  const pickingRef = useRef(false);
   const pick = async (r: 'organizer' | 'viewer') => {
-    await setRole(r);
+    if (pickingRef.current) return;
+    pickingRef.current = true;
+    try {
+      await setRole(r);
+    } catch {
+      // A failed save used to leave the claim held for good: both cards
+      // dead, no way off this screen but killing the app.
+      pickingRef.current = false;
+      return;
+    }
+    markBack(); // 35C: replace fallthrough to Back underneath
     router.replace('/');
   };
   const card = (r: 'organizer' | 'viewer', icon: keyof typeof Ionicons.glyphMap, title: string, sub: string) => (

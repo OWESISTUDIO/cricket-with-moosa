@@ -2,14 +2,17 @@ import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router, useLocalSearchParams } from 'expo-router';
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { Alert, FlatList, Pressable, StyleSheet, View } from 'react-native';
 import { allTeams, createTeam, getTeam, teamKey, updateTeam } from '@/team/teams';
 import { recordPlayerMove } from '@/team/playerLinks';
+import { unpublishTeamPage } from '@/live/teamPage';
 import { pickTeamLogo } from '@/team/logoPicker';
 import { DEFAULT_LOGO_KEYS, defaultLogoKey, defaultLogoValue, sanitizeLogoUrl, type DefaultLogoKey } from '@/team/teamLogo';
 import { logoImageSource } from '@/team/defaultLogos';
 import { readableOn, TEAM_COLOURS } from '@/design/themes';
+import { claimBack, markBack } from '@/ui/backClaim';
+import { useBackLayer } from '@/ui/useBackLayer';
 import { Card, Screen } from '@/ui/kit';
 import { ColorPicker } from '@/ui/ColorPicker';
 import { Text, TextInput } from '@/ui/Text';
@@ -27,7 +30,7 @@ const STEP_LABELS = ['Team Info', 'Logo', 'Players', 'Captain'] as const;
  * The screen itself never scrolls: each step fits the phone, and only the
  * player / captain lists scroll, inside their own area.
  */
-export default function TeamWizard() {
+function TeamWizard() {
   const c = useColors();
   const { id } = useLocalSearchParams<{ id?: string }>();
   const existing = id ? getTeam(id) : undefined;
@@ -41,15 +44,34 @@ export default function TeamWizard() {
   const [nameError, setNameError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // Synchronous twin of saving: a fast double tap created the team twice.
+  const savingRef = useRef(false);
+  // 49C: hardware back eats while saving, else steps the wizard back
+  // with the footer claim.
+  useBackLayer(() => {
+    if (savingRef.current) return true;
+    if (step === 0) return false;
+    if (claimBack()) setStep(step - 1);
+    return true;
+  });
 
   const logoSource = logoImageSource(logo);
   const chosenDefault = defaultLogoKey(logo);
 
+  // Plain Pressable, no Button guard: a fast double tap launched two
+  // gallery pickers, the second result overwriting the first pick.
+  const pickingLogoRef = useRef(false);
   const pickLogo = async () => {
-    const res = await pickTeamLogo();
-    if (res.ok) setLogo(res.uri);
-    else if (res.reason === 'denied') Alert.alert('Gallery permission', 'Allow gallery access in the phone settings to choose a team logo.');
-    else if (res.reason === 'failed') Alert.alert('Could not pick a logo', 'Try again.');
+    if (pickingLogoRef.current) return;
+    pickingLogoRef.current = true;
+    try {
+      const res = await pickTeamLogo();
+      if (res.ok) setLogo(res.uri);
+      else if (res.reason === 'denied') Alert.alert('Gallery permission', 'Allow gallery access in the phone settings to choose a team logo.', [{ text: 'OK', onPress: () => markBack() }]); // 35C
+      else if (res.reason === 'failed') Alert.alert('Could not pick a logo', 'Try again.', [{ text: 'OK', onPress: () => markBack() }]);
+    } finally {
+      pickingLogoRef.current = false;
+    }
   };
 
   const goLogo = () => {
@@ -62,6 +84,7 @@ export default function TeamWizard() {
       setNameError('A team with this name already exists.');
       return;
     }
+    if (!claimBack()) return;
     setNameError(null);
     setStep(1);
   };
@@ -89,8 +112,12 @@ export default function TeamWizard() {
     await recordPlayerMove(playerName, existing.name, target.name);
   };
 
+  // While saving, Back/captain are locked (below): leaving mid-save
+  // then the finishing router.back() popped the screen underneath,
+  // and a captain picked mid-save was silently not the one saved.
   const save = async () => {
-    if (saving) return;
+    if (savingRef.current || !claimBack()) return;
+    savingRef.current = true;
     setSaveError(null);
     setSaving(true);
     try {
@@ -103,11 +130,17 @@ export default function TeamWizard() {
         // The wizard has no keeper step (FAISAL's ruling): an existing keeper is kept as-is.
         wicketKeeper: existing?.wicketKeeper,
       };
-      if (existing) await updateTeam(existing.id, input);
-      else await createTeam(input);
-      router.back();
+      if (existing) {
+        await updateTeam(existing.id, input);
+        // A rename mints a new follower code: the old retained page
+        // (old code + old name) must not stay up beside the new one.
+        if (teamKey(existing.name) !== teamKey(input.name)) unpublishTeamPage(existing);
+      } else await createTeam(input);
+      markBack();
+      if (router.canGoBack()) router.back(); else router.replace('/teams' as never); // 51C: no-stack save left saving=true forever
     } catch (e) {
       setSaveError(e instanceof Error ? e.message : 'Could not save the team.');
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -118,7 +151,7 @@ export default function TeamWizard() {
 
         {/* Back + title, like the design: the title centred on the row. */}
         <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: space(4), marginBottom: space(2) }}>
-          <Pressable accessibilityRole="button" accessibilityLabel="Back" hitSlop={10} onPress={() => router.back()} style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Back" hitSlop={10} disabled={saving} onPress={() => { if (savingRef.current || !claimBack()) return; if (step > 0) setStep(step - 1); else if (router.canGoBack()) router.back(); else router.replace('/teams' as never); }} style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
             <Ionicons name="arrow-back" size={24} color={c.text} />
           </Pressable>
           <Text style={{ flex: 1, textAlign: 'center', color: c.text, fontSize: 21, fontWeight: '800' }}>{existing ? 'Edit Team' : 'Create Team'}</Text>
@@ -166,7 +199,7 @@ export default function TeamWizard() {
               }}
             />
           ) : (
-            <StepCaptain c={c} colour={colour} players={players} captain={captain} onCaptain={setCaptain} />
+            <StepCaptain c={c} colour={colour} players={players} captain={captain} disabled={saving} onCaptain={setCaptain} />
           )}
         </View>
 
@@ -177,14 +210,14 @@ export default function TeamWizard() {
         {/* Footer: Back + Next, as in the design — red Next, white Back. */}
         <View style={{ flexDirection: 'row', gap: 10 }}>
           {step > 0 ? (
-            <WizardButton title="Back" icon={<Ionicons name="chevron-back" size={18} color={c.text} />} onPress={() => setStep(step - 1)} style={{ flex: 1 }} />
+            <WizardButton title="Back" disabled={saving} icon={<Ionicons name="chevron-back" size={18} color={c.text} />} onPress={() => { if (!savingRef.current && claimBack()) setStep(step - 1); }} style={{ flex: 1 }} />
           ) : null}
           {step === 0 ? (
             <WizardButton title="Next" primary iconAfter={<Ionicons name="chevron-forward" size={18} color="#FFF" />} onPress={goLogo} style={{ flex: 1 }} />
           ) : step === 1 ? (
-            <WizardButton title="Next" primary iconAfter={<Ionicons name="chevron-forward" size={18} color="#FFF" />} onPress={() => setStep(2)} style={{ flex: 2 }} />
+            <WizardButton title="Next" primary iconAfter={<Ionicons name="chevron-forward" size={18} color="#FFF" />} onPress={() => { if (!savingRef.current && claimBack()) setStep(2); }} style={{ flex: 2 }} />
           ) : step === 2 ? (
-            <WizardButton title="Next" primary iconAfter={<Ionicons name="chevron-forward" size={18} color="#FFF" />} onPress={() => setStep(3)} style={{ flex: 2 }} />
+            <WizardButton title="Next" primary iconAfter={<Ionicons name="chevron-forward" size={18} color="#FFF" />} onPress={() => { if (!savingRef.current && claimBack()) setStep(3); }} style={{ flex: 2 }} />
           ) : (
             <WizardButton title={existing ? 'Save Team' : 'Create Team'} primary disabled={saving} onPress={() => void save()} style={{ flex: 2 }} />
           )}
@@ -479,6 +512,18 @@ function StepPlayers({
   const [editing, setEditing] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [moving, setMoving] = useState<string | null>(null);
+  // 49C: the move panel is the innermost layer — hardware back peels
+  // it (the Cancel-move tap's markBack) before the wizard step-back.
+  useBackLayer(() => {
+    if (!moving) return false;
+    markBack();
+    setMoving(null);
+    return true;
+  });
+  // 41C: instant-remove double tap — removing a player slides the
+  // next player's trash into the same spot, so the second tap removed
+  // a second player. One shared 400 ms stamp (see voice clips).
+  const lastRemoveAt = useRef(0);
 
   const commit = () => {
     const n = draft.trim();
@@ -493,7 +538,12 @@ function StepPlayers({
     if (editing !== null) {
       const old = players[editing];
       onPlayers(players.map((p, i) => (i === editing ? n : p)));
-      if (old && old !== n) onRename(old, n);
+      if (old && old !== n) {
+        onRename(old, n);
+        // 42C: the move panel held the old name — moving him then
+        // added the old name to the target as a ghost duplicate.
+        if (moving === old) setMoving(n);
+      }
       setEditing(null);
     } else {
       onPlayers([...players, n]);
@@ -503,8 +553,13 @@ function StepPlayers({
   };
 
   const remove = (i: number) => {
+    if (Date.now() - lastRemoveAt.current < 400) return;
+    lastRemoveAt.current = Date.now();
     const gone = players[i];
     onPlayers(players.filter((_, k) => k !== i), gone);
+    // 42C: the move panel outlived its player — moving a removed
+    // name resurrected him in the target team.
+    if (moving === gone) setMoving(null);
     if (editing === i) {
       setEditing(null);
       setDraft('');
@@ -584,15 +639,27 @@ function StepPlayers({
                 accessibilityRole="button"
                 accessibilityLabel={`Move ${moving} to ${t.name}`}
                 onPress={() => {
+                  // 42C: moving removes him from this list like the
+                  // trash does — share its stamp (the list slides up
+                  // under the second tap) and adjust the edit index
+                  // remove() already adjusts, or Save Player renamed
+                  // whoever slid into the edited spot.
+                  if (Date.now() - lastRemoveAt.current < 400) return;
+                  lastRemoveAt.current = Date.now();
+                  const idx = players.indexOf(moving);
                   onMove(moving, t.id);
                   setMoving(null);
+                  if (editing !== null && idx >= 0) {
+                    if (editing === idx) { setEditing(null); setDraft(''); }
+                    else if (idx < editing) setEditing(editing - 1);
+                  }
                 }}
                 style={{ backgroundColor: NAVY, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 7 }}
               >
                 <Text style={{ color: '#FFF', fontSize: 12.5, fontWeight: '700' }}>{t.name}</Text>
               </Pressable>
             ))}
-            <Pressable accessibilityRole="button" accessibilityLabel="Cancel move" onPress={() => setMoving(null)} style={{ borderRadius: 999, paddingHorizontal: 12, paddingVertical: 7, borderWidth: 1, borderColor: c.line }}>
+            <Pressable accessibilityRole="button" accessibilityLabel="Cancel move" onPress={() => { markBack(); setMoving(null); }} style={{ borderRadius: 999, paddingHorizontal: 12, paddingVertical: 7, borderWidth: 1, borderColor: c.line }}>
               <Text style={{ color: c.text, fontSize: 12.5, fontWeight: '700' }}>Cancel</Text>
             </Pressable>
           </View>
@@ -642,12 +709,14 @@ function StepCaptain({
   colour,
   players,
   captain,
+  disabled,
   onCaptain,
 }: {
   c: Colors;
   colour: string;
   players: string[];
   captain: string;
+  disabled?: boolean;
   onCaptain: (v: string) => void;
 }) {
   const row = (label: string, value: string, initial?: string) => {
@@ -657,7 +726,8 @@ function StepCaptain({
         key={value || '__none'}
         accessibilityRole="radio"
         accessibilityLabel={label}
-        accessibilityState={{ selected: on }}
+        accessibilityState={{ selected: on, disabled: !!disabled }}
+        disabled={disabled}
         onPress={() => onCaptain(value)}
         style={({ pressed }) => ({
           flexDirection: 'row',
@@ -713,4 +783,16 @@ function StepCaptain({
       )}
     </View>
   );
+}
+
+/**
+ * 44C: identity keying. A param swap reuses this route's component, so
+ * the previous identity's open sheets, drafts, busy claims and armed
+ * picks carried into the new one (43C keyed the panels inside the
+ * match/remote screens; the screens themselves were still unkeyed).
+ * Keying by the route param remounts clean on a swap and only then.
+ */
+export default function TeamWizardRoute() {
+  const params = useLocalSearchParams<{ id?: string }>();
+  return <TeamWizard key={params.id ?? ''} />;
 }

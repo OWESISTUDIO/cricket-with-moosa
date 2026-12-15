@@ -2,13 +2,16 @@ import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Pressable, Share, View } from 'react-native';
 import { summaryText, tossText } from '@/engine/summary';
 import { liveUrl } from '@/live/links';
 import { MatchCentre, type CentreTab } from '@/scoring/MatchCentre';
 import { ShareImageButton } from '@/scoring/ShareImage';
 import { stateOf, useMatch } from '@/store/matches';
+import { claimBack } from '@/ui/backClaim';
+import { useBackLayer } from '@/ui/useBackLayer';
+import { useOpenClaim } from '@/ui/MatchCards';
 import { Button, Card, Empty, Screen, Segmented } from '@/ui/kit';
 import { Text } from '@/ui/Text';
 import { space, useColors } from '@/ui/tokens';
@@ -17,13 +20,33 @@ import { space, useColors } from '@/ui/tokens';
 const STADIUM = require('../../../assets/images/stadium-blue.jpg') as number;
 
 /** Full scorecard from the phone's own record — works without internet. */
-export default function Scorecard() {
+function Scorecard() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const c = useColors();
+  const claimOpen = useOpenClaim(); // 34C: poster double-push
   const match = useMatch(id);
   const state = useMemo(() => (match ? stateOf(match) : null), [match]);
   const [tab, setTab] = useState<CentreTab>('scorecard');
-  const goBack = () => (router.canGoBack() ? router.back() : router.replace('/'));
+  // One text share at a time, Back locked while it runs (the
+  // highlights neighbour): voiding the promise released Button's
+  // claim at once, so a double tap opened two share sheets.
+  const shareBusyRef = useRef(false);
+  useBackLayer(() => shareBusyRef.current); // 49C: hardware back honours the same busy lock as in-screen Back
+  const [shareBusy, setShareBusy] = useState(false);
+  const goBack = () => { if (shareBusyRef.current) return; if (!claimBack()) return; if (router.canGoBack()) router.back(); else router.replace('/'); };
+  const sendText = async () => {
+    if (!state || shareBusyRef.current) return;
+    shareBusyRef.current = true;
+    setShareBusy(true);
+    try {
+      await Share.share({ message: summaryText(state) });
+    } catch {
+      // Dismissed sheet; nothing to say.
+    } finally {
+      shareBusyRef.current = false;
+      setShareBusy(false);
+    }
+  };
   if (!match || !state) {
     return (
       <Screen nav="matches">
@@ -45,7 +68,7 @@ export default function Scorecard() {
     <Screen nav="matches">
       <Stack.Screen options={{ headerShown: false }} />
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: space(5), marginBottom: space(4) }}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Back" hitSlop={10} onPress={goBack} style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Back" hitSlop={10} disabled={shareBusy} onPress={goBack} style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
           <Ionicons name="arrow-back" size={24} color={c.text} />
         </Pressable>
         <Text style={{ color: c.text, fontSize: 26, fontWeight: '800', letterSpacing: -0.4 }}>Scorecard</Text>
@@ -77,18 +100,30 @@ export default function Scorecard() {
                 title="Result poster"
                 tone="secondary"
                 icon={<Ionicons name="image" size={20} color={c.text} />}
-                onPress={() => router.push(`/poster/${match.setup.id}?kind=result`)}
+                onPress={() => { if (claimOpen()) router.push(`/poster/${match.setup.id}?kind=result`); }}
               />
             ) : null}
             <Button
               title="Send as text"
               tone="secondary"
               icon={<Ionicons name="logo-whatsapp" size={20} color={c.text} />}
-              onPress={() => void Share.share({ message: summaryText(state) }).catch(() => undefined)}
+              onPress={() => sendText()}
             />
           </View>
         </View>
       </View>
     </Screen>
   );
+}
+
+/**
+ * 44C: identity keying. A param swap reuses this route's component, so
+ * the previous identity's open sheets, drafts, busy claims and armed
+ * picks carried into the new one (43C keyed the panels inside the
+ * match/remote screens; the screens themselves were still unkeyed).
+ * Keying by the route param remounts clean on a swap and only then.
+ */
+export default function ScorecardRoute() {
+  const params = useLocalSearchParams<{ id?: string }>();
+  return <Scorecard key={params.id ?? ''} />;
 }

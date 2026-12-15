@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState, type ComponentRef } from 'react';
 import { Image, View } from 'react-native';
+import { LinearGradient } from 'expo-linear-gradient';
+import { graphicTheme } from './graphicTheme';
+import { graphicFont } from './GradientSurface';
 import { snapshot } from '@/ui/snapshot';
 import { ScoreBar } from '@/design/ScoreBar';
 import type { MatchState } from '@/engine/types';
@@ -9,7 +12,8 @@ import { GraphicView, type Graphic } from './Graphics';
 import type { BatsmanProfile } from '@/engine/profile';
 import { overlaySignature, sizeChanged } from './overlaySignature';
 import { PollOverlayCard, pollOverlayVisible } from './PollOverlayCard';
-import { scaledBarLayoutWidth } from '@/design/scoreboardSize';
+import { captureBarTransform } from '@/design/scoreboardSize';
+import { deliveries, scoreModel } from '@/design/scoreModel';
 
 /** A TV graphic shown on the live video, only when the scorer chooses. */
 export type { Graphic } from './Graphics';
@@ -29,15 +33,17 @@ export function OverlayCapture({
   onImage,
   quality = 1080,
   size = 'small',
-  graphic = null,
+  graphic: graphicProp = null,
   hideBar = false,
   badge,
-  ticker,
-  adImageUri,
+  ticker: tickerProp,
+  adImageUri: adImageUriProp,
   onAdImageError,
-  breakSlate,
-  poll = null,
-  sponsorBug = null,
+  breakSlate: breakSlateProp,
+  poll: pollProp = null,
+  pollSpot = null,
+  sponsorBug: sponsorBugProp = null,
+  replayPlaying = false,
   tournamentLogo = null,
   batterForm = null,
   pointsTable = null,
@@ -72,6 +78,8 @@ export function OverlayCapture({
    * a sponsor ad or the break slate, which take the whole frame.
    */
   poll?: PollSnapshot | null;
+  /** Poll centre fractions; null centres it on screen. */
+  pollSpot?: { x: number; y: number } | null;
   /**
    * The persistent sponsor logo (a TV channel-style bug): an image shown at a
    * fixed, tasteful size in one top corner of the picture, over everything
@@ -97,7 +105,26 @@ export function OverlayCapture({
    * the graphics, which keep the capture's own geometry.
    */
   barScale?: number;
+  /**
+   * A replay is playing over the picture: the frame is the replay's alone (plus
+   * its REPLAY badge). A graphic, poll, ticker, sponsor bug, sponsor image ad
+   * or break slate left on air must not cover it (FAISAL, 2026-12-11:
+   * scorecard over the replay; the break-highlights reel likewise played
+   * under its own slate) — they are held back here, in the capture only, so
+   * the scorer's on-air state is untouched and everything returns by itself
+   * when the replay ends.
+   */
+  replayPlaying?: boolean;
 }) {
+  const graphic = replayPlaying ? null : graphicProp;
+  const adImageUri = replayPlaying ? null : adImageUriProp;
+  const breakSlate = replayPlaying ? null : breakSlateProp;
+  // Item 6: ticker, badge, break slate and poll follow the selected
+  // scorecard design's family, like the graphics themselves.
+  const theme = graphicTheme(designId);
+  const ticker = replayPlaying ? null : tickerProp;
+  const poll = replayPlaying ? null : pollProp;
+  const sponsorBug = replayPlaying ? null : sponsorBugProp;
   const frame = useRef<ComponentRef<typeof View>>(null);
   const turn = useRef(0);
   // The bar is drawn in a frame the stream's shape and captured at the stream's size. A bigger
@@ -110,6 +137,7 @@ export function OverlayCapture({
 
   // A graphic is laid out at its natural size, then scaled to fit the frame (and grown if small).
   const [measured, setMeasured] = useState<{ g: Graphic; w: number; h: number } | null>(null);
+  const [pollMeasured, setPollMeasured] = useState<{ w: number; h: number } | null>(null);
   const [loadedImage, setLoadedImage] = useState<string | null>(null);
   // A sponsor image that failed to load is skipped, never waited on: the overlay is
   // captured without it instead of stalling until an error callback clears the ad.
@@ -138,6 +166,24 @@ export function OverlayCapture({
   // eslint-disable-next-line react-hooks/purity -- wall-clock grace check, like OwnerLivePanel's freshness flag.
   const pollVisible = !breakSlate && !adShown ? pollOverlayVisible(poll, Date.now()) : false;
   const pollSig = pollVisible && poll ? JSON.stringify(poll) : null;
+  // The poll card is laid out 1150 wide; scale it into the frame (the Medium
+  // frame is only 960 wide, which clipped its right side and pushed its
+  // heading off the top — FAISAL, 2026-12-10), reserving room for the score
+  // bar and its raised tab beneath it.
+  // The poll card is laid out at the frame's own width (FAISAL, 2026-12-14:
+  // its right side ran off screen — a fixed 1150 card scaled by transform
+  // did not stay inside narrower frames). Width fits by construction;
+  // only height may still scale it down.
+  const pollWidth = upright ? Math.min(1150, w - 72) : Math.min(760, w - 72);
+  const pollFit = pollMeasured
+    ? Math.min(1, Math.max(120, h - 48 - 24 - 170) / pollMeasured.h)
+    : 1;
+  // The resting bar adopts the flip (animation) bar's exact geometry —
+  // span, height and bottom edge — at every size setting and in both
+  // capture frames, so a FOUR/SIX/WICKET flip never changes the bar's
+  // size by a pixel (FAISAL, 2026-12-11: "jitna animation ke waqt hota
+  // hai, wohi kar do — zyada bada na kar do").
+  const barT = captureBarTransform(w, h, barScale, upright);
   const bugShown = !breakSlate && !adShown ? sponsorBug : null;
   const bugSig = bugShown ? `${bugShown.uri}|${bugShown.corner}` : null;
   const tLogoShown = tournamentLogo && (graphic === 'card' || graphic === 'summary') ? tournamentLogo : null;
@@ -150,6 +196,39 @@ export function OverlayCapture({
   // sees the strip glide in, rest, and glide away again every few seconds. The
   // captures ride the same signature gate as a score change; nothing is captured
   // while the ticker is off.
+  // The FOUR/SIX/WICKET word rides INSIDE this captured picture, in the
+  // score's own slot (ScoreBar stillFlip) — never measured onto the
+  // picture afterwards by the native painter, which landed it below the
+  // score (FAISAL, 2026-12-14: "jahan score dikhata ho wese hi ye
+  // dikhao uski jagah per kuch der kelye phir score ajaynge"). A new
+  // ball that makes an event holds the word still for the flip window;
+  // then the score is re-captured and returns by itself.
+  const ballCount = deliveries(state);
+  const [flipBall, setFlipBall] = useState<number | null>(null);
+  const seenBalls = useRef(ballCount);
+  // A new ball is an external event; starting its flip window is the same
+  // intentional sync ScoreBar's useBarEvents does.
+  /* eslint-disable react-hooks/set-state-in-effect */
+  useEffect(() => {
+    if (ballCount === seenBalls.current) return;
+    const forward = ballCount > seenBalls.current;
+    seenBalls.current = ballCount;
+    if (!forward) {
+      setFlipBall(null); // undo ends the moment at once
+      return;
+    }
+    if (!scoreModel(state, designId, teamColours).event) {
+      setFlipBall(null);
+      return;
+    }
+    setFlipBall(ballCount);
+    const t = setTimeout(() => setFlipBall((f) => (f === ballCount ? null : f)), 2300);
+    return () => clearTimeout(t);
+    // Only a new ball may start the window; state is read from that render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ballCount]);
+  /* eslint-enable react-hooks/set-state-in-effect */
+  const flipShown = flipBall === ballCount && flipBall !== null;
   const [tickerPhase, setTickerPhase] = useState(0);
   const tickerText = ticker?.text;
   useEffect(() => {
@@ -160,6 +239,7 @@ export function OverlayCapture({
 
   useEffect(() => {
     if (graphic && !natural) return; // wait until the graphic has been measured
+    if (pollVisible && !graphic && !pollMeasured) return; // wait until the poll card has been measured
     if (adShown && loadedImage !== adShown) return;
     const signature = overlaySignature({
       state,
@@ -180,13 +260,14 @@ export function OverlayCapture({
       adLoaded: !adShown || loadedImage === adShown,
       breakTitle: breakSlate?.title,
       breakScore: breakSlate?.score,
-      pollSig,
+      pollSig: pollSig ? `${pollSig}|${pollFit.toFixed(3)}|${pollSpot ? `${pollSpot.x.toFixed(3)},${pollSpot.y.toFixed(3)}` : 'centre'}` : null,
       bugSig,
       tLogo: tLogoShown,
       formSig,
       tableSig,
       profileSig,
       barScale,
+      flipShown,
     });
     // Nothing the frame shows actually changed: skip the snapshot. The signature is
     // only marked captured when a snapshot is delivered below, never when one is
@@ -212,7 +293,7 @@ export function OverlayCapture({
       turn.current += 1;
       clearTimeout(t);
     };
-  }, [state, designId, teamColours, upright, w, h, scale, graphic, natural, hideBar, badge, ticker?.text, ticker?.pos, ticker?.spot, tickerPhase, adShown, loadedImage, breakSlate?.title, breakSlate?.score, pollSig, bugSig, tLogoShown, formSig, tableSig, profileSig, barScale]);
+  }, [state, designId, teamColours, upright, w, h, scale, graphic, natural, hideBar, badge, ticker?.text, ticker?.pos, ticker?.spot, tickerPhase, adShown, loadedImage, breakSlate?.title, breakSlate?.score, pollSig, pollFit, pollSpot, pollVisible, pollMeasured, bugSig, tLogoShown, formSig, tableSig, profileSig, barScale, flipShown]);
 
   // The loop's still for this phase: entering slides from the left and fades in,
   // leaving slides to the right and fades out; the two middle phases hold it still.
@@ -223,14 +304,16 @@ export function OverlayCapture({
         ? { opacity: 0, transform: [{ translateX: 26 }] }
         : { opacity: 1, transform: [{ translateX: 0 }] };
   const tickerNode = ticker?.text ? (
-    <View
+    <LinearGradient
+      colors={theme.bodyGradient}
+      start={{ x: 0, y: 0 }}
+      end={{ x: 1, y: 0 }}
       style={{
         flexDirection: 'row',
         alignItems: 'center',
-        backgroundColor: 'rgba(255, 255, 255, 0.96)',
-        borderRadius: 10,
+        borderRadius: Math.min(theme.radius, 14),
         borderLeftWidth: 5,
-        borderLeftColor: '#D10F25',
+        borderLeftColor: theme.accent,
         paddingHorizontal: 14,
         paddingVertical: 7,
         gap: 10,
@@ -243,40 +326,39 @@ export function OverlayCapture({
         ...tickerAnim,
       }}
     >
-      <View style={{ backgroundColor: '#D10F25', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 }}>
-        <Text style={{ color: '#FFFFFF', fontWeight: '900', fontSize: 12, letterSpacing: 1 }}>LIVE</Text>
-      </View>
-      <Text style={{ color: '#101B3A', fontWeight: '800', fontSize: 16, flex: ticker?.spot ? 0 : 1 }} numberOfLines={1}>
+      <LinearGradient colors={theme.headerStops(theme.accent)} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 }}>
+        <Text style={{ color: theme.headerInk(theme.accent), fontWeight: '900', fontSize: 12, letterSpacing: 1 }}>LIVE</Text>
+      </LinearGradient>
+      <Text style={{ ...graphicFont(theme), color: theme.ink, fontWeight: '800', fontSize: 16, flex: ticker?.spot ? 0 : 1 }} numberOfLines={1}>
         {ticker.text}
       </Text>
-    </View>
+    </LinearGradient>
   ) : null;
 
   return (
     <View pointerEvents="none" style={{ position: 'absolute', left: -10000, top: 0, width: w, height: h }}>
-      {/* The frame's bottom padding is deeper than its sides (30 vs 18): the
-          phone's preview can centre-crop the 16:9 frame on wider screens,
-          which half-clipped the scorebar's bottom fact chip (FAISAL,
-          2026-12-08) — the extra lift keeps the whole bar, chip included,
-          inside the visible zone on the preview and the stream alike. */}
-      <View ref={frame} collapsable={false} style={{ width: w, height: h, backgroundColor: 'transparent', justifyContent: graphic ? 'center' : 'flex-end', alignItems: graphic ? 'center' : 'stretch', paddingHorizontal: 18, paddingTop: 18, paddingBottom: 30 }}>
+      {/* The bar's bottom edge sits exactly where the flip bar's does
+          (barT.bottomMargin — the animation geometry, FAISAL 2026-12-11);
+          a graphic keeps the old deeper 30 lift, which kept its bottom
+          fact chip inside the phone preview's centre-crop zone. */}
+      <View ref={frame} collapsable={false} style={{ width: w, height: h, backgroundColor: 'transparent', justifyContent: graphic ? 'center' : 'flex-end', alignItems: graphic ? 'center' : 'stretch', paddingHorizontal: 18, paddingTop: 18, paddingBottom: graphic ? 30 : barT.bottomMargin }}>
         {breakSlate ? (
-          <View style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, backgroundColor: '#F7F5EF', alignItems: 'center', justifyContent: 'center', padding: 36, gap: 14 }}>
-            <View style={{ backgroundColor: '#D10F25', paddingHorizontal: 18, paddingVertical: 6, borderRadius: 999 }}>
-              <Text style={{ color: '#FFFFFF', fontWeight: '900', fontSize: 16, letterSpacing: 2 }}>LIVE BREAK</Text>
-            </View>
-            <Text style={{ color: '#101B3A', fontWeight: '900', fontSize: 32, textAlign: 'center', letterSpacing: 1 }}>
+          <LinearGradient colors={theme.bodyGradient} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, alignItems: 'center', justifyContent: 'center', padding: 36, gap: 14 }}>
+            <LinearGradient colors={theme.headerStops(theme.accent)} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={{ paddingHorizontal: 18, paddingVertical: 6, borderRadius: 999 }}>
+              <Text style={{ color: theme.headerInk(theme.accent), fontWeight: '900', fontSize: 16, letterSpacing: 2 }}>LIVE BREAK</Text>
+            </LinearGradient>
+            <Text style={{ ...graphicFont(theme), color: theme.ink, fontWeight: '900', fontSize: 32, textAlign: 'center', letterSpacing: 1 }}>
               MATCH WILL BE CONTINUED SHORTLY
             </Text>
-            <Text style={{ color: '#101B3A', fontWeight: '800', fontSize: 22, textAlign: 'center' }} numberOfLines={1}>
+            <Text style={{ color: theme.ink, fontWeight: '800', fontSize: 22, textAlign: 'center' }} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6}>
               {breakSlate.title}
             </Text>
             {breakSlate.score ? (
-              <View style={{ backgroundColor: '#FFFFFF', paddingHorizontal: 20, paddingVertical: 8, borderRadius: 12, shadowColor: '#000', shadowOpacity: 0.12, shadowRadius: 8, shadowOffset: { width: 0, height: 3 }, elevation: 3 }}>
-                <Text style={{ color: '#101B3A', fontWeight: '900', fontSize: 20 }}>{breakSlate.score}</Text>
-              </View>
+              <LinearGradient colors={theme.chipGradient} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={{ paddingHorizontal: 20, paddingVertical: 8, borderRadius: 12, borderWidth: 1, borderColor: theme.chipBorder, shadowColor: '#000', shadowOpacity: 0.12, shadowRadius: 8, shadowOffset: { width: 0, height: 3 }, elevation: 3 }}>
+                <Text style={{ color: theme.ink, fontWeight: '900', fontSize: 20 }}>{breakSlate.score}</Text>
+              </LinearGradient>
             ) : null}
-          </View>
+          </LinearGradient>
         ) : adShown ? (
           <View style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, backgroundColor: '#F7F5EF', alignItems: 'center', justifyContent: 'center' }}>
             <Image
@@ -293,7 +375,7 @@ export function OverlayCapture({
               style={{ width: '100%', height: '100%' }}
               resizeMode="contain"
             />
-            <View style={{ position: 'absolute', top: 20, right: 20, backgroundColor: 'rgba(255,255,255,0.94)', paddingHorizontal: 12, paddingVertical: 5, borderRadius: 8, borderWidth: 1, borderColor: '#FFC93C', shadowColor: '#000', shadowOpacity: 0.15, shadowRadius: 6, shadowOffset: { width: 0, height: 2 }, elevation: 3 }}>
+            <View style={{ position: 'absolute', top: 20, right: 20, backgroundColor: 'rgba(255,255,255,0.94)', paddingHorizontal: 12, paddingVertical: 5, borderRadius: 8, borderWidth: 1, borderColor: theme.accent, shadowColor: '#000', shadowOpacity: 0.15, shadowRadius: 6, shadowOffset: { width: 0, height: 2 }, elevation: 3 }}>
               <Text style={{ color: '#101B3A', fontWeight: '900', fontSize: 13, letterSpacing: 1.5 }}>SPONSOR</Text>
             </View>
           </View>
@@ -304,11 +386,11 @@ export function OverlayCapture({
           <View style={{ position: 'absolute', top: 16, left: 18, right: 18 }}>{tickerNode}</View>
         ) : null}
         {badge ? (
-          <View style={{ position: 'absolute', top: 24, left: 24, flexDirection: 'row', alignItems: 'center', backgroundColor: 'rgba(255,255,255,0.96)', borderRadius: 12, overflow: 'hidden', borderBottomWidth: 4, borderBottomColor: '#FFC93C', shadowColor: '#000', shadowOpacity: 0.18, shadowRadius: 8, shadowOffset: { width: 0, height: 3 }, elevation: 4 }}>
-            <View style={{ backgroundColor: '#D10F25', paddingHorizontal: 14, alignSelf: 'stretch', justifyContent: 'center' }}>
-              <View style={{ width: 0, height: 0, borderTopWidth: 9, borderBottomWidth: 9, borderLeftWidth: 14, borderTopColor: 'transparent', borderBottomColor: 'transparent', borderLeftColor: '#FFFFFF' }} />
-            </View>
-            <Text style={{ color: '#101B3A', fontWeight: '900', fontSize: 22, letterSpacing: 4, paddingHorizontal: 16, paddingVertical: 9 }}>{badge}</Text>
+          <View style={{ position: 'absolute', top: 24, left: 24, flexDirection: 'row', alignItems: 'center', backgroundColor: 'rgba(255,255,255,0.96)', borderRadius: 12, overflow: 'hidden', borderBottomWidth: 4, borderBottomColor: theme.accent, shadowColor: '#000', shadowOpacity: 0.18, shadowRadius: 8, shadowOffset: { width: 0, height: 3 }, elevation: 4 }}>
+            <LinearGradient colors={theme.headerStops(theme.accent)} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={{ paddingHorizontal: 14, alignSelf: 'stretch', justifyContent: 'center' }}>
+              <View style={{ width: 0, height: 0, borderTopWidth: 9, borderBottomWidth: 9, borderLeftWidth: 14, borderTopColor: 'transparent', borderBottomColor: 'transparent', borderLeftColor: theme.headerInk(theme.accent) }} />
+            </LinearGradient>
+            <Text style={{ ...graphicFont(theme), color: theme.ink, fontWeight: '900', fontSize: 22, letterSpacing: 4, paddingHorizontal: 16, paddingVertical: 9 }}>{badge}</Text>
           </View>
         ) : null}
         {bugShown ? (
@@ -330,8 +412,24 @@ export function OverlayCapture({
           <Image source={{ uri: tLogoShown }} style={{ position: 'absolute', top: 64, right: 22, width: 46, height: 46, borderRadius: 10 }} resizeMode="contain" />
         ) : null}
         {pollVisible && poll && !graphic ? (
-          <View style={{ alignSelf: 'flex-start', marginBottom: 12 }}>
-            <PollOverlayCard poll={poll} />
+          <View
+            style={{
+              position: 'absolute',
+              left: Math.min(Math.max(12, (pollSpot ? pollSpot.x * w : w / 2) - (pollMeasured ? pollMeasured.w * pollFit : pollWidth) / 2), Math.max(12, w - 12 - (pollMeasured ? pollMeasured.w * pollFit : pollWidth))),
+              top: Math.min(Math.max(12, (pollSpot ? pollSpot.y * h : (h - 170) / 2) - (pollMeasured ? pollMeasured.h * pollFit : 320) / 2), Math.max(12, h - 12 - (pollMeasured ? pollMeasured.h * pollFit : 320))),
+              width: pollMeasured ? pollMeasured.w * pollFit : pollWidth,
+              height: pollMeasured ? pollMeasured.h * pollFit : undefined,
+            }}
+          >
+            <View
+              onLayout={(e) => {
+                const { width, height } = e.nativeEvent.layout;
+                setPollMeasured((prev) => (prev && Math.abs(prev.w - width) < 1 && Math.abs(prev.h - height) < 1 ? prev : { w: width, h: height }));
+              }}
+              style={{ transform: [{ scale: pollFit }], transformOrigin: 'top left' }}
+            >
+              <PollOverlayCard poll={poll} colours={teamColours} designId={designId} width={pollWidth} />
+            </View>
           </View>
         ) : null}
         {graphic ? (
@@ -353,17 +451,20 @@ export function OverlayCapture({
             <GraphicView state={state} graphic={graphic} colours={teamColours} designId={designId} animateScorecard={false} form={batterForm} table={pointsTable} profiles={profiles} />
           </View>
         ) : hideBar || breakSlate || adShown ? null : (
-          // The bar at the chosen size (item 85): laid out at the inverse
-          // width and scaled about its bottom edge, so it grows/shrinks in
-          // place. At factor 1 the wrap is neutral — the bar as before.
+          // The resting bar at the flip bar's exact geometry (see barT):
+          // laid out at its natural width and scaled about its bottom
+          // edge onto the animation bar's span and height — not a pixel
+          // bigger, in either capture frame, at any size setting. The
+          // span is capped at the safe 1224, so badges never clip.
           <View
             style={{
-              width: scaledBarLayoutWidth(w - 36, barScale),
+              width: barT.layoutWidth,
               alignSelf: 'center',
-              ...(barScale !== 1 ? { transform: [{ scale: barScale }], transformOrigin: 'bottom' } : null),
+              transform: [{ scaleX: barT.scaleX }, { scaleY: barT.scaleY }],
+              transformOrigin: 'bottom',
             }}
           >
-            <ScoreBar state={state} designId={designId} teamColours={teamColours} still />
+            <ScoreBar state={state} designId={designId} teamColours={teamColours} still stillFlip={flipShown} />
           </View>
         )}
         {tickerNode && !ticker?.spot && ticker?.pos === 'bottom' ? tickerNode : null}

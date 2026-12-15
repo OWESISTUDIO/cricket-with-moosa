@@ -1,7 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Pressable, View } from 'react-native';
+import { claimBack } from '@/ui/backClaim';
 import { Text } from '@/ui/Text';
 import { useMinuteNow } from '@/live/staleness';
 import { pageLiveCodes, watchTournamentPage, type TournamentPage } from '@/live/tournamentPage';
@@ -17,7 +18,7 @@ import { radius, space, useColors } from '@/ui/tokens';
  * tournament from here (item 94): it pins to the top of his directory and
  * this page — table, fixtures, results — is the page he follows into.
  */
-export default function DirectoryTournament() {
+function DirectoryTournament() {
   const c = useColors();
   const { code } = useLocalSearchParams<{ code?: string }>();
   const [page, setPage] = useState<TournamentPage | null>(null);
@@ -26,10 +27,33 @@ export default function DirectoryTournament() {
   // The staleness rule applies here too: a live code whose match stopped
   // being scored over an hour ago is not live, however fresh the page is.
   const liveCodes = page ? pageLiveCodes(page, now) : [];
-  const goBack = () => (router.canGoBack() ? router.back() : router.replace('/directory'));
+  const goBack = () => { if (!claimBack()) return; if (router.canGoBack()) router.back(); else router.replace('/directory'); };
   const { role } = useRole();
   const prefs = useViewerPrefs();
   const following = !!code && prefs.followTournaments.includes(code.toUpperCase());
+  // Follow reads the stale `following` until prefs re-render: a fast
+  // double tap sent follow twice instead of follow-then-unfollow (the
+  // directory list's star already claims; this page's button did not).
+  // Live rows share one open claim so a double tap pushes once.
+  const followBusyRef = useRef(false);
+  const [followBusy, setFollowBusy] = useState(false);
+  const lastOpenRef = useRef(0);
+  const claimOpen = () => {
+    if (Date.now() - lastOpenRef.current < 1000) return false;
+    lastOpenRef.current = Date.now();
+    return true;
+  };
+  const toggleFollow = async () => {
+    if (!code || followBusyRef.current) return;
+    followBusyRef.current = true;
+    setFollowBusy(true);
+    try {
+      await setFollowTournament(code, !following);
+    } finally {
+      followBusyRef.current = false;
+      setFollowBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (!code) return;
@@ -69,7 +93,9 @@ export default function DirectoryTournament() {
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={following ? 'Unfollow this tournament' : 'Follow this tournament'}
-              onPress={() => code && void setFollowTournament(code, !following)}
+              accessibilityState={{ disabled: followBusy }}
+              disabled={followBusy}
+              onPress={() => void toggleFollow()}
               style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, marginLeft: 50, paddingVertical: 11, borderRadius: 999, backgroundColor: following ? c.surface2 : '#101B3A', borderWidth: 1, borderColor: c.line }}
             >
               <Ionicons name={following ? 'star' : 'star-outline'} size={17} color={following ? '#B8860B' : '#FFC93C'} />
@@ -86,7 +112,7 @@ export default function DirectoryTournament() {
                     key={liveCode}
                     accessibilityRole="button"
                     accessibilityLabel={`Watch live match ${liveCode}`}
-                    onPress={() => router.push(`/live/${liveCode}` as never)}
+                    onPress={() => { if (claimOpen()) router.push(`/live/${liveCode}` as never); }}
                     style={{ flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: c.surface, borderWidth: 1, borderColor: c.line, borderRadius: radius.lg, paddingHorizontal: space(4), paddingVertical: 12 }}
                   >
                     <Text style={{ flex: 1, color: c.text, fontWeight: '700', fontSize: 14.5 }}>Watch the live match</Text>
@@ -158,4 +184,16 @@ export default function DirectoryTournament() {
       )}
     </Screen>
   );
+}
+
+/**
+ * 44C: identity keying. A param swap reuses this route's component, so
+ * the previous identity's open sheets, drafts, busy claims and armed
+ * picks carried into the new one (43C keyed the panels inside the
+ * match/remote screens; the screens themselves were still unkeyed).
+ * Keying by the route param remounts clean on a swap and only then.
+ */
+export default function DirectoryTournamentRoute() {
+  const params = useLocalSearchParams<{ code?: string }>();
+  return <DirectoryTournament key={params.code ?? ''} />;
 }

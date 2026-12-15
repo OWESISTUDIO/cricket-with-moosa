@@ -46,6 +46,8 @@ export function overlaySignature(input: {
   profileSig?: string | null;
   /** The scoreboard size factor (item 85): a size change must recapture. */
   barScale?: number;
+  /** The FOUR/SIX/WICKET word standing in the score's slot in this still. */
+  flipShown?: boolean;
 }): string {
   return JSON.stringify([
     input.state,
@@ -73,6 +75,7 @@ export function overlaySignature(input: {
     input.tableSig ?? null,
     input.profileSig ?? null,
     input.barScale ?? 1,
+    input.flipShown ?? false,
   ]);
 }
 

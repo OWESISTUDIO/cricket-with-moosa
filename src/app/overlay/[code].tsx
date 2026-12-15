@@ -16,9 +16,12 @@ export default function Overlay() {
 
   // The OBS browser source sits over the camera picture: keep the page transparent.
   useEffect(() => {
-    if (Platform.OS === 'web' && typeof document !== 'undefined') {
-      document.body.style.background = 'transparent';
-    }
+    if (Platform.OS !== 'web' || typeof document === 'undefined') return undefined;
+    const before = document.body.style.background;
+    document.body.style.background = 'transparent';
+    // 51C: restore on leave — in the web app this page is one route of
+    // the SPA, and the transparent body stayed under every later screen.
+    return () => { document.body.style.background = before; };
   }, []);
 
   return (

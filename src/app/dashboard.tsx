@@ -2,6 +2,8 @@ import { Ionicons } from '@expo/vector-icons';
 import { Stack, router } from 'expo-router';
 import { useMemo } from 'react';
 import { Pressable, View } from 'react-native';
+import { claimBack } from '@/ui/backClaim';
+import { useOpenClaim } from '@/ui/MatchCards';
 import { Text } from '@/ui/Text';
 import { organizerToday, type DashboardMatch } from '@/engine/dashboard';
 import { stateOf, useMatches } from '@/store/matches';
@@ -18,9 +20,11 @@ import { radius, space, useColors } from '@/ui/tokens';
  */
 export default function Dashboard() {
   const c = useColors();
+  // One claim for every row: a double tap stacked the same screen (34C).
+  const claimOpen = useOpenClaim();
   const matches = useMatches();
   const tournaments = useTournaments();
-  const goBack = () => (router.canGoBack() ? router.back() : router.replace('/tournaments' as never));
+  const goBack = () => { if (!claimBack()) return; if (router.canGoBack()) router.back(); else router.replace('/tournaments' as never); };
 
   const data = useMemo(() => {
     const byId = new Map(matches.map((m) => [m.setup.id, m]));
@@ -50,7 +54,7 @@ export default function Dashboard() {
       key={m.id}
       accessibilityRole="button"
       accessibilityLabel={m.title}
-      onPress={() => router.push(`/match/${m.id}` as never)}
+      onPress={() => { if (claimOpen()) router.push(`/match/${m.id}` as never); }}
       style={{ flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: c.surface, borderWidth: 1, borderColor: c.line, borderRadius: radius.lg, paddingHorizontal: space(4), paddingVertical: 12 }}
     >
       <View style={{ flex: 1, gap: 2 }}>
@@ -111,7 +115,7 @@ export default function Dashboard() {
                 key={t.id}
                 accessibilityRole="button"
                 accessibilityLabel={t.name}
-                onPress={() => router.push(`/tournaments/${t.id}` as never)}
+                onPress={() => { if (claimOpen()) router.push(`/tournaments/${t.id}` as never); }}
                 style={{ flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: c.surface, borderWidth: 1, borderColor: c.line, borderRadius: radius.lg, paddingHorizontal: space(4), paddingVertical: 12 }}
               >
                 <Ionicons name="trophy" size={18} color="#B98A12" />

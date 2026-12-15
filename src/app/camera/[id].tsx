@@ -3,7 +3,7 @@ import { CameraStudio } from '@/camera/CameraStudio';
 import { useMatch } from '@/store/matches';
 import { Empty, Screen } from '@/ui/kit';
 
-export default function Camera() {
+function Camera() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const match = useMatch(id);
   if (!match) {
@@ -19,4 +19,16 @@ export default function Camera() {
       <CameraStudio match={match} />
     </>
   );
+}
+
+/**
+ * 44C: identity keying. A param swap reuses this route's component, so
+ * the previous identity's open sheets, drafts, busy claims and armed
+ * picks carried into the new one (43C keyed the panels inside the
+ * match/remote screens; the screens themselves were still unkeyed).
+ * Keying by the route param remounts clean on a swap and only then.
+ */
+export default function CameraRoute() {
+  const params = useLocalSearchParams<{ id?: string }>();
+  return <Camera key={params.id ?? ''} />;
 }

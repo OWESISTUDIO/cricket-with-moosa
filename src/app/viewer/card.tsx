@@ -8,6 +8,8 @@ import { PlayerCard, POSTER_H, POSTER_W } from '@/poster/Poster';
 import type { PlayerCardData } from '@/poster/posterData';
 import { watchTeamPage, type TeamPage } from '@/live/teamPage';
 import { useViewerPrefs } from '@/store/role';
+import { claimBack } from '@/ui/backClaim';
+import { useBackLayer } from '@/ui/useBackLayer';
 import { Button, Empty, Screen } from '@/ui/kit';
 import { snapshot } from '@/ui/snapshot';
 import { Text } from '@/ui/Text';
@@ -27,6 +29,11 @@ export default function ViewerPlayerCard() {
   const prefs = useViewerPrefs();
   const [page, setPage] = useState<TeamPage | null>(null);
   const [busy, setBusy] = useState(false);
+  // Synchronous twin of busy: Download and Share are separate Buttons,
+  // so tapping one then the other fast ran both captures/share sheets
+  // before the busy state disabled either.
+  const busyRef = useRef(false);
+  useBackLayer(() => busyRef.current); // 49C: hardware back honours the same busy lock as in-screen Back
   const [msg, setMsg] = useState<string | null>(null);
   const shot = useRef<ComponentRef<typeof View> | null>(null);
 
@@ -53,12 +60,12 @@ export default function ViewerPlayerCard() {
     };
   }, [page, prefs.myName]);
 
-  const goBack = () => (router.canGoBack() ? router.back() : router.replace('/viewer/team' as never));
+  const goBack = () => { if (busyRef.current) return; if (!claimBack()) return; if (router.canGoBack()) router.back(); else router.replace('/viewer/team' as never); };
   const header = (
     <>
       <Stack.Screen options={{ headerShown: false }} />
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: space(5), marginBottom: space(4) }}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Back" hitSlop={10} onPress={goBack} style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Back" hitSlop={10} disabled={busy} onPress={goBack} style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
           <Ionicons name="arrow-back" size={24} color={c.text} />
         </Pressable>
         <View style={{ flex: 1 }}>
@@ -83,7 +90,7 @@ export default function ViewerPlayerCard() {
                 ? 'Pick your name on the My Team page first — tap "Ye main hoon" next to it in the squad.'
                 : 'Your numbers are not on the published page yet — they appear once the organizer publishes a page with your matches in it.'
           }
-          action={<Button title="Go to My Team" onPress={() => router.replace('/viewer/team' as never)} />}
+          action={<Button title="Go to My Team" onPress={() => { if (claimBack()) router.replace('/viewer/team' as never); }} />}
         />
       </Screen>
     );
@@ -93,6 +100,8 @@ export default function ViewerPlayerCard() {
   const capture = (): Promise<string> => snapshot(shot.current, { width: POSTER_W, height: POSTER_H }, 3);
 
   const run = async (job: () => Promise<string | null>) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setMsg(null);
     try {
@@ -100,6 +109,7 @@ export default function ViewerPlayerCard() {
     } catch {
       setMsg('Could not make the card. Try again.');
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };

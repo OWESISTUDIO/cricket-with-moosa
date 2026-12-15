@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import { Platform, Pressable, ScrollView, Share, StyleSheet, View } from 'react-native';
 import { formatLabel } from '@/engine/labels';
 import { rosterNames } from '@/engine/roster';
@@ -18,9 +18,12 @@ import { createMatch, startMatch, type StoredMatch } from '@/store/matches';
 import { upsertTeam, useTeams, type StoredTeam } from '@/team/teams';
 import { logoImageSource } from '@/team/defaultLogos';
 import { sanitizeLogoUrl } from '@/team/teamLogo';
+import { claimBack, markBack } from '@/ui/backClaim';
+import { useBackLayer } from '@/ui/useBackLayer';
 import { Card, Screen } from '@/ui/kit';
 import { OversScale } from '@/ui/OversScale';
 import { QrCode } from '@/ui/QrCode';
+import { useOpenClaim } from '@/ui/MatchCards';
 import { BottomSheet } from '@/ui/Sheet';
 import { Text, TextInput } from '@/ui/Text';
 import { radius, space, useColors, type Colors } from '@/ui/tokens';
@@ -128,6 +131,9 @@ export default function NewMatchWizard() {
   const [time, setTime] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  // Synchronous twin of creating: a fast double tap created two matches
+  // (two ids, both upserting the teams) before disabled rendered.
+  const creatingRef = useRef(false);
   const [done, setDone] = useState<StoredMatch | null>(null);
   const [copied, setCopied] = useState(false);
 
@@ -197,12 +203,14 @@ export default function NewMatchWizard() {
       setError('The two teams need different names.');
       return;
     }
+    if (!claimBack()) return;
     setError(null);
     setStep(1);
   };
 
   const create = async () => {
-    if (creating) return;
+    if (creatingRef.current || !claimBack()) return;
+    creatingRef.current = true;
     setCreating(true);
     try {
       const teams: [TeamSetup, TeamSetup] = [buildTeam(slots[0], 0), buildTeam(slots[1], 1)];
@@ -241,11 +249,28 @@ export default function NewMatchWizard() {
       }
       setDone(m);
     } finally {
+      creatingRef.current = false;
       setCreating(false);
     }
   };
 
+  const startingRef = useRef(false);
+  // 49C: hardware back eats while creating/starting, else steps the
+  // wizard back with the footer claim; the success view pops as usual.
+  useBackLayer(() => {
+    if (creatingRef.current || startingRef.current) return true;
+    if (done || step === 0) return false;
+    if (claimBack()) setStep(step - 1);
+    return true;
+  });
+  // Poster / Create-team pushes claim once: both stayed tappable
+  // through the closing sheet / success screen, so a double tap
+  // pushed the screen twice.
+  const claimNav = useOpenClaim();
+  const copyBusyRef = useRef(false);
+  const [starting, setStarting] = useState(false);
   const createAnother = () => {
+    if (startingRef.current) return;
     setDone(null);
     setStep(0);
     setTitle('');
@@ -261,15 +286,32 @@ export default function NewMatchWizard() {
     setCopied(false);
   };
 
+  // Start Now is a plain WizardButton: a double tap started/replaced
+  // twice, and Create Another / Poster tapped while the start was in
+  // flight still got hijacked by its router.replace landing after.
+  // One synchronous claim, checked by all three success actions.
   const startNow = async () => {
-    if (!done) return;
-    await startMatch(done.setup.id);
-    // A fresh match has no toss yet: the toss comes first, then the scoring.
-    router.replace(tossPending(done.setup, done.startedAt, done.events.length) ? `/toss/${done.setup.id}` : `/match/${done.setup.id}`);
+    if (!done || startingRef.current) return;
+    startingRef.current = true;
+    setStarting(true);
+    try {
+      await startMatch(done.setup.id);
+      // A fresh match has no toss yet: the toss comes first, then the scoring.
+      markBack(); // 35C: replace fallthrough to Back underneath
+      router.replace(tossPending(done.setup, done.startedAt, done.events.length) ? `/toss/${done.setup.id}` : `/match/${done.setup.id}`);
+    } catch {
+      // Released only on failure: on success this screen is replaced,
+      // and freeing the claim first let a last tap start it again.
+      startingRef.current = false;
+      setStarting(false);
+    }
   };
 
   const copyCode = async () => {
-    if (!done) return;
+    // One share/copy at a time, and not while Start Now is replacing
+    // this screen: a double tap opened two share sheets.
+    if (!done || copyBusyRef.current || startingRef.current) return;
+    copyBusyRef.current = true;
     try {
       if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard) {
         await navigator.clipboard.writeText(done.liveCode);
@@ -280,6 +322,8 @@ export default function NewMatchWizard() {
       }
     } catch {
       // The code stays on screen to be read out; nothing else to do.
+    } finally {
+      copyBusyRef.current = false;
     }
   };
 
@@ -293,8 +337,9 @@ export default function NewMatchWizard() {
             m={done}
             formatLabel={formatLabel(overs)}
             copied={copied}
+            starting={starting}
             onCopy={() => void copyCode()}
-            onPoster={() => router.push(`/poster/${done.setup.id}?kind=upcoming`)}
+            onPoster={() => { if (!startingRef.current && claimNav()) router.push(`/poster/${done.setup.id}?kind=upcoming`); }}
             onCreateAnother={createAnother}
             onStartNow={() => void startNow()}
           />
@@ -302,7 +347,7 @@ export default function NewMatchWizard() {
           <>
             {/* Back + title, like the design: the title centred on the row. */}
             <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: space(4), marginBottom: space(2) }}>
-              <Pressable accessibilityRole="button" accessibilityLabel="Back" hitSlop={10} onPress={() => (step > 0 ? setStep(step - 1) : router.back())} style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
+              <Pressable accessibilityRole="button" accessibilityLabel="Back" hitSlop={10} disabled={creating} onPress={() => { if (creatingRef.current || !claimBack()) return; if (step > 0) setStep(step - 1); else if (router.canGoBack()) router.back(); else router.replace('/'); }} style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
                 <Ionicons name="arrow-back" size={24} color={c.text} />
               </Pressable>
               <Text style={{ flex: 1, textAlign: 'center', color: c.text, fontSize: 21, fontWeight: '800' }}>Create New Match</Text>
@@ -347,6 +392,7 @@ export default function NewMatchWizard() {
                 />
               ) : step === 3 ? (
                 <StepSchedule
+                  disabled={creating}
                   c={c}
                   venue={venue}
                   onVenue={setVenue}
@@ -371,11 +417,11 @@ export default function NewMatchWizard() {
 
             {/* Footer: Back + Next / Create Match — red primary, white Back. */}
             <View style={{ flexDirection: 'row', gap: 10 }}>
-              {step > 0 ? <WizardButton title="Back" icon={<Ionicons name="chevron-back" size={18} color={c.text} />} onPress={() => setStep(step - 1)} style={{ flex: 1 }} /> : null}
+              {step > 0 ? <WizardButton title="Back" disabled={creating} icon={<Ionicons name="chevron-back" size={18} color={c.text} />} onPress={() => { if (!creatingRef.current && claimBack()) setStep(step - 1); }} style={{ flex: 1 }} /> : null}
               {step === 0 ? (
                 <WizardButton title="Next" primary iconAfter={<Ionicons name="chevron-forward" size={18} color="#FFF" />} onPress={goFormat} style={{ flex: 1 }} />
               ) : step === 1 || step === 2 ? (
-                <WizardButton title="Next" primary iconAfter={<Ionicons name="chevron-forward" size={18} color="#FFF" />} onPress={() => setStep(step + 1)} style={{ flex: 2 }} />
+                <WizardButton title="Next" primary iconAfter={<Ionicons name="chevron-forward" size={18} color="#FFF" />} onPress={() => { if (!creatingRef.current && claimBack()) setStep(step + 1); }} style={{ flex: 2 }} />
               ) : (
                 <WizardButton title={creating ? 'Creating…' : 'Create Match'} primary disabled={creating} onPress={() => void create()} style={{ flex: 2 }} />
               )}
@@ -397,16 +443,17 @@ export default function NewMatchWizard() {
           if (pickerFor === null) return;
           setSlot(pickerFor, { name: t.name, logoUrl: t.logoUrl ?? '', colour: t.colour, players: t.players });
           if (error) setError(null);
-          setPickerFor(null);
+          markBack(); setPickerFor(null);
         }}
         onUseTyped={() => {
           if (pickerFor === null) return;
           const cur = slots[pickerFor];
           setSlot(pickerFor, { ...cur, name: draftName.trim(), logoUrl: '', players: [] });
           if (error) setError(null);
-          setPickerFor(null);
+          markBack(); setPickerFor(null);
         }}
         onCreateTeam={() => {
+          if (!claimNav()) return;
           setPickerFor(null);
           router.push('/teams/new');
         }}
@@ -420,11 +467,11 @@ export default function NewMatchWizard() {
         onClose={() => setDateOpen(false)}
         onPick={(ms) => {
           setDay(ms);
-          setDateOpen(false);
+          markBack(); setDateOpen(false);
         }}
         onClear={() => {
           setDay(null);
-          setDateOpen(false);
+          markBack(); setDateOpen(false);
         }}
       />
       <TimeSheet
@@ -439,11 +486,11 @@ export default function NewMatchWizard() {
         onClose={() => setTimeOpen(false)}
         onPick={(t) => {
           setTime(t);
-          setTimeOpen(false);
+          markBack(); setTimeOpen(false);
         }}
         onClear={() => {
           setTime(null);
-          setTimeOpen(false);
+          markBack(); setTimeOpen(false);
         }}
       />
     </Screen>
@@ -783,6 +830,15 @@ function StepFormat({
   onCustom: () => void;
   onCustomOvers: (overs: number) => void;
 }) {
+  const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
+  const [scaleDragging, setScaleDragging] = useState(false);
+  useEffect(() => {
+    if (customOn) {
+      const t = setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 60);
+      return () => clearTimeout(t);
+    }
+    return undefined;
+  }, [customOn]);
   const row = (on: boolean) =>
     ({
       flexDirection: 'row',
@@ -801,7 +857,13 @@ function StepFormat({
     </View>
   );
   return (
-    <View style={{ gap: space(3) }}>
+    <ScrollView
+      ref={scrollRef}
+      style={{ flex: 1 }}
+      contentContainerStyle={{ gap: space(3), paddingBottom: space(3) }}
+      scrollEnabled={!scaleDragging}
+      showsVerticalScrollIndicator={false}
+    >
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
         <Ionicons name="baseball" size={26} color={NAVY} />
         <View>
@@ -840,14 +902,15 @@ function StepFormat({
           <Text style={{ fontSize: 13, color: c.muted }}>{customOn ? `${String(customOvers)} overs a side` : 'Any overs — you pick'}</Text>
         </Pressable>
       </View>
-      {customOn ? <OversScale value={customOvers} onChange={onCustomOvers} /> : null}
+      {customOn ? <OversScale value={customOvers} onChange={onCustomOvers} onDragChange={setScaleDragging} /> : null}
       <Text style={{ color: c.muted, fontSize: 12.5, textAlign: 'center' }}>Test matches are not in the app yet — they will come as their own format.</Text>
-    </View>
+    </ScrollView>
   );
 }
 
 /** Step 4 — Ground & Time: everything optional; a future date parks the match in Future Events. */
 function StepSchedule({
+  disabled,
   c,
   venue,
   onVenue,
@@ -857,6 +920,7 @@ function StepSchedule({
   onOpenDate,
   onOpenTime,
 }: {
+  disabled?: boolean;
   c: Colors;
   venue: string;
   onVenue: (v: string) => void;
@@ -871,6 +935,8 @@ function StepSchedule({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
+      accessibilityState={{ disabled: !!disabled }}
+      disabled={disabled}
       onPress={onPress}
       style={({ pressed }) => ({
         flexDirection: 'row',
@@ -903,7 +969,7 @@ function StepSchedule({
         {row('location', 'Ground Name', venue.trim() ? venue : 'Select ground', !!venue.trim(), () => setGroundsOpen(true))}
         <Text style={{ color: c.muted, fontSize: 12, marginTop: 8 }}>Pick a saved ground, or type a new one — a new ground is saved for next time.</Text>
       </View>
-      <GroundsSheet key={String(groundsOpen)} visible={groundsOpen} grounds={grounds} value={venue} onClose={() => setGroundsOpen(false)} onPick={(g) => { onVenue(g); setGroundsOpen(false); }} />
+      <GroundsSheet key={String(groundsOpen)} visible={groundsOpen} grounds={grounds} value={venue} onClose={() => setGroundsOpen(false)} onPick={(g) => { onVenue(g); markBack(); setGroundsOpen(false); }} />
 
       {row('calendar', 'Match Date', day != null ? dayText(day) : 'Select date', day != null, onOpenDate)}
       {row('time', 'Match Time', time ? time12(time) : 'Select time', time != null, onOpenTime)}
@@ -1191,6 +1257,7 @@ function SuccessView({
   m,
   formatLabel,
   copied,
+  starting,
   onCopy,
   onPoster,
   onCreateAnother,
@@ -1200,6 +1267,7 @@ function SuccessView({
   m: StoredMatch;
   formatLabel: string;
   copied: boolean;
+  starting: boolean;
   onCopy: () => void;
   onPoster: () => void;
   onCreateAnother: () => void;
@@ -1266,7 +1334,7 @@ function SuccessView({
           <Text style={{ fontSize: 12, color: c.muted, fontWeight: '600' }}>Match Code</Text>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
             <Text style={{ fontSize: 23, fontWeight: '900', color: NAVY, letterSpacing: 2 }}>{m.liveCode}</Text>
-            <Pressable accessibilityRole="button" accessibilityLabel={copied ? 'Code copied' : 'Copy match code'} onPress={onCopy} hitSlop={8} style={({ pressed }) => ({ width: 30, height: 30, borderRadius: 15, backgroundColor: pressed ? c.line : c.surface, alignItems: 'center', justifyContent: 'center' })}>
+            <Pressable accessibilityRole="button" accessibilityLabel={copied ? 'Code copied' : 'Copy match code'} disabled={starting} onPress={onCopy} hitSlop={8} style={({ pressed }) => ({ width: 30, height: 30, borderRadius: 15, backgroundColor: pressed ? c.line : c.surface, alignItems: 'center', justifyContent: 'center' })}>
               <Ionicons name={copied ? 'checkmark' : 'copy-outline'} size={16} color={copied ? '#22A447' : c.text} />
             </Pressable>
           </View>
@@ -1279,13 +1347,13 @@ function SuccessView({
 
       {/* The poster for this match: the face-off with the code + QR, ready to download or share. */}
       <View style={{ marginBottom: 10 }}>
-        <WizardButton title="Match Poster" icon={<Ionicons name="image" size={18} color={c.text} />} onPress={onPoster} />
+        <WizardButton title="Match Poster" disabled={starting} icon={<Ionicons name="image" size={18} color={c.text} />} onPress={onPoster} />
       </View>
 
       {/* FAISAL's ruling: Start Now on the RIGHT, highlighted; Create Another on the LEFT, plain. */}
       <View style={{ flexDirection: 'row', gap: 10 }}>
-        <WizardButton title="Create Another" onPress={onCreateAnother} style={{ flex: 1 }} />
-        <WizardButton title="Start Now" primary iconAfter={<Ionicons name="chevron-forward" size={18} color="#FFF" />} onPress={onStartNow} style={{ flex: 1 }} />
+        <WizardButton title="Create Another" disabled={starting} onPress={onCreateAnother} style={{ flex: 1 }} />
+        <WizardButton title={starting ? 'Starting…' : 'Start Now'} disabled={starting} primary iconAfter={<Ionicons name="chevron-forward" size={18} color="#FFF" />} onPress={onStartNow} style={{ flex: 1 }} />
       </View>
     </View>
   );

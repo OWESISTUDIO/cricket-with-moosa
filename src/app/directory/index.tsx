@@ -1,7 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Stack, router } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Pressable, View } from 'react-native';
+import { claimBack } from '@/ui/backClaim';
 import { Text } from '@/ui/Text';
 import { useMinuteNow } from '@/live/staleness';
 import { pageLiveCodes, watchTournamentDirectory, type TournamentPage } from '@/live/tournamentPage';
@@ -17,12 +18,26 @@ import { radius, space, useColors } from '@/ui/tokens';
  * viewer's world. A viewer can also FOLLOW a tournament (item 94): the
  * star on a card pins it to the top of this list, remembered on his phone.
  */
+/**
+ * One open claim per card code, shared with its nested follow star (the
+ * match cards' lesson): on web the star's click bubbles to the card, so
+ * following a tournament also opened it; a fast double tap pushed twice.
+ */
+function useOpenClaims() {
+  const lastOpenRef = useRef(new Map<string, number>());
+  return (code: string) => {
+    if (Date.now() - (lastOpenRef.current.get(code) ?? 0) < 1000) return false;
+    lastOpenRef.current.set(code, Date.now());
+    return true;
+  };
+}
+
 export default function TournamentDirectory() {
   const c = useColors();
   const [pages, setPages] = useState<TournamentPage[]>([]);
   const [connected, setConnected] = useState(false);
   const now = useMinuteNow();
-  const goBack = () => (router.canGoBack() ? router.back() : router.replace('/'));
+  const goBack = () => { if (!claimBack()) return; if (router.canGoBack()) router.back(); else router.replace('/'); };
   // For a viewer this page is a tab root (the Tournaments tab): it carries the
   // viewer's bottom bar and needs no back arrow. An organizer arrives here
   // pushed from his own Tournaments, so his page keeps the back arrow and no bar.
@@ -33,6 +48,7 @@ export default function TournamentDirectory() {
   const restPages = isViewer ? pages.filter((p) => !prefs.followTournaments.includes(p.code)) : pages;
 
   useEffect(() => watchTournamentDirectory(setPages, setConnected), []);
+  const claimOpen = useOpenClaims();
 
   const card = (p: TournamentPage) => {
     const followed = prefs.followTournaments.includes(p.code);
@@ -41,7 +57,7 @@ export default function TournamentDirectory() {
         key={p.code}
         accessibilityRole="button"
         accessibilityLabel={p.name}
-        onPress={() => router.push(`/directory/${p.code}` as never)}
+        onPress={() => { if (claimOpen(p.code)) router.push(`/directory/${p.code}` as never); }}
         style={{ backgroundColor: c.surface, borderWidth: 1, borderColor: c.line, borderRadius: radius.lg, paddingHorizontal: space(4), paddingVertical: 12, gap: 3 }}
       >
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
@@ -59,7 +75,7 @@ export default function TournamentDirectory() {
               accessibilityRole="button"
               accessibilityLabel={followed ? `Unfollow ${p.name}` : `Follow ${p.name}`}
               hitSlop={8}
-              onPress={() => void setFollowTournament(p.code, !followed)}
+              onPress={() => { if (claimOpen(p.code)) void setFollowTournament(p.code, !followed); }}
               style={{ padding: 2 }}
             >
               <Ionicons name={followed ? 'star' : 'star-outline'} size={21} color={followed ? '#B8860B' : c.muted} />

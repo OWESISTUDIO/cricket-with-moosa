@@ -2,7 +2,8 @@ import { Ionicons } from '@expo/vector-icons';
 import { Stack, router } from 'expo-router';
 import { Pressable, View } from 'react-native';
 import { stateOf, useMatches } from '@/store/matches';
-import { resultLine } from '@/ui/MatchCards';
+import { claimBack } from '@/ui/backClaim';
+import { resultLine, useOpenClaim } from '@/ui/MatchCards';
 import { Empty, Screen } from '@/ui/kit';
 import { Text } from '@/ui/Text';
 import { radius, space, useColors } from '@/ui/tokens';
@@ -12,7 +13,8 @@ import { radius, space, useColors } from '@/ui/tokens';
 /** Highlights: first choose the match (only ones with at least one innings done). */
 export default function HighlightsMatches() {
   const c = useColors();
-  const goBack = () => (router.canGoBack() ? router.back() : router.replace('/'));
+  const claimOpen = useOpenClaim(); // 34C: card double-push
+  const goBack = () => { if (!claimBack()) return; if (router.canGoBack()) router.back(); else router.replace('/'); };
   const matches = useMatches()
     .filter((m) => {
       const st = stateOf(m);
@@ -44,7 +46,7 @@ export default function HighlightsMatches() {
             return (
               <Pressable accessibilityRole="button" accessibilityLabel={`${m.setup.teams[0].name} vs ${m.setup.teams[1].name}`}
                 key={m.setup.id}
-                onPress={() => router.push({ pathname: '/highlights/[id]' as never, params: { id: m.setup.id } })}
+                onPress={() => { if (claimOpen()) router.push({ pathname: '/highlights/[id]' as never, params: { id: m.setup.id } }); }}
                 style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 12, padding: space(4), borderRadius: radius.lg, borderWidth: 1, borderColor: c.line, backgroundColor: pressed ? c.surface2 : c.surface, shadowColor: '#000', shadowOpacity: 0.14, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 3 })}
               >
                 <View style={{ width: 4, alignSelf: 'stretch', borderRadius: 2, backgroundColor: m.teamColours[0] }} />

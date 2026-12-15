@@ -1,35 +1,62 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Alert, Platform, Pressable, View } from 'react-native';
 import { deleteTeam, filterTeams, useTeams, type StoredTeam } from '@/team/teams';
+import { unpublishTeamPage } from '@/live/teamPage';
+import { claimBack, markBack } from '@/ui/backClaim';
 import { Button, Empty, Screen, TeamDot } from '@/ui/kit';
+import { useOpenClaim } from '@/ui/MatchCards';
 import { Text, TextInput } from '@/ui/Text';
 import { radius, space, useColors } from '@/ui/tokens';
 
-function confirmDelete(team: StoredTeam, go: () => void): void {
+function confirmDelete(team: StoredTeam, go: () => void, cancel: () => void): void {
   const text = `Delete ${team.name}? Its players are removed from My Teams. Matches it played stay as they are.`;
+  // Settled once: onDismiss fires after Delete too, and must not
+  // release the row's claim mid-delete; Android back dismissing the
+  // dialog must release it, or the row stays dead.
+  let settled = false;
+  const goOnce = () => { if (!settled) { settled = true; markBack(); go(); } }; // 35C: alert-dismiss fallthrough
+  const cancelOnce = () => { if (!settled) { settled = true; markBack(); cancel(); } };
   if (Platform.OS === 'web') {
-    if (typeof window !== 'undefined' && window.confirm(text)) go();
+    if (typeof window !== 'undefined' && window.confirm(text)) goOnce();
+    else cancelOnce();
     return;
   }
   Alert.alert('Delete team?', text, [
-    { text: 'Cancel', style: 'cancel' },
-    { text: 'Delete', style: 'destructive', onPress: go },
-  ]);
+    { text: 'Cancel', style: 'cancel', onPress: cancelOnce },
+    { text: 'Delete', style: 'destructive', onPress: goOnce },
+  ], { onDismiss: cancelOnce });
 }
 
 /** One team row, like the Gemini image: logo, name, "N Players", eye / edit / delete. */
 function TeamRow({ team }: { team: StoredTeam }) {
   const c = useColors();
-  const remove = () => confirmDelete(team, () => void deleteTeam(team.id));
+  // One claim for the row and its nested View/Edit/Delete, like the match
+  // cards: on web a nested click bubbles to the row, so Edit pushed the
+  // editor AND the team page, and Delete opened the team being deleted.
+  const claimOpen = useOpenClaim();
+  // The 1 s open claim expired while the dialog/delete ran: the team
+  // being deleted could be opened/edited, or a second dialog queued.
+  const deletingRef = useRef(false);
+  const [deleting, setDeleting] = useState(false);
+  const remove = () => {
+    if (deletingRef.current || !claimOpen()) return;
+    deletingRef.current = true;
+    setDeleting(true);
+    const release = () => { deletingRef.current = false; setDeleting(false); };
+    confirmDelete(team, () => {
+      unpublishTeamPage(team);
+      void deleteTeam(team.id).then(release, release);
+    }, release);
+  };
   const action = (label: string, icon: keyof typeof Ionicons.glyphMap, colour: string, onPress: () => void) => (
-    <Pressable accessibilityRole="button" accessibilityLabel={`${label} ${team.name}`} onPress={onPress} style={({ pressed }) => ({ width: 34, height: 34, borderRadius: 10, borderWidth: 1, borderColor: c.line, backgroundColor: pressed ? c.surface2 : c.surface, alignItems: 'center', justifyContent: 'center' })}>
+    <Pressable accessibilityRole="button" accessibilityLabel={`${label} ${team.name}`} disabled={deleting} onPress={onPress} style={({ pressed }) => ({ width: 34, height: 34, borderRadius: 10, borderWidth: 1, borderColor: c.line, backgroundColor: pressed ? c.surface2 : c.surface, alignItems: 'center', justifyContent: 'center' })}>
       <Ionicons name={icon} size={18} color={colour} />
     </Pressable>
   );
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={`${team.name}, ${String(team.players.length)} players`} onPress={() => router.push(`/teams/${team.id}` as never)} style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: c.surface, borderRadius: radius.xl, borderWidth: 1, borderColor: c.line, padding: space(4), opacity: pressed ? 0.85 : 1, shadowColor: '#000', shadowOpacity: 0.14, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 3 })}>
+    <Pressable accessibilityRole="button" accessibilityLabel={`${team.name}, ${String(team.players.length)} players`} disabled={deleting} onPress={() => { if (!deletingRef.current && claimOpen()) router.push(`/teams/${team.id}` as never); }} style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: c.surface, borderRadius: radius.xl, borderWidth: 1, borderColor: c.line, padding: space(4), opacity: pressed ? 0.85 : 1, shadowColor: '#000', shadowOpacity: 0.14, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 3 })}>
       <TeamDot name={team.name} colour={team.colour} size={52} logoUrl={team.logoUrl} />
       <View style={{ flex: 1 }}>
         <Text style={{ fontWeight: '800', fontSize: 16 }} numberOfLines={1}>
@@ -43,9 +70,10 @@ function TeamRow({ team }: { team: StoredTeam }) {
           </Text>
         </View>
       </View>
-      {action('View', 'eye-outline', c.text, () => router.push(`/teams/${team.id}` as never))}
-      {action('Edit', 'pencil-outline', c.text, () => router.push(`/teams/new?id=${team.id}` as never))}
-      {action('Delete', 'trash-outline', c.danger, remove)}
+      {action('View', 'eye-outline', c.text, () => { if (claimOpen()) router.push(`/teams/${team.id}` as never); })}
+      {action('Edit', 'pencil-outline', c.text, () => { if (claimOpen()) router.push(`/teams/new?id=${team.id}` as never); })}
+      {/* eslint-disable-next-line react-hooks/refs -- remove reads deletingRef only inside the press handler, never during render */}
+      {action('Delete', 'trash-outline', c.danger, () => remove())}
     </Pressable>
   );
 }
@@ -57,10 +85,11 @@ function TeamRow({ team }: { team: StoredTeam }) {
  */
 export default function Teams() {
   const c = useColors();
+  const claimOpen = useOpenClaim(); // 34C: Create/rankings double-push (rows claim in TeamRow)
   const teams = useTeams();
   const [q, setQ] = useState('');
   const shown = filterTeams(teams, q);
-  const goBack = () => (router.canGoBack() ? router.back() : router.replace('/'));
+  const goBack = () => { if (!claimBack()) return; if (router.canGoBack()) router.back(); else router.replace('/'); };
   return (
     <Screen nav="teams">
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: space(5), marginBottom: space(4) }}>
@@ -81,11 +110,11 @@ export default function Teams() {
             ) : null}
           </View>
 
-          <Button title="Create Team" icon={<Ionicons name="add" size={20} color="#FFF" />} onPress={() => router.push('/teams/new' as never)} />
+          <Button title="Create Team" icon={<Ionicons name="add" size={20} color="#FFF" />} onPress={() => { if (claimOpen()) router.push('/teams/new' as never); }} />
 
           {/* Player rankings live here now (moved from My Matches, FAISAL's call): the
               Teams tab is where the players are, so their leaderboards sit with them. */}
-          <Pressable accessibilityRole="button" accessibilityLabel="Player rankings" onPress={() => router.push('/stats' as never)} style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 10, padding: space(4), borderRadius: radius.xl, borderWidth: 1, borderColor: c.line, backgroundColor: pressed ? c.surface2 : c.surface, shadowColor: '#000', shadowOpacity: 0.14, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 3 })}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Player rankings" onPress={() => { if (claimOpen()) router.push('/stats' as never); }} style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 10, padding: space(4), borderRadius: radius.xl, borderWidth: 1, borderColor: c.line, backgroundColor: pressed ? c.surface2 : c.surface, shadowColor: '#000', shadowOpacity: 0.14, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 3 })}>
             <View style={{ width: 52, height: 52, borderRadius: 26, backgroundColor: c.primarySoft, alignItems: 'center', justifyContent: 'center' }}>
               <Ionicons name="podium" size={26} color={c.primary} />
             </View>
@@ -105,7 +134,7 @@ export default function Teams() {
               emoji="🏏"
               title="No teams yet"
               text="Create a team with its players, or create a match — its teams are saved here too."
-              action={<Button title="Create Team" onPress={() => router.push('/teams/new' as never)} />}
+              action={<Button title="Create Team" onPress={() => { if (claimOpen()) router.push('/teams/new' as never); }} />}
             />
           )}
       </View>

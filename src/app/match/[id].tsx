@@ -1,8 +1,12 @@
 import { Ionicons } from '@expo/vector-icons';
+import { claimBack, markBack } from '@/ui/backClaim';
+import { useBackLayer } from '@/ui/useBackLayer';
+import { OpenAbsorb } from '@/ui/Sheet';
 import { Choices, Group, Row, Toggle as RowToggle } from '@/ui/SettingsKit';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Modal, Platform, Pressable, ScrollView, Share, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Text } from '@/ui/Text';
 import { summaryText, tossText } from '@/engine/summary';
 import { liveUrl, overlayUrl } from '@/live/links';
@@ -11,8 +15,9 @@ import { ScoreHeader } from '@/scoring/ScoreHeader';
 import { ScoringPanel } from '@/scoring/ScoringPanel';
 import { ShareImages } from '@/scoring/ShareImage';
 import { TeamSheet } from '@/team/TeamSheet';
+import { OwnerLivePanel } from '@/team/OwnerLivePanel';
 import { record, setLiveSession, stateOf, useMatch } from '@/store/matches';
-import { youTubeToken } from '@/accounts/auth';
+import { loadPlan, youTubeToken } from '@/accounts/auth';
 import { serializeSessions } from '@/accounts/prepare';
 import { scheduleYouTube, streamTitle } from '@/accounts/youtubeApi';
 import { MatchCentre } from '@/scoring/MatchCentre';
@@ -21,19 +26,43 @@ import { setVoicePrefs, useVoiceCommentary, useVoicePrefs } from '@/scoring/Voic
 import { QrCode } from '@/ui/QrCode';
 import { DEFAULT_RULES, type MatchEvent, type MatchSetup } from '@/engine/types';
 import { Backdrop, Button, Empty, Screen, Segmented } from '@/ui/kit';
+import { useOpenClaim } from '@/ui/MatchCards';
 import { radius, space, useColors } from '@/ui/tokens';
 
 const NO_EVENTS: MatchEvent[] = [];
 const EMPTY_SETUP: MatchSetup = { id: '', title: '', overs: 1, battingFirst: 0, rules: DEFAULT_RULES, teams: [{ name: '', short: '', players: [] }, { name: '', short: '', players: [] }] };
 
 /** Scoring only: the full keypad with no camera. "Live camera" switches to live + scoring. */
-export default function Scoring() {
+function Scoring() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const c = useColors();
+  const insets = useSafeAreaInsets();
   const match = useMatch(id);
   const state = useMemo(() => (match ? stateOf(match) : null), [match]);
   const [note, setNote] = useState<string | null>(null);
   const [scheduling, setScheduling] = useState(false);
+  // Synchronous twin: a fast double-tap used to create two scheduled broadcasts.
+  const schedulingRef = useRef(false);
+  // One navigation claim for the header and the More sheet: a fast
+  // double tap on Back popped two screens, on Live camera / Edit /
+  // Players / Highlights pushed the screen twice, and on a share row
+  // opened two share sheets — the sheet closes on the first tap but
+  // its rows stay tappable through the closing animation.
+  const claimNav = useOpenClaim();
+  useBackLayer(() => !claimNav.peek()); // 49C: hardware back honours the same busy lock as in-screen Back
+  const endingRef = useRef(false);
+  // 43C: latest event count for the End-match dialog's stale check
+  // (its closure captures the match as it was when asked).
+  const eventsLengthRef = useRef(0);
+  useEffect(() => { eventsLengthRef.current = match?.events.length ?? 0; }, [match?.events.length]);
+  // 44C: same-length remote edits move no count — the dialog's stale
+  // check compares the exact event list it was asked over.
+  const eventsContextRef = useRef('');
+  useEffect(() => { eventsContextRef.current = match ? `${match.setup.id}|${JSON.stringify(match.events)}` : ''; }, [match]);
+  // One share/copy across the More rows, QR and OBS dialogs: each
+  // surface claimed only itself (nav claim / Button), so closing one
+  // and tapping another share opened a second sheet over the first.
+  const shareBusyRef = useRef(false);
   // No Balls/commentary tab here (FAISAL, 2026-12-07: alongside scoring and
   // the scorecard it earned nothing) — commentary still lives on the live
   // viewer page, where the audience reads it.
@@ -51,12 +80,14 @@ export default function Scoring() {
   if (!match || !state) {
     return (
       <Screen>
-        <Empty emoji="🔎" title="Match not found" text="It may have been deleted." action={<Button title="Back" onPress={() => router.back()} />} />
+        <Empty emoji="🔎" title="Match not found" text="It may have been deleted." action={<Button title="Back" onPress={() => { if (!claimBack()) return; if (router.canGoBack()) router.back(); else router.replace('/'); }} />} />
       </Screen>
     );
   }
 
   const copyObs = async () => {
+    if (shareBusyRef.current) return;
+    shareBusyRef.current = true;
     const url = overlayUrl(match.liveCode);
     try {
       if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard) {
@@ -67,10 +98,26 @@ export default function Scoring() {
       }
     } catch {
       setNote(`Link: ${url}`);
+    } finally {
+      shareBusyRef.current = false;
+    }
+  };
+
+  const shareText = async (message: string) => {
+    if (shareBusyRef.current) return;
+    shareBusyRef.current = true;
+    try {
+      await Share.share({ message });
+    } catch {
+      // Dismissed sheet; nothing to say.
+    } finally {
+      shareBusyRef.current = false;
     }
   };
 
   const share = async () => {
+    if (shareBusyRef.current) return;
+    shareBusyRef.current = true;
     const url = liveUrl(match.liveCode);
     const text = `${match.setup.title} — live score: ${url}`;
     try {
@@ -82,6 +129,8 @@ export default function Scoring() {
       }
     } catch {
       setNote(`Could not share. The code is ${match.liveCode}`);
+    } finally {
+      shareBusyRef.current = false;
     }
   };
 
@@ -91,40 +140,79 @@ export default function Scoring() {
   // existing resume path reads the saved session). Needs the planned day —
   // without it there is no honest start time to give YouTube.
   const scheduleStream = async () => {
-    if (scheduling) return;
+    if (scheduling || schedulingRef.current) return;
     if (match.scheduledDay == null) {
       setNote('Pehle is match ka din aur time set karen (Edit match) — phir stream schedule hoga.');
       setMoreOpen(false);
       return;
     }
+    const day = new Date(match.scheduledDay);
+    const [hh, mm] = (match.scheduledTime ?? '15:00').split(':').map((x) => parseInt(x, 10) || 0);
+    day.setHours(hh, mm, 0, 0);
+    // eslint-disable-next-line react-hooks/purity -- scheduleStream runs from a tap, never during render.
+    if (day.getTime() <= Date.now()) {
+      // A past start time is refused by YouTube with a generic error that read
+      // as "account not connected". Say the real reason instead.
+      setNote('Match ka time guzar chuka hai — Edit match mein aane wala din/time set karen, phir stream schedule karen.');
+      setMoreOpen(false);
+      return;
+    }
+    schedulingRef.current = true;
     setScheduling(true);
     try {
-      const day = new Date(match.scheduledDay);
-      const [hh, mm] = (match.scheduledTime ?? '15:00').split(':').map((x) => parseInt(x, 10) || 0);
-      day.setHours(hh, mm, 0, 0);
       const session = await scheduleYouTube(await youTubeToken(), {
         title: streamTitle(match.setup),
-        privacy: 'public',
+        // Honour the destination sheet's Who-can-watch choice; hardcoding
+        // public silently published a stream the scorer set to Link-only.
+        privacy: (await loadPlan({ youtube: false, facebook: false })).privacy,
         startTime: day.toISOString(),
       });
-      await setLiveSession(match.setup.id, serializeSessions([session]));
+      // Merge, never replace: a saved Facebook session must survive scheduling.
+      await setLiveSession(match.setup.id, { ...match.liveSession, ...serializeSessions([session]) });
       setNote(`YouTube stream schedule ho gaya ✓ Watch link: ${session.watchUrl} — viewers reminder set kar sakte hain.`);
     } catch {
       setNote('YouTube stream schedule nahi ho saka — YouTube account connected hai? Live streaming enabled hai? Phir try karen.');
     } finally {
+      schedulingRef.current = false;
       setScheduling(false);
       setMoreOpen(false);
     }
   };
 
   const endMatch = () => {
-    if (state.result) return;
-    const go = () => void record(match.setup.id, { type: 'end-innings', reason: 'abandoned' });
+    if (state.result || endingRef.current) return;
+    endingRef.current = true;
+    const askedAtLength = match.events.length;
+    const askedContext = eventsContextRef.current;
+    const release = () => { endingRef.current = false; };
+    // Settled once, and the claim is held until the record lands:
+    // releasing in go() let a second End dialog queue behind the
+    // first while its record was still in flight.
+    let settled = false;
+    const go = () => {
+      if (settled) return;
+      settled = true;
+      markBack(); // 35C: alert-dismiss fallthrough
+      // 43C: a remote ball/result while the dialog sat open made
+      // this confirm abandon a match that had moved on (or already
+      // finished). Refuse visibly instead.
+      if (eventsLengthRef.current !== askedAtLength || eventsContextRef.current !== askedContext) {
+        setNote('The score changed on another phone — check it, then tap End match again.');
+        release();
+        return;
+      }
+      void record(match.setup.id, { type: 'end-innings', reason: 'abandoned' }).then(release, release);
+    };
+    const cancel = () => { if (!settled) { settled = true; markBack(); release(); } };
     if (Platform.OS === 'web') {
       if (typeof window !== 'undefined' && window.confirm('End this match now with no result?')) go();
+      else cancel();
       return;
     }
-    Alert.alert('End match?', 'The match stops now with no result.', [{ text: 'Cancel', style: 'cancel' }, { text: 'End match', style: 'destructive', onPress: go }]);
+    Alert.alert('End match?', 'The match stops now with no result.', [
+      { text: 'Cancel', style: 'cancel', onPress: cancel },
+      { text: 'End match', style: 'destructive', onPress: go },
+    ], { onDismiss: cancel });
   };
 
   const sheetRows: { key: string; icon: keyof typeof Ionicons.glyphMap; colour: string; label: string; sub: string; onPress: () => void }[] = [
@@ -139,7 +227,7 @@ export default function Scoring() {
                 colour: '#FF0000',
                 label: 'YouTube stream scheduled ✓',
                 sub: 'Tap to share the watch link — viewers can set a reminder',
-                onPress: () => void Share.share({ message: `Watch live: ${match.liveSession?.yt?.watchUrl ?? ''}` }).catch(() => undefined),
+                onPress: () => void shareText(`Watch live: ${match.liveSession?.yt?.watchUrl ?? ''}`),
               }
             : {
                 key: 'ytsched',
@@ -153,7 +241,7 @@ export default function Scoring() {
       : []),
     { key: 'obs', icon: 'desktop', colour: '#6C4BD8', label: 'OBS / Streamlabs', sub: 'Score overlay for a computer stream', onPress: () => setObsOpen(true) },
     { key: 'images', icon: 'images', colour: '#E08A1E', label: 'Scorecard images', sub: 'Summary and both innings', onPress: () => setImagesOpen(true) },
-    { key: 'text', icon: 'logo-whatsapp', colour: '#1E7A4C', label: 'Text summary', sub: 'Score and key moments as text', onPress: () => void Share.share({ message: summaryText(state, liveUrl(match.liveCode), match.events) }).catch(() => undefined) },
+    { key: 'text', icon: 'logo-whatsapp', colour: '#1E7A4C', label: 'Text summary', sub: 'Score and key moments as text', onPress: () => void shareText(summaryText(state, liveUrl(match.liveCode), match.events)) },
     { key: 'highlights', icon: 'star', colour: '#D4A017', label: 'Highlights', sub: 'Fours, sixes, wickets, videos', onPress: () => router.push({ pathname: '/highlights/[id]' as never, params: { id: match.setup.id } }) },
     { key: 'edit', icon: 'create', colour: c.primary, label: 'Edit match', sub: 'Overs, player names, any ball', onPress: () => router.push(`/edit/${match.setup.id}` as never) },
     { key: 'players', icon: 'people', colour: '#2F6FE4', label: 'Players', sub: 'Rename or add', onPress: () => router.push({ pathname: '/players/[id]', params: { id: match.setup.id } }) },
@@ -164,55 +252,81 @@ export default function Scoring() {
   return (
     <View style={{ flex: 1 }}>
       <Backdrop />
-      <Stack.Screen
-        options={{
-          title: `${match.setup.teams[0].short} vs ${match.setup.teams[1].short}`,
-          headerRight: () => (
-            <View style={{ flexDirection: 'row', gap: 4 }}>
-              {state.result ? null : <HeaderIcon name="videocam" label="Live camera" onPress={() => router.push(`/camera/${match.setup.id}`)} />}
-              <HeaderIcon name="ellipsis-horizontal" label="More" onPress={() => setMoreOpen(true)} />
-            </View>
-          ),
-        }}
-      />
-      <ScrollView contentContainerStyle={{ padding: space(4), gap: space(4), maxWidth: 720, width: '100%', alignSelf: 'center' }}>
-        {note ? <Text style={{ color: c.primary, fontWeight: '600' }}>{note}</Text> : null}
-        <Segmented
-          value={tab}
-          onChange={setTab}
-          options={[
-            { value: 'scoring', label: 'Scoring' },
-            { value: 'scorecard', label: 'Scorecard' },
-            { value: 'players', label: 'Players' },
-          ]}
-        />
-        {tab === 'scoring' ? (
-          <>
-            <ScoreHeader match={match} state={state} />
-            <PotmCard state={state} />
-            <ScoringPanel match={match} state={state} />
-          </>
-        ) : tab === 'players' ? (
-          <MatchPlayers match={match} state={state} />
-        ) : (
-          <MatchCentre tab={tab} state={state} events={match.events} colours={match.teamColours} />
-        )}
-        <Text style={{ color: c.muted, textAlign: 'center', fontSize: 12, marginTop: space(2) }}>
-          {tossText(match.setup) ? `${tossText(match.setup) ?? ''} · ` : ''}Live code {match.liveCode}
-        </Text>
-      </ScrollView>
-      <Modal visible={moreOpen} transparent animationType="slide" onRequestClose={() => setMoreOpen(false)}>
-        <View style={{ flex: 1, backgroundColor: 'rgba(10,10,12,0.5)', justifyContent: 'flex-end' }}>
-          <Pressable accessibilityLabel="Close" onPress={() => setMoreOpen(false)} style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }} />
+      {/* FAISAL (2026-12-12): no team-name/LIVE header card — minimal row only. */}
+      <Stack.Screen options={{ headerShown: false }} />
+      <View style={{ flexDirection: 'row', alignItems: 'center', paddingTop: insets.top + 4, paddingHorizontal: space(3), maxWidth: 720, width: '100%', alignSelf: 'center' }}>
+        <HeaderIcon name="arrow-back" label="Back" onPress={() => { if (!claimNav.peek()) return; if (!claimBack()) return; claimNav(); if (router.canGoBack()) router.back(); else router.replace('/'); }} />
+        <View style={{ flex: 1 }} />
+        {state.result ? null : <HeaderIcon name="videocam" label="Live camera" onPress={() => { if (claimNav()) router.push(`/camera/${match.setup.id}`); }} />}
+        <HeaderIcon name="ellipsis-horizontal" label="More" onPress={() => { if (!schedulingRef.current) setMoreOpen(true); }} />
+      </View>
+      {tab === 'scoring' ? (
+        // Design 1 (FAISAL 2026-12-12): score, then the scoring pad, then
+        // Graphics / Ads / Settings / Poll sections below in the scroll.
+        // No bottom tab bar; a little scroll is fine.
+        <ScrollView contentContainerStyle={{ padding: space(3), gap: space(3), maxWidth: 720, width: '100%', alignSelf: 'center', paddingBottom: space(8) }} keyboardShouldPersistTaps="handled">
+          {note ? <Text style={{ color: c.primary, fontWeight: '600' }}>{note}</Text> : null}
+          {/* Tabs on TOP on every screen (FAISAL, 2026-12-14): scoring had
+              them at the bottom, scorecard/players at the top. */}
+          <Segmented
+            value={tab}
+            onChange={setTab}
+            options={[
+              { value: 'scoring', label: 'Scoring' },
+              { value: 'scorecard', label: 'Scorecard' },
+              { value: 'players', label: 'Players' },
+            ]}
+          />
+          <ScoreHeader match={match} state={state} compact />
+          {/* The pad gets a fixed height so its keys fill it; a picker/result
+              renders inline at full height instead (FAISAL, 2026-12-14: the
+              strike picker was clipped inside this box in a dark frame). */}
+          <View style={state.result || state.current.needs ? undefined : { height: 372 }}>
+            <ScoringPanel key={match.setup.id} match={match} state={state} split shiftKey={note ?? ''} />
+          </View>
+          {match.team?.ownerRole === 'score' ? <OwnerLivePanel key={match.setup.id} matchId={match.setup.id} sections /> : null}
+        </ScrollView>
+      ) : (
+        <ScrollView contentContainerStyle={{ padding: space(4), gap: space(4), maxWidth: 720, width: '100%', alignSelf: 'center' }}>
+          {note ? <Text style={{ color: c.primary, fontWeight: '600' }}>{note}</Text> : null}
+          <Segmented
+            value={tab}
+            onChange={setTab}
+            options={[
+              { value: 'scoring', label: 'Scoring' },
+              { value: 'scorecard', label: 'Scorecard' },
+              { value: 'players', label: 'Players' },
+            ]}
+          />
+          {tab === 'players' ? (
+            <MatchPlayers match={match} state={state} />
+          ) : (
+            <>
+              <PotmCard state={state} />
+              <MatchCentre tab={tab} state={state} events={match.events} colours={match.teamColours} />
+            </>
+          )}
+          <Text style={{ color: c.muted, textAlign: 'center', fontSize: 12, marginTop: space(2) }}>
+            {tossText(match.setup) ? `${tossText(match.setup) ?? ''} · ` : ''}Live code {match.liveCode}
+          </Text>
+        </ScrollView>
+      )}
+      {/* Close stamps the nav claim and the closing sheet takes no
+          taps: Close-then-a-row through the slide-out shared/pushed/
+          ended what the scorer had just cancelled. */}
+      <Modal visible={moreOpen} transparent animationType="slide" onRequestClose={() => { claimNav(); markBack(); setMoreOpen(false); }}>
+        <View pointerEvents={moreOpen ? 'auto' : 'none'} style={{ flex: 1, backgroundColor: 'rgba(10,10,12,0.5)', justifyContent: 'flex-end' }}>
+          <Pressable accessibilityLabel="Close" onPress={() => { claimNav(); markBack(); setMoreOpen(false); }} style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }} />
           <View style={{ backgroundColor: c.bg, borderTopLeftRadius: 28, borderTopRightRadius: 28, maxHeight: '88%', maxWidth: 720, width: '100%', alignSelf: 'center', overflow: 'hidden' }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: space(5), paddingTop: space(4), paddingBottom: space(2) }}>
               <Text style={{ fontWeight: '800', fontSize: 19, flex: 1 }}>Match</Text>
-              <Pressable onPress={() => setMoreOpen(false)} hitSlop={10} accessibilityLabel="Close">
+              <Pressable onPress={() => { claimNav(); markBack(); setMoreOpen(false); }} hitSlop={10} accessibilityLabel="Close">
                 <Ionicons name="close" size={26} color={c.muted} />
               </Pressable>
             </View>
             <ScrollView contentContainerStyle={{ paddingHorizontal: space(4), paddingBottom: space(10), paddingTop: space(2) }}>
               {/* Grouped like Settings: share, pictures and text, the match itself, the voice. */}
+              {/* eslint-disable-next-line react-hooks/refs -- claimNav/schedulingRef are read inside the rows' press handlers, never during render. */}
               {SHEET_GROUPS.map((g) => (
                 <Group key={g.title} title={g.title}>
                   {g.keys.map((k, i) => {
@@ -227,6 +341,7 @@ export default function Scoring() {
                         title={r.label}
                         sub={r.sub}
                         onPress={() => {
+                          if (!claimNav()) return;
                           setMoreOpen(false);
                           r.onPress();
                         }}
@@ -245,22 +360,28 @@ export default function Scoring() {
                     <Row icon="people-outline" colour="#1E7A4C" title="Crowd cheer" right={<RowToggle value={voice.crowd} onChange={(v) => setVoicePrefs({ crowd: v })} />} />
                   </>
                 ) : null}
-                <Row icon="mic-outline" colour={c.primary} title="Record my voice" sub="Your own words for each moment" onPress={() => { setMoreOpen(false); router.push('/voice' as never); }} />
+                <Row icon="mic-outline" colour={c.primary} title="Record my voice" sub="Your own words for each moment" onPress={() => { if (!claimNav()) return; setMoreOpen(false); router.push('/voice' as never); }} />
               </Group>
             </ScrollView>
           </View>
+          {/* 44C: the row set shifts under an open sheet — the first
+              remote ball removes the Schedule row, a saved session
+              swaps its label, voice rows expand — pulling End match
+              up into a tap aimed at the row above. Re-arm the absorb
+              on the row-set/voice key, like the camera sheets. */}
+          <OpenAbsorb key={`${match.events.some((e) => e.type === 'ball') ? 'ball' : ''}|${match.liveSession?.yt ? 'yt' : ''}|${state.result ? 'result' : ''}|${voice.on ? 'voice' : ''}`} open={moreOpen} />
         </View>
       </Modal>
-      <Modal visible={obsOpen} transparent animationType="fade" onRequestClose={() => setObsOpen(false)}>
-        <View style={{ flex: 1, backgroundColor: 'rgba(10,10,12,0.72)', alignItems: 'center', justifyContent: 'center', padding: space(5) }}>
-          <Pressable accessibilityLabel="Close" onPress={() => setObsOpen(false)} style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }} />
+      <Modal visible={obsOpen} transparent animationType="fade" onRequestClose={() => { markBack(); setObsOpen(false); }}>
+        <View pointerEvents={obsOpen ? 'auto' : 'none'} style={{ flex: 1, backgroundColor: 'rgba(10,10,12,0.72)', alignItems: 'center', justifyContent: 'center', padding: space(5) }}>
+          <Pressable accessibilityLabel="Close" onPress={() => { markBack(); setObsOpen(false); }} style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }} />
           <View style={{ backgroundColor: c.surface, borderRadius: radius.xl, padding: space(6), gap: space(3), maxWidth: 460, width: '100%', shadowColor: '#000', shadowOpacity: 0.14, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 3 }}>
             <Text style={{ fontWeight: '800', fontSize: 20 }}>Score in OBS / Streamlabs</Text>
             <Text style={{ color: c.muted }}>Only the score bar shows; the rest is transparent. Keep scoring in this app.</Text>
             <View style={{ backgroundColor: c.surface2, borderRadius: radius.md, padding: space(3) }}>
               <Text selectable style={{ fontWeight: '700', fontSize: 13 }}>{overlayUrl(match.liveCode)}</Text>
             </View>
-            <Button title={obsCopied ? 'Copied' : 'Copy / share link'} icon={<Ionicons name="copy" size={18} color="#FFFFFF" />} onPress={() => void copyObs()} />
+            <Button title={obsCopied ? 'Copied' : 'Copy / share link'} icon={<Ionicons name="copy" size={18} color="#FFFFFF" />} onPress={() => copyObs()} />
             <View style={{ gap: 6 }}>
               {[
                 '1. In OBS / Streamlabs press + → "Browser Source"',
@@ -273,27 +394,29 @@ export default function Scoring() {
                 </Text>
               ))}
             </View>
-            <Pressable accessibilityRole="button" accessibilityLabel="Close" onPress={() => setObsOpen(false)} style={{ alignSelf: 'center', padding: 6 }}>
+            <Pressable accessibilityRole="button" accessibilityLabel="Close" onPress={() => { markBack(); setObsOpen(false); }} style={{ alignSelf: 'center', padding: 6 }}>
               <Text style={{ color: c.muted, fontWeight: '600' }}>Close</Text>
             </Pressable>
           </View>
+          <OpenAbsorb open={obsOpen} />
         </View>
       </Modal>
       <TeamSheet match={match} visible={teamOpen} onClose={() => setTeamOpen(false)} />
       <ShareImages visible={imagesOpen} onClose={() => setImagesOpen(false)} state={state} colours={match.teamColours} link={liveUrl(match.liveCode)} />
-      <Modal visible={qrOpen} transparent animationType="fade" onRequestClose={() => setQrOpen(false)}>
-        <View style={{ flex: 1, backgroundColor: 'rgba(10,10,12,0.72)', alignItems: 'center', justifyContent: 'center', padding: space(5) }}>
-          <Pressable accessibilityLabel="Close" onPress={() => setQrOpen(false)} style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }} />
+      <Modal visible={qrOpen} transparent animationType="fade" onRequestClose={() => { markBack(); setQrOpen(false); }}>
+        <View pointerEvents={qrOpen ? 'auto' : 'none'} style={{ flex: 1, backgroundColor: 'rgba(10,10,12,0.72)', alignItems: 'center', justifyContent: 'center', padding: space(5) }}>
+          <Pressable accessibilityLabel="Close" onPress={() => { markBack(); setQrOpen(false); }} style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }} />
           <View style={{ backgroundColor: c.surface, borderRadius: radius.xl, padding: space(6), alignItems: 'center', gap: space(3), maxWidth: 380, width: '100%', shadowColor: '#000', shadowOpacity: 0.14, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 3 }}>
             <Text style={{ fontWeight: '800', fontSize: 20 }}>Scan to follow live</Text>
             <Text style={{ color: c.muted, textAlign: 'center' }}>Point a phone camera at the QR to open the score.</Text>
             <QrCode value={liveUrl(match.liveCode)} size={240} />
             <Text style={{ fontWeight: '800', fontSize: 22, letterSpacing: 3 }}>{match.liveCode}</Text>
-            <Button title="Share link" icon={<Ionicons name="share-social" size={18} color="#FFFFFF" />} onPress={() => void share()} />
-            <Pressable accessibilityRole="button" accessibilityLabel="Close" onPress={() => setQrOpen(false)} style={{ padding: 6 }}>
+            <Button title="Share link" icon={<Ionicons name="share-social" size={18} color="#FFFFFF" />} onPress={() => share()} />
+            <Pressable accessibilityRole="button" accessibilityLabel="Close" onPress={() => { markBack(); setQrOpen(false); }} style={{ padding: 6 }}>
               <Text style={{ color: c.muted, fontWeight: '600' }}>Close</Text>
             </Pressable>
           </View>
+          <OpenAbsorb open={qrOpen} />
         </View>
       </Modal>
     </View>
@@ -319,4 +442,16 @@ function HeaderIcon({ name, label, onPress, active }: { name: keyof typeof Ionic
       <Ionicons name={name} size={22} color={active ? c.primary : c.text} />
     </Pressable>
   );
+}
+
+/**
+ * 44C: identity keying. A param swap reuses this route's component, so
+ * the previous identity's open sheets, drafts, busy claims and armed
+ * picks carried into the new one (43C keyed the panels inside the
+ * match/remote screens; the screens themselves were still unkeyed).
+ * Keying by the route param remounts clean on a swap and only then.
+ */
+export default function ScoringRoute() {
+  const params = useLocalSearchParams<{ id?: string }>();
+  return <Scoring key={params.id ?? ''} />;
 }

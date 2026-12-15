@@ -3,12 +3,14 @@ import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Alert, Linking, Pressable, View } from 'react-native';
 import { Screen } from '@/ui/kit';
 import { AppHeader } from '@/ui/AppHeader';
 import { BatBallMark } from '@/ui/BrandMark';
 import { openCreateSheet } from '@/ui/CreateSheet';
+import { useOpenClaim } from '@/ui/MatchCards';
+import { markBack } from '@/ui/backClaim';
 import { Rise, Squish } from '@/ui/Motion';
 import { installUpdate, useUpdate } from '@/update/useUpdate';
 import { Text } from '@/ui/Text';
@@ -56,11 +58,17 @@ function OrganizerHome() {
   const { update } = useUpdate();
   // True while a tapped update is being downloaded and hash-checked before opening.
   const [installing, setInstalling] = useState(false);
+  // Synchronous twin: `installing` state lands after render, so a fast
+  // double tap opened the no-checksum URL twice (and stacked two
+  // blocked alerts on the checksum path).
+  const installingRef = useRef(false);
 
   // Tap the banner: without a published checksum the URL opens as before; with one, the
   // APK is downloaded and hashed first, and only opens when the hash matches.
   const onUpdateTap = async () => {
-    if (!update || installing) return;
+    if (!update || installingRef.current) return;
+    installingRef.current = true;
+    try {
     if (!update.sha256) {
       void Linking.openURL(update.url);
       return;
@@ -74,7 +82,14 @@ function OrganizerHome() {
         result.reason === 'mismatch'
           ? 'The downloaded file did not match the published checksum, so it was not installed. Please try again later.'
           : 'The update could not be checked before installing, so it was not opened. Check your connection and try again.',
+        [{ text: 'OK', onPress: () => markBack() }], // 35C: alert-dismiss fallthrough
       );
+    }
+    } finally {
+      // Hold the claim a second (36C): the no-checksum path returned
+      // synchronously after void openURL, releasing the ref before the
+      // double tap's second tap — the browser opened twice.
+      setTimeout(() => { installingRef.current = false; }, 1000);
     }
   };
 
@@ -82,6 +97,8 @@ function OrganizerHome() {
   // from "Scoring") opens the Join screen: type the code of the match running on the
   // other device, or scan its QR — watching and remote scoring both start there.
   // Teams lives in the bottom nav, not here.
+  // One claim across the tiles: a double tap pushed Join/Future twice.
+  const claimTile = useOpenClaim();
   const tiles: { icon: keyof typeof Ionicons.glyphMap; label: string; go: () => void }[] = [
     { icon: 'people', label: 'My Matches', go: () => router.replace('/matches' as never) },
     { icon: 'trophy', label: 'My Tournaments', go: () => router.replace('/tournaments' as never) },
@@ -146,7 +163,7 @@ function OrganizerHome() {
             {rows.map((row, ri) => (
               <Rise key={ri} i={ri + 1} style={{ flexDirection: 'row', gap: space(2) }}>
                 {row.map((t) => (
-                  <Pressable key={t.label} accessibilityRole="button" accessibilityLabel={t.label} onPress={t.go} style={{ flex: 1, backgroundColor: c.surface, borderRadius: 18, borderWidth: 1, borderColor: c.line, paddingVertical: 18, paddingHorizontal: 2, alignItems: 'center', gap: 8, shadowColor: '#000', shadowOpacity: 0.18, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 4 }}>
+                  <Pressable key={t.label} accessibilityRole="button" accessibilityLabel={t.label} onPress={() => { if (claimTile()) t.go(); }} style={{ flex: 1, backgroundColor: c.surface, borderRadius: 18, borderWidth: 1, borderColor: c.line, paddingVertical: 16, paddingHorizontal: 2, alignItems: 'center', gap: 3, shadowColor: '#000', shadowOpacity: 0.18, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 4 }}>
                     <Ionicons name={t.icon} size={30} color={TILE_NAVY} />
                     <Text style={{ fontSize: 12, fontWeight: '700', color: c.text }} numberOfLines={1}>
                       {t.label}

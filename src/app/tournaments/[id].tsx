@@ -2,6 +2,9 @@ import { Ionicons } from '@expo/vector-icons';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Image, Pressable, View } from 'react-native';
+import { claimBack } from '@/ui/backClaim';
+import { useBackLayer } from '@/ui/useBackLayer';
+import { useOpenClaim } from '@/ui/MatchCards';
 import { Text } from '@/ui/Text';
 import { DESIGNS, TEAM_COLOURS, readableOn } from '@/design/themes';
 import {
@@ -40,22 +43,30 @@ type Tab = 'matches' | 'table' | 'stats';
  * A tournament's own world: its banner, then its matches round by round (each opens its match,
  * with everything a match has), the points table, and its top players.
  */
-export default function TournamentPage() {
+function TournamentPage() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const c = useColors();
+  const claimOpen = useOpenClaim(); // 34C: poster/player-row double-push
   const t = useTournament(id);
   const matches = useMatches();
   const [tab, setTab] = useState<Tab>('matches');
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Synchronous twin of busy: a fast double tap scheduled every fixture
+  // twice / added duplicate semi-finals or finals.
+  const busyRef = useRef(false);
+  useBackLayer(() => busyRef.current); // 49C: hardware back honours the same busy lock as in-screen Back
   const byId = useMemo(() => new Map(matches.map((m) => [m.setup.id, m])), [matches]);
   const now = useMinuteNow();
-  const goBack = () => (router.canGoBack() ? router.back() : router.replace('/tournaments' as never));
+  // Back/posters/player rows stayed live while a create ran: opening a
+  // fixture pushes after its await, so backing out (or opening a poster)
+  // mid-create was hijacked by that finishing push.
+  const goBack = () => { if (busyRef.current) return; if (!claimBack()) return; if (router.canGoBack()) router.back(); else router.replace('/tournaments' as never); };
   const header = (
     <>
       <Stack.Screen options={{ headerShown: false }} />
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: space(5), marginBottom: space(4) }}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Back" hitSlop={10} onPress={goBack} style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Back" hitSlop={10} disabled={busy} onPress={goBack} style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
           <Ionicons name="arrow-back" size={24} color={c.text} />
         </Pressable>
         <Text style={{ color: c.text, fontSize: 26, fontWeight: '800', letterSpacing: -0.4 }}>Tournament</Text>
@@ -137,7 +148,8 @@ export default function TournamentPage() {
 
   /** Creates a scheduled match for every fixture that has none yet, and links each to its fixture. */
   const scheduleAll = async () => {
-    if (busy || unlinked.length === 0) return;
+    if (busyRef.current || unlinked.length === 0) return;
+    busyRef.current = true;
     setBusy(true);
     setNote(null);
     try {
@@ -153,24 +165,61 @@ export default function TournamentPage() {
     } catch {
       setNote('Could not create all the fixture matches. Try again.');
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
 
   const startPlayoffs = async () => {
-    if (busy || semisToAdd.length === 0) return;
+    if (busyRef.current || semisToAdd.length === 0) return;
+    busyRef.current = true;
     setBusy(true);
-    await addFixtures(t.id, semisToAdd);
-    setBusy(false);
-    setNote('Semi-finals created from the top 4 of the table.');
+    try {
+      await addFixtures(t.id, semisToAdd);
+      setNote('Semi-finals created from the top 4 of the table.');
+    } catch {
+      // Without this, a failed write left busy stuck on and every
+      // tournament action dead until the screen remounted.
+      setNote('Could not create the semi-finals. Try again.');
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
   };
 
   const createFinal = async () => {
-    if (busy || !finalToAdd) return;
+    if (busyRef.current || !finalToAdd) return;
+    busyRef.current = true;
     setBusy(true);
-    await addFixtures(t.id, [finalToAdd]);
-    setBusy(false);
-    setNote('The final is set.');
+    try {
+      await addFixtures(t.id, [finalToAdd]);
+      setNote('The final is set.');
+    } catch {
+      setNote('Could not create the final. Try again.');
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  };
+
+  // Opening an unlinked fixture CREATES its match: unguarded, a fast
+  // double tap (or fixture + "Create matches for all") created two
+  // matches for one fixture, linkFixture keeping only the second and
+  // orphaning the first. It shares busyRef with scheduleAll / playoffs /
+  // final, so every create path excludes the others. A failed create
+  // also used to reject unhandled with no note on screen.
+  const openFixtureClaimed = async (f: Fixture, matchId: string | undefined) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      await openFixture(t, f, matchId);
+    } catch {
+      setNote('Could not open this fixture. Try again.');
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
   };
 
   /** One fixture as a card: its two teams, and where its match stands. */
@@ -200,7 +249,7 @@ export default function TournamentPage() {
       </View>
     );
     return (
-      <Pressable accessibilityRole="button" accessibilityLabel={`${team(f.home)?.name ?? ''} vs ${team(f.away)?.name ?? ''}`} key={f.id} onPress={() => void openFixture(t, f, m?.setup.id)} style={({ pressed }) => ({ backgroundColor: pressed ? c.surface2 : c.surface, borderWidth: 1, borderColor: c.line, borderRadius: radius.lg, padding: space(3), gap: 8 })}>
+      <Pressable accessibilityRole="button" accessibilityLabel={`${team(f.home)?.name ?? ''} vs ${team(f.away)?.name ?? ''}`} key={f.id} disabled={busy} onPress={() => void openFixtureClaimed(f, m?.setup.id)} style={({ pressed }) => ({ backgroundColor: pressed ? c.surface2 : c.surface, borderWidth: 1, borderColor: c.line, borderRadius: radius.lg, padding: space(3), gap: 8 })}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
           {side(f.home)}
           <Text style={{ color: c.muted, fontWeight: '700', fontSize: 12 }}>vs</Text>
@@ -240,7 +289,8 @@ export default function TournamentPage() {
             accessibilityRole="button"
             accessibilityLabel="Tournament poster"
             hitSlop={8}
-            onPress={() => router.push(`/tournament-poster/${t.id}` as never)}
+            disabled={busy}
+            onPress={() => { if (claimOpen()) router.push(`/tournament-poster/${t.id}` as never); }}
             style={({ pressed }) => ({ width: 40, height: 40, borderRadius: 20, backgroundColor: c.surface2, alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.7 : 1 })}
           >
             <Ionicons name="image" size={19} color={c.text} />
@@ -249,7 +299,8 @@ export default function TournamentPage() {
             accessibilityRole="button"
             accessibilityLabel="Monthly fixtures poster"
             hitSlop={8}
-            onPress={() => router.push(`/fixtures-poster/${t.id}` as never)}
+            disabled={busy}
+            onPress={() => { if (claimOpen()) router.push(`/fixtures-poster/${t.id}` as never); }}
             style={({ pressed }) => ({ width: 40, height: 40, borderRadius: 20, backgroundColor: c.surface2, alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.7 : 1 })}
           >
             <Ionicons name="calendar" size={19} color={c.text} />
@@ -270,7 +321,7 @@ export default function TournamentPage() {
         ) : null}
       </View>
 
-      <TournamentPublicSection t={t} stateFor={stateFor} liveCodeFor={(mid) => byId.get(mid)?.liveCode} scoringFor={(mid) => { const m = byId.get(mid); return m ? lastScoringAtOf(m) : undefined; }} />
+      <TournamentPublicSection t={t} disabled={busy} stateFor={stateFor} liveCodeFor={(mid) => byId.get(mid)?.liveCode} scoringFor={(mid) => { const m = byId.get(mid); return m ? lastScoringAtOf(m) : undefined; }} />
 
       <Segmented<Tab>
         value={tab}
@@ -386,7 +437,7 @@ export default function TournamentPage() {
               <Card key={title} style={{ padding: 0, overflow: 'hidden', backgroundColor: c.surface, borderColor: c.line, borderRadius: radius.lg, shadowOpacity: 0, elevation: 0 }}>
                 <Text style={{ color: c.muted, fontWeight: '800', fontSize: 12, letterSpacing: 1, paddingHorizontal: space(4), paddingVertical: space(3), backgroundColor: c.surface2 }}>{title}</Text>
                 {rows.map((row, i) => (
-                  <Pressable accessibilityRole="button" accessibilityLabel={row.name} key={`${row.name}-${row.team}`} onPress={() => router.push(`/player/${encodeURIComponent(row.name)}` as never)} style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', paddingHorizontal: space(4), paddingVertical: 12, borderTopWidth: i ? 1 : 0, borderTopColor: c.line, backgroundColor: pressed ? c.surface2 : 'transparent' })}>
+                  <Pressable accessibilityRole="button" accessibilityLabel={row.name} key={`${row.name}-${row.team}`} disabled={busy} onPress={() => { if (claimOpen()) router.push(`/player/${encodeURIComponent(row.name)}` as never); }} style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', paddingHorizontal: space(4), paddingVertical: 12, borderTopWidth: i ? 1 : 0, borderTopColor: c.line, backgroundColor: pressed ? c.surface2 : 'transparent' })}>
                     <Text style={{ width: 22, color: i === 0 ? c.accent : c.muted, fontWeight: '900' }}>{i + 1}</Text>
                     <View style={{ flex: 1 }}>
                       <Text style={{ fontWeight: '700' }} numberOfLines={1}>
@@ -425,11 +476,13 @@ export default function TournamentPage() {
  */
 function TournamentPublicSection({
   t,
+  disabled,
   stateFor,
   liveCodeFor,
   scoringFor,
 }: {
   t: Tournament;
+  disabled?: boolean;
   stateFor: (matchId: string) => MatchState | undefined;
   liveCodeFor: (matchId: string) => string | undefined;
   scoringFor: (matchId: string) => number | undefined;
@@ -486,7 +539,7 @@ function TournamentPublicSection({
             {isPublic ? 'Anyone can find this tournament, its table and its live matches.' : 'This tournament stays off the public directory.'}
           </Text>
         </View>
-        <Toggle value={isPublic} onChange={flip} />
+        <Toggle value={isPublic} disabled={disabled} onChange={flip} />
       </View>
       {isPublic ? (
         <>
@@ -495,7 +548,7 @@ function TournamentPublicSection({
               <Text style={{ fontWeight: '900', fontSize: 16, letterSpacing: 3 }}>{code}</Text>
             </View>
             <View style={{ flex: 1 }}>
-              <Button title="Publish now" tone="secondary" onPress={publishByHand} />
+              <Button title="Publish now" tone="secondary" disabled={disabled} onPress={publishByHand} />
             </View>
           </View>
           {note ? <Text style={{ fontSize: 12.5, color: c.muted }}>{note}</Text> : null}
@@ -539,4 +592,16 @@ async function openFixture(t: Tournament, f: Fixture, matchId: string | undefine
   });
   await linkFixture(t.id, f.id, m.setup.id);
   router.push({ pathname: '/players/[id]', params: { id: m.setup.id } });
+}
+
+/**
+ * 44C: identity keying. A param swap reuses this route's component, so
+ * the previous identity's open sheets, drafts, busy claims and armed
+ * picks carried into the new one (43C keyed the panels inside the
+ * match/remote screens; the screens themselves were still unkeyed).
+ * Keying by the route param remounts clean on a swap and only then.
+ */
+export default function TournamentPageRoute() {
+  const params = useLocalSearchParams<{ id?: string }>();
+  return <TournamentPage key={params.id ?? ''} />;
 }
