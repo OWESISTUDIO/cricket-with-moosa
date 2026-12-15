@@ -1,4 +1,4 @@
-import { checkIngest, ingestLabel, type Ingest } from '@/accounts/ingest';
+import { probeYouTube, ingestLabel, type Ingest } from '@/accounts/ingest';
 import { localDisplay, localReplay } from '@/team/localReplay';
 import { Ionicons } from '@expo/vector-icons';
 import * as DocumentPicker from 'expo-document-picker';
@@ -36,7 +36,7 @@ import { claimBack, markBack, pushCameraBackOwner } from '@/ui/backClaim';
 import { OpenAbsorb } from '@/ui/Sheet';
 import { snapshot } from '@/ui/snapshot';
 import { deliveries, momentFor, scoreModel } from '@/design/scoreModel';
-import { useScoreboardSize } from '@/design/scoreboardSize';
+import { useScoreboardSize, type BoardBox } from '@/design/scoreboardSize';
 import { detectBallSpeed, DETECTION_WINDOW_MS, parseMotionSamples, SAMPLE_STEP_MS } from '@/engine/ballSpeedDetect';
 import { isAutoSpeedEnabled, loadAutoSpeedSetting, noteAutoSpeedFailed, setAutoSpeedMeasuring, suggestAutoSpeed } from '@/live/autoSpeed';
 import { liveUrl } from '@/live/links';
@@ -65,14 +65,16 @@ import { canonicalId } from '@/live/inputLimits';
 import { useFreeSpace } from '@/store/freeSpace';
 import { useTournament } from '@/store/tournaments';
 import { loadStreamKeys, type StreamKeys } from '@/store/streamKeys';
-import { joinCode, type ReplayFeedback, type CamOrder, type CameraAdCatalog } from '@/team/protocol';
+import { joinCode, parseJoinCode, type ReplayFeedback, type CamOrder, type CameraAdCatalog } from '@/team/protocol';
+import { CameraSignalChannel } from '@/team/cameraSignal';
 import { registerLocalCamera, noteLocalAngle, setLocalCameraFeed, useCamState } from '@/team/host';
 import { Choices, Group, Row, RowButton, Toggle } from '@/ui/SettingsKit';
 import { Text, TextInput } from '@/ui/Text';
 import { useColors } from '@/ui/tokens';
 import { LiveStudioView, CameraFeedView, getLanAddress, makeHighlightsReliable, sampleMotion, type LiveStatusEvent } from '../../modules/live-studio';
-import { FEED_PORT, TWO_CAMERAS_SHORT, feedQuality, feedQualityLabel, getCameraId, type CameraAngle, type FeedQuality } from '@/live/cameraAngles';
+import { CAMERA2_SAME_NETWORK, FEED_PORT, TWO_CAMERAS_SHORT, feedQuality, feedQualityLabel, getCameraId, type CameraAngle, type FeedQuality } from '@/live/cameraAngles';
 import { failureText } from './failureText';
+import { mirrorUrlExpiry, resolveMirrorLink } from './mirror';
 import { DEFAULT_CAMERA_ZOOM, loadCameraZoom, mergeCameraZoom, saveCameraZoom, withCameraZoom, type CameraFacing, type CameraZoom } from './zoom';
 import { AdjustPanel } from './AdjustPanel';
 import { FacebookChatPanel, YouTubeChatPanel } from './LiveChatPanel';
@@ -286,6 +288,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
   const rebuildingEnd = useRef(false);
   const usedTransport = useRef(false);
   const [transportId, setTransportId] = useState(0);
+  const ingestEpoch = useRef(0);
   const [ingest, setIngest] = useState<Ingest>('checking');
   const [lastBroadcast, setLastBroadcast] = useState('');
   const endingLiveRef = useRef(false);
@@ -315,6 +318,75 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
   // Declared here (not with the live controls below) so askReplay can
   // explain a refused replay instead of swallowing the tap.
   const [message, setMessage] = useState<string | null>(null);
+  // Mirror live (FAISAL, 2026-12-15): this phone shows the other phone's
+  // Facebook/YouTube live full-frame and re-streams it to the other
+  // platform — one scoring, scoreboard already in the source picture,
+  // so this phone draws no scoreboard/graphic/ad over it.
+  const [mirrorLink, setMirrorLink] = useState('');
+  const [mirror, setMirror] = useState<{ id: string; url: string; label: string; link: string } | null>(null);
+  const [mirrorState, setMirrorState] = useState<'buffering' | 'playing' | 'reconnecting' | null>(null);
+  const [mirrorBusy, setMirrorBusy] = useState(false);
+  const mirrorRef = useRef<typeof mirror>(null);
+  useEffect(() => { mirrorRef.current = mirror; }, [mirror]);
+  const mirrorStateRef = useRef<typeof mirrorState>(null);
+  useEffect(() => { mirrorStateRef.current = mirrorState; }, [mirrorState]);
+  // Synchronous twin of mirrorBusy: two Show taps in one frame both read
+  // the state as idle and resolved/started the mirror twice.
+  const mirrorBusyRef = useRef(false);
+  const stopMirror = useCallback(() => {
+    setMirror(null);
+    setMirrorState(null);
+  }, []);
+  const startMirror = useCallback(async () => {
+    if (mirrorBusyRef.current) return;
+    mirrorBusyRef.current = true;
+    setMirrorBusy(true);
+    try {
+      const targets = await facebookSaved().catch(() => []);
+      const resolved = await resolveMirrorLink(mirrorLink, targets.map((t) => t.token).filter(Boolean));
+      if (!resolved.ok) {
+        setMessage(resolved.message);
+        return;
+      }
+      // The mirror owns the frame: clear everything that would fight it.
+      setGraphic(null);
+      setActiveBroadcastAd(null);
+      setBreakSlate(false);
+      setMirrorState('buffering');
+      setMirror({ id: `mirror-${Date.now()}`, url: resolved.url, label: resolved.label, link: mirrorLink.trim() });
+      setMessage('Mirror shuru ho raha hai — doosre phone ki live picture is phone ki live par dikhegi.');
+    } catch {
+      setMessage('Mirror shuru nahi ho saka — internet check karke dobara koshish karen.');
+    } finally {
+      mirrorBusyRef.current = false;
+      setMirrorBusy(false);
+    }
+  }, [mirrorLink]);
+  // Resolved manifest URLs expire (YouTube ~hours, Facebook sooner):
+  // re-resolve quietly and restart only when the URL actually changed,
+  // so a long match never dies on an expired link mid-over.
+  useEffect(() => {
+    if (!mirror) return undefined;
+    const timer = setInterval(() => {
+      void (async () => {
+        const current = mirrorRef.current;
+        if (!current) return;
+        // Signed URLs differ on every resolve, so re-resolving on a plain
+        // timer restarted a healthy mirror and interrupted the picture.
+        // Only refresh when the current URL is about to expire, or the
+        // player is already reconnecting (a fresh URL is the fix then).
+        const expiry = mirrorUrlExpiry(current.url);
+        const expiring = expiry !== null && expiry - Date.now() < 10 * 60_000;
+        if (!expiring && mirrorStateRef.current !== 'reconnecting') return;
+        const targets = await facebookSaved().catch(() => []);
+        const resolved = await resolveMirrorLink(current.link, targets.map((t) => t.token).filter(Boolean));
+        if (resolved.ok && resolved.url !== current.url && mirrorRef.current?.id === current.id) {
+          setMirror({ ...current, id: `mirror-${Date.now()}`, url: resolved.url });
+        }
+      })();
+    }, 60_000);
+    return () => clearInterval(timer);
+  }, [mirror?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   // Two camera angles, one smooth stream: the second phone feeds this phone over
   // the LAN, and the switch only flips the feed filter — the RTMP connections
   // never stop. Sound always stays on this phone's microphone.
@@ -325,6 +397,10 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
   const [feedFps, setFeedFps] = useState(0);
   const [feedStatus, setFeedStatus] = useState<string | null>(null);
   const [lanIp, setLanIp] = useState<string | null>(null);
+  const [feedSignalIn, setFeedSignalIn] = useState('');
+  const [localCamId, setLocalCamId] = useState<string | null>(null);
+  const signalChannel = useRef<CameraSignalChannel | null>(null);
+  const signalNonce = useRef(0);
   const lastAngleReport = useRef(0);
   const switchAngle = useCallback((next: CameraAngle) => {
     setAngleAsk(`${String(next)}|${String(Date.now())}`);
@@ -418,6 +494,11 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
   // (the native side does exactly that) instead of being dropped by the
   // local anti-double-tap guard below.
   const askReplay = (queue = false) => {
+    if (mirrorRef.current) {
+      clearSuggest();
+      setMessage('Mirror chal raha hai — replay doosre phone se chalega, wahi picture yahan dikhegi.');
+      return;
+    }
     if (secondCameraPhone) {
       clearSuggest();
       setMessage('Ye phone Camera 2 hai — replay Camera 1 (main camera) par chalta hai. Wahan Replay dabayen.');
@@ -587,6 +668,10 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
   const graphicDeadline = useRef(0);
   const graphicPaused = useRef<{ id: Graphic; remainingMs: number } | null>(null);
   const showGraphic = (g: Graphic | null, seconds?: number) => {
+    // The mirror owns the frame: a graphic asked for now (local tile,
+    // remote scorer, end-of-over) must not queue up and pop over the
+    // picture when the mirror stops, nor whoosh over its sound.
+    if (g && mirrorRef.current) return;
     if (graphicTimer.current) clearTimeout(graphicTimer.current);
     graphicTimer.current = null;
     graphicPaused.current = null;
@@ -702,6 +787,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
         if (localCameraMatch) {
           void getCameraId().then((id) => {
             if (!alive) return;
+            setLocalCamId(id);
             setLocalCameraFeed(localCameraMatch, id, ip);
             // Keep Camera 1 fresh: the owner re-announces it every 20 s, like a
             // remote camera does, so it is never pruned as stale while this screen
@@ -709,7 +795,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
             // Camera 1 by mistake. When the screen closes the timer stops and the
             // entry goes stale on its own, as it should.
             timer = setInterval(() => setLocalCameraFeed(localCameraMatch, id, ip), 20_000);
-          });
+          }).catch(() => undefined);
         }
       })
       .catch(() => undefined);
@@ -726,9 +812,11 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
     let timer: ReturnType<typeof setInterval> | undefined;
     const announce = async () => {
       const ip = lanIp ?? (await getLanAddress().catch(() => null));
-      if (!alive || !ip) return;
-      setLanIp(ip);
-      await announceCamera?.(ip).catch(() => undefined);
+      if (!alive) return;
+      if (ip) setLanIp(ip);
+      // No LAN address (different internet): still announce — the
+      // owner assigns Camera 2 and the picture comes over WebRTC.
+      await announceCamera?.(ip ?? '').catch(() => undefined);
     };
     void announce();
     timer = setInterval(() => void announce(), 20_000);
@@ -737,6 +825,40 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
       if (timer) clearInterval(timer);
     };
   }, [remote, remoteCameraId, lanIp, announceCamera]);
+  // Camera 2 over the internet: WebRTC signalling through MQTT, locked
+  // with the join secret. Both camera phones open it — Camera 2 offers,
+  // Camera 1 answers; the video itself flows phone to phone. Guarded:
+  // a signalling failure must never crash the camera screen (the
+  // Camera 2 tap exit, FAISAL 2026-12-15).
+  const signalLiveCode = remote ? parseJoinCode(remote.code)?.liveCode ?? null : match.liveCode ?? null;
+  const signalSecret = remote ? parseJoinCode(remote.code)?.secret ?? null : match.team?.secret ?? null;
+  const signalMe = remote ? remoteCameraId : localCamId;
+  useEffect(() => {
+    if (!signalLiveCode || !signalSecret || !signalMe) return undefined;
+    let channel: CameraSignalChannel | null = null;
+    try {
+      channel = new CameraSignalChannel(signalLiveCode, signalSecret, signalMe, (_from, signal) => {
+        try {
+          const parsed = JSON.parse(signal) as Record<string, unknown>;
+          parsed._n = ++signalNonce.current;
+          setFeedSignalIn(JSON.stringify(parsed));
+        } catch {
+          setFeedSignalIn(signal);
+        }
+      });
+      signalChannel.current = channel;
+    } catch {
+      channel = null;
+    }
+    return () => {
+      try { channel?.close(); } catch { /* already gone */ }
+      if (signalChannel.current === channel) signalChannel.current = null;
+    };
+  }, [signalLiveCode, signalSecret, signalMe]);
+  const sendFeedSignal = useCallback((json: string | undefined) => {
+    if (!json) return;
+    try { signalChannel.current?.send(json); } catch { /* retry comes with the next signal */ }
+  }, []);
   // Each local-control delivery is a new command; applying it (replay, graphic, ad, slate,
   // ticker) is intentional sync of external state, once per delivery.
   /* eslint-disable react-hooks/set-state-in-effect */
@@ -745,11 +867,11 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
     if (localControl.replayStopAt) stopReplay();
     if (localControl.replayAt) askReplay(true);
     if (localControl.graphic !== undefined) showGraphic(localControl.graphic as Graphic | null);
-    if (localControl.adPick) {
+    if (localControl.adPick && !mirrorRef.current) {
       if (localControl.adPick.id) setBreakSlate(false);
       setActiveBroadcastAd(localControl.adPick.id);
     }
-    if (localControl.breakSlate !== undefined) {
+    if (localControl.breakSlate !== undefined && !mirrorRef.current) {
       if (localControl.breakSlate) setActiveBroadcastAd(null);
       setBreakSlate(localControl.breakSlate);
     }
@@ -808,8 +930,10 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
     if (cam.adPick && cam.adPick.at > lastRemoteAd.current) {
       if (cam.adPick.id === null || adsState.ads.some((ad) => ad.id === cam.adPick?.id)) {
         lastRemoteAd.current = cam.adPick.at;
-        if (cam.adPick.id) setBreakSlate(false);
-        setActiveBroadcastAd(cam.adPick.id);
+        if (!mirrorRef.current) {
+          if (cam.adPick.id) setBreakSlate(false);
+          setActiveBroadcastAd(cam.adPick.id);
+        }
       }
     }
     // A heartbeat or ticker update repeats the last graphic. Do not bring it
@@ -820,7 +944,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
       // timer (or its replay-paused entry) must not clear this pick early.
       showGraphic(cam.graphic === 'scorecard' ? 'card' : (cam.graphic as Graphic | null));
     }
-    if (cam.breakSlate !== undefined) {
+    if (cam.breakSlate !== undefined && !mirrorRef.current) {
       setBreakSlate(cam.breakSlate);
     }
     if (cam.ticker) {
@@ -1115,6 +1239,14 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
   }
   // The app-drawn scoreboard picture for the stream (null → native painter draws the bar).
   const [overlayImage, setOverlayImage] = useState<string | null>(null);
+  // The measured board box in the captured picture (stream units): the
+  // native lane rides it so the truck drives on the drawn board.
+  const [boardBox, setBoardBox] = useState<BoardBox | null>(null);
+  const onBoardBox = useCallback((box: BoardBox) => {
+    setBoardBox((prev) =>
+      prev && Math.abs(prev.x - box.x) < 1 && Math.abs(prev.y - box.y) < 1 && Math.abs(prev.w - box.w) < 1 && Math.abs(prev.h - box.h) < 1 ? prev : box,
+    );
+  }, []);
   const onImage = useCallback((uri: string | null) => setOverlayImage(uri), []);
   // The native fallback scoreboard only if the chosen design's picture has not come within 3 s,
   // so the bar opens in the chosen design instead of flashing the default one first.
@@ -1281,6 +1413,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
   const beginTransport = useCallback((urls: [string, string]) => {
     if (usedTransport.current) restartCamera();
     usedTransport.current = true;
+    ingestEpoch.current++;
     setIngest('checking');
     setViewers(null);
     setTransportId(n => n + 1);
@@ -1296,26 +1429,28 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
     let misses = 0;
     let recovered = false;
     let warned = false;
+    let ended = false;
     let controller: AbortController | undefined;
     const started = Date.now();
     const tick = async () => {
-      if (closed || pending) return;
+      if (closed || pending || ended) return;
+      const epoch = ingestEpoch.current;
       pending = true;
       const probe = new AbortController();
       controller = probe;
       let timeout: ReturnType<typeof setTimeout> | undefined;
       try {
         const checked = await Promise.race([
-          youTubeToken().then(token => checkIngest(ytBroadcastId, token, probe.signal)),
+          probeYouTube(ytBroadcastId, youTubeToken, probe.signal),
           new Promise<Ingest>(resolve => {
             timeout = setTimeout(() => { probe.abort(); resolve('unknown'); }, 10000);
           }),
         ]);
-        if (closed) return;
+        if (closed || epoch !== ingestEpoch.current) return;
         setIngest(checked);
         if (checked === 'live') warned = false;
-        if (checked === 'ended' && !warned) {
-          warned = true;
+        if (checked === 'ended') {
+          ended = true;
           setMessage('YouTube ended this broadcast. Stop and start a new live. Check YouTube Studio.');
           return;
         }
@@ -1330,21 +1465,29 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
         if (misses >= 2 && Date.now() - started >= 30000 && !recovered &&
             !liveUrls[1] && streamStates.current.youtube === 'live' && AppState.currentState === 'active') {
           recovered = true;
+          ingestEpoch.current++;
+          setIngest('checking');
           setMessage('YouTube is not receiving video. Reconnecting to the same broadcast…');
           updateDestinations(connectingDestinations(liveUrls));
           restartCamera();
         }
       } catch {
-        if (!closed) { setIngest('unknown'); misses = 0; }
+        if (!closed && epoch === ingestEpoch.current) { setIngest('unknown'); misses = 0; }
       } finally {
         clearTimeout(timeout);
         pending = false;
+        if (!closed && epoch !== ingestEpoch.current && AppState.currentState === 'active') void tick();
       }
     };
     void tick();
     const timer = setInterval(() => void tick(), 15000);
     const sub = AppState.addEventListener('change', state => {
-      if (state === 'active') { setIngest('checking'); void tick(); }
+      if (state === 'active' && !ended) {
+        ingestEpoch.current++;
+        controller?.abort();
+        setIngest('checking');
+        void tick();
+      }
     });
     return () => { closed = true; clearInterval(timer); controller?.abort(); sub.remove(); };
   }, [youtubeRequested, ytBroadcastId, transportId, liveUrls, restartCamera, joinedCamera]);
@@ -1563,14 +1706,16 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
     lastRemoteTransport.current = transport;
     if (camOrder.note) setMessage(camOrder.note);
     if (camOrder.watch) setWatch(camOrder.watch);
-    if (remote?.feederOnly) {
+    if (remote?.feederOnly || camOrder.feed?.role === 'second') {
       // Camera 2 never streams: whatever an order says (even a stale plain one
       // retained from before per-camera orders), this phone only feeds.
       setPreparing(false);
       setStreaming(false);
     } else if (camOrder.live && (camOrder.urls[0] || camOrder.urls[1])) {
       setPreparing(false);
-      if (!streaming || camOrder.urls[0] !== liveUrls[0] || camOrder.urls[1] !== liveUrls[1]) beginTransport(camOrder.urls);
+      // A new transport stamp can reuse a stream key after a missed Stop.
+      // Identical heartbeats were already filtered by lastRemoteTransport.
+      beginTransport(camOrder.urls);
     } else if (!camOrder.live) {
       setPreparing(false);
       setResumeBreak(false);
@@ -1581,15 +1726,24 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
   /* eslint-enable react-hooks/set-state-in-effect */
 
   useEffect(() => {
-    void loadStreamKeys().then(async (k) => {
-      setKeys(k);
-      setPlan(await loadPlan({ youtube: !!k.youtube.trim(), facebook: !!k.facebook.trim() }));
-    });
-    if (Platform.OS === 'android') {
-      void PermissionsAndroid.requestMultiple([PermissionsAndroid.PERMISSIONS.CAMERA, PermissionsAndroid.PERMISSIONS.RECORD_AUDIO]).then((r) => {
-        setAudioGranted(r[PermissionsAndroid.PERMISSIONS.RECORD_AUDIO] === PermissionsAndroid.RESULTS.GRANTED);
-        setGranted(r[PermissionsAndroid.PERMISSIONS.CAMERA] === PermissionsAndroid.RESULTS.GRANTED);
+    void loadStreamKeys()
+      .then(async (k) => {
+        setKeys(k);
+        setPlan(await loadPlan({ youtube: !!k.youtube.trim(), facebook: !!k.facebook.trim() }));
+      })
+      .catch(() => {
+        // A plan/keys read failure must not leave a dead black screen
+        // (or an unhandled rejection on the Camera 2 tap): fall back
+        // to an empty plan so the camera still opens.
+        void loadPlan({ youtube: false, facebook: false }).then(setPlan).catch(() => undefined);
       });
+    if (Platform.OS === 'android') {
+      void PermissionsAndroid.requestMultiple([PermissionsAndroid.PERMISSIONS.CAMERA, PermissionsAndroid.PERMISSIONS.RECORD_AUDIO])
+        .then((r) => {
+          setAudioGranted(r[PermissionsAndroid.PERMISSIONS.RECORD_AUDIO] === PermissionsAndroid.RESULTS.GRANTED);
+          setGranted(r[PermissionsAndroid.PERMISSIONS.CAMERA] === PermissionsAndroid.RESULTS.GRANTED);
+        })
+        .catch(() => setGranted(false));
       // Separate, so saying no to notifications never blocks the camera. Without it the stream
       // still runs; only the "Live chal raha hai" notice is hidden.
       if (typeof Platform.Version === 'number' && Platform.Version >= 33) {
@@ -1877,20 +2031,18 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
   }
 
   // When the live really started, for the clock on screen.
-  const [liveSince, setLiveSince] = useState<number | null>(null);
+  const [clock, setClock] = useState<{id:number; since:number} | null>(null);
+  const liveSince = clock?.id === transportId ? clock.since : null;
   const isLive = youtubeRequested ? youtubeConfirmed : streaming && dest.facebook === 'live';
-  // The live clock starts when the stream goes live and resets when it stops. The setState
-  // calls run only on the isLive flip, not on every render — and the start time has to come
-  // from Date.now() at that moment, so it cannot be adjusted while rendering instead.
+  // A brief outage hides the badge but must not restart the innings clock.
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
-    if (!isLive) {
-      setLiveSince(null);
-      return undefined;
+    if (!streaming) setClock(null);
+    else if (isLive) {
+      const since = Date.now();
+      setClock(old => old?.id === transportId ? old : {id:transportId, since});
     }
-    setLiveSince((s) => s ?? Date.now());
-    return undefined;
-  }, [isLive, transportId]);
+  }, [streaming, isLive, transportId]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
   // Leaving the camera: the whole match into the gallery, when that is switched on.
@@ -1965,7 +2117,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
   // Never on Camera 2 (it only feeds), and never with Instant replay off:
 // there is no recording to cut, so the cycle only retried a doomed cut
   // every few seconds for the whole break.
-  const breakCycleOn = adsState.breakSlate && adsState.breakHighlights && atBreak && onAirNow && !secondCameraPhone && recordOn;
+  const breakCycleOn = !mirror && adsState.breakSlate && adsState.breakHighlights && atBreak && onAirNow && !secondCameraPhone && recordOn;
   useEffect(() => {
     const cyc = breakHl.current;
     cyc.gone = false;
@@ -2530,7 +2682,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
     else if (localCameraMatch) noteLocalAngle(localCameraMatch, next, nextFeed, fps, kbps);
   };
   const onFeed = (
-    e: { nativeEvent: { state: 'connected' | 'stats' | 'angle' | 'lost' | 'failed'; angle?: number; fps?: number; kbps?: number; gapMs?: number; message?: string } },
+    e: { nativeEvent: { state: 'connected' | 'stats' | 'angle' | 'lost' | 'failed' | 'signal'; angle?: number; fps?: number; kbps?: number; gapMs?: number; message?: string } },
   ) => {
     const s = e.nativeEvent;
     if (s.state === 'connected') {
@@ -2555,6 +2707,8 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
       setAngle(1);
       reportAngleState(1, 'lost', undefined, undefined, true);
       setMessage('Camera 2 link lost — back on Camera 1. Move Camera 2 closer, or keep it in sight of this phone.');
+    } else if (s.state === 'signal') {
+      sendFeedSignal(s.message);
     } else if (s.state === 'failed' && s.message) {
       setMessage(s.message);
     }
@@ -2573,8 +2727,18 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
             style={videoStyle}
             host={feed?.to?.host ?? ''}
             port={feed?.to?.port ?? FEED_PORT}
-            sending={!!feed?.to}
-            onFeedStatus={(e) => setFeedStatus(e.nativeEvent.state)}
+            sending
+            signal={feedSignalIn}
+            onFeedStatus={(e) => {
+              const st = e.nativeEvent.state;
+              if (st === 'signal') {
+                sendFeedSignal(e.nativeEvent.message);
+                return;
+              }
+              setFeedStatus(st);
+              if (st === 'failed') setMessage(e.nativeEvent.message || CAMERA2_SAME_NETWORK);
+              if (st === 'sending') setMessage((m) => (m === CAMERA2_SAME_NETWORK ? null : m));
+            }}
           />
         ) : (
       <LiveStudioView
@@ -2602,19 +2766,35 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
         // on start/flip and reports each pinch back to be persisted.
         zoomLevels={zoomJson}
         onZoom={({ nativeEvent }) => onZoomEvent(nativeEvent)}
-        overlay={overlayImage || fallbackBar ? JSON.stringify(model) : ''}
+        overlay={overlayImage || fallbackBar ? JSON.stringify({ ...model, boardBox }) : ''}
         overlayImage={overlayImage ?? ''}
         // The graphic's show/hide whooshes: the native side watches this value for
         // changes (the same state every show/hide path funnels through) and plays
         // the bundled whoosh into the stream, unless the host turned them off.
-        graphic={graphic ?? ''}
+        graphic={mirror ? '' : graphic ?? ''}
         graphicSounds={adsState.graphicSoundsOn}
+        // The scoreboard itself on air: its flips (Show score bar toggle,
+        // a graphic/ad/slate taking the frame, the board returning after
+        // one) animate slide-and-fade with the whoosh natively. Held
+        // steady through a replay — the wipe owns that transition.
+        scoreBar={!hideBar && !graphic && !adsState.breakSlate && !activeAd && !mirror}
         barScale={boardSize.factor}
-        sponsorBug={bugOnAir && bugAd ? JSON.stringify({ uri: bugAd.uri, corner: adsState.sponsorBugCorner }) : ''}
+        sponsorBug={!mirror && bugOnAir && bugAd ? JSON.stringify({ uri: bugAd.uri, corner: adsState.sponsorBugCorner }) : ''}
         grade={gradeJson}
         onExposure={({ nativeEvent }) => onExposureEvent(nativeEvent)}
         onFocusTap={({ nativeEvent }) => showFocusRing(nativeEvent.x, nativeEvent.y)}
-        adVideo={activeAd?.kind === 'video' ? JSON.stringify({ id: activeAd.id, uri: activeAd.uri }) : ''}
+        adVideo={!mirror && activeAd?.kind === 'video' ? JSON.stringify({ id: activeAd.id, uri: activeAd.uri }) : ''}
+        mirror={mirror ? JSON.stringify({ id: mirror.id, url: mirror.url }) : ''}
+        onMirror={(e) => {
+          const st = e.nativeEvent.state;
+          if (st === 'failed' || st === 'ended') {
+            stopMirror();
+            if (e.nativeEvent.message) setMessage(e.nativeEvent.message);
+          } else {
+            setMirrorState(st === 'noaudio' ? 'playing' : st);
+            if (e.nativeEvent.message) setMessage(e.nativeEvent.message);
+          }
+        }}
         onAdVideo={(e) => {
           const st = e.nativeEvent.state;
           if (st === 'ended' || st === 'failed') {
@@ -2629,6 +2809,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
         }}
         // Two angles: listen for Camera 2's feed and switch on one tap.
         feedListen={feedListen}
+        feedSignal={feedSignalIn}
         angle={angleAsk}
         onFeed={onFeed}
         quality={quality}
@@ -2750,7 +2931,10 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
             tries.current = 0;
           } else {
             if (streaming && s.state === 'live') connectedOnce.current = true;
-            if (s.destination === 'youtube' && s.state !== 'live') setIngest('checking');
+            if (s.destination === 'youtube' && s.state !== 'live') {
+              ingestEpoch.current++;
+              setIngest(previous => previous === 'ended' ? previous : 'checking');
+            }
             const next = { ...streamStates.current, [s.destination]: s.state };
             updateDestinations(next);
             const active = (['youtube', 'facebook'] as const).filter((_, i) => liveUrls[i]);
@@ -2775,16 +2959,17 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
         teamColours={match.teamColours}
         upright={upright}
         onImage={onImage}
+        onBoardBox={onBoardBox}
         quality={quality}
         size={plan?.barSize ?? 'small'}
         barScale={boardSize.factor}
-        graphic={adsState.breakSlate || activeAd ? null : graphic}
-        hideBar={hideBar || replayState === 'playing' || activeAd?.kind === 'video'}
-        ticker={adsState.tickerOn && tickerText ? { text: tickerText, pos: adsState.tickerPos, spot: adsState.tickerSpot } : null}
-        adImageUri={activeAd?.kind === 'image' ? activeAd.uri : null}
+        graphic={adsState.breakSlate || activeAd || mirror ? null : graphic}
+        hideBar={hideBar || replayState === 'playing' || activeAd?.kind === 'video' || !!mirror}
+        ticker={!mirror && adsState.tickerOn && tickerText ? { text: tickerText, pos: adsState.tickerPos, spot: adsState.tickerSpot } : null}
+        adImageUri={!mirror && activeAd?.kind === 'image' ? activeAd.uri : null}
         onAdImageError={onAdImageError}
         breakSlate={
-          adsState.breakSlate
+          adsState.breakSlate && !mirror
             ? {
                 title: match.setup.title,
                 score: `${state.setup.teams[state.current.batting].short} ${state.current.runs}/${state.current.wickets}`,
@@ -2795,7 +2980,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
         // a debounced snapshot, so clearing only once playing left a
         // graphic/ad/slate over the replay's first moments.
         replayPlaying={replayState !== null}
-        sponsorBug={bugOnAir && bugAd ? { uri: bugAd.uri, corner: adsState.sponsorBugCorner } : null}
+        sponsorBug={!mirror && bugOnAir && bugAd ? { uri: bugAd.uri, corner: adsState.sponsorBugCorner } : null}
         tournamentLogo={tournament?.logoUrl ?? null}
         batterForm={batterForm}
         pointsTable={tableData}
@@ -3084,7 +3269,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
           <View style={{ width: 180, alignItems: 'center', backgroundColor: RED, paddingVertical: 8, borderRadius: 999 }}>
             <Text style={{ color: '#FFF', fontWeight: '900', letterSpacing: 2 }}>Preparing replay…</Text><Pressable style={{padding:10}} onPress={tapStopReplay}><Text style={{color:'white'}}>Cancel</Text></Pressable>
           </View>
-        ) : !secondCameraPhone && replayPromptVisible({ suggest, recording, remote: !!remote, proActive: pro.active, recordOn }) ? (
+        ) : !mirror && !secondCameraPhone && replayPromptVisible({ suggest, recording, remote: !!remote, proActive: pro.active, recordOn }) ? (
           // Sibling pressables, never nested: a close X inside the prompt's
           // own Pressable let the tap bubble on web, so dismissing the
           // prompt also fired the replay it was dismissing.
@@ -3159,7 +3344,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
       {/* Dismiss chips for whatever is on the live — small, parked in the top-right
           corner of the picture, so they never cover the action (FAISAL, 2026-12-07).
           One chip per thing on air: the graphic, the break slate / sponsor ad. */}
-      {!adjustOpen && !splitOpen && (graphic || adsState.breakSlate || adsState.activeAdId) ? (
+      {!adjustOpen && !splitOpen && (graphic || adsState.breakSlate || adsState.activeAdId || mirror) ? (
         <View
           pointerEvents="box-none"
           style={{ position: 'absolute', top: upright ? insets.top + 66 : video.y + 48, right: upright ? insets.right + 10 : W - video.x - video.w + 10, alignItems: 'flex-end', gap: 6 }}
@@ -3171,6 +3356,17 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
               style={{ flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: 'rgba(11,18,38,0.85)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.35)', paddingHorizontal: 9, paddingVertical: 5, borderRadius: 999 }}
             >
               <Ionicons name="easel" size={13} color="#FFF" />
+              <Ionicons name="close" size={13} color="#FFF" />
+            </Pressable>
+          ) : null}
+          {mirror ? (
+            <Pressable
+              onPress={() => { markBack(); stopMirror(); }}
+              accessibilityLabel="Hide mirror live"
+              style={{ flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: 'rgba(11,18,38,0.85)', borderWidth: 1, borderColor: '#FFC93C', paddingHorizontal: 9, paddingVertical: 5, borderRadius: 999 }}
+            >
+              <Ionicons name="copy-outline" size={13} color="#FFC93C" />
+              <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 11 }}>{mirrorState === 'playing' ? 'Mirror' : mirrorState === 'reconnecting' ? 'Mirror dobara jud raha hai' : 'Mirror jud raha hai'}</Text>
               <Ionicons name="close" size={13} color="#FFF" />
             </Pressable>
           ) : null}
@@ -3194,7 +3390,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
       {/* The ticker, grabbable on the picture itself: drag it anywhere and the
           stream's patti follows (the stored spot). Shown only while the ticker is
           on; the stream strip itself is drawn by the overlay capture. */}
-      {!adjustOpen && !splitOpen && adsState.tickerOn && adsState.tickerText.trim() ? (
+      {!adjustOpen && !splitOpen && !mirror && adsState.tickerOn && adsState.tickerText.trim() ? (
         <View
           {...tickerPan.panHandlers}
           style={{
@@ -3237,7 +3433,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
       {/* 44C: absorbKey also carries the active ad / sponsor bug — a
           remote pick adds the bug row's 'On the live picture' sub-line,
           shifting every row below it unstamped. */}
-      <Sheet visible={graphicsOpen} title="Graphics, Ads & Ticker" onClose={() => setGraphicsOpen(false)} absorbKey={`${graphicsFor(state).map((g) => g.id).join(',')}|${tableData ? 'table' : ''}|${adsState.ads.map((a) => `${a.id}:${a.kind}:${a.name}`).join(',')}|${model.clashAdjusted ? 'clash' : ''}|${replayState ?? ''}|${adsState.activeAdId ?? ''}|${adsState.sponsorBugAdId ?? ''}`}>
+      <Sheet visible={graphicsOpen} title="Graphics, Ads & Ticker" onClose={() => setGraphicsOpen(false)} absorbKey={`${graphicsFor(state).map((g) => g.id).join(',')}|${tableData ? 'table' : ''}|${adsState.ads.map((a) => `${a.id}:${a.kind}:${a.name}`).join(',')}|${model.clashAdjusted ? 'clash' : ''}|${replayState ?? ''}|${adsState.activeAdId ?? ''}|${adsState.sponsorBugAdId ?? ''}|${mirror ? mirrorState ?? 'on' : ''}`}>
         <Group title="Graphics" footer="Tap to show on the live, tap again to hide. Long-press shows for 10 seconds.">
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, padding: 12 }}>
             {[...graphicsFor(state), ...(tableData ? [{ id: 'table' as const, label: 'Points table', icon: 'podium' as const }] : [])].map((g) => (
@@ -3264,7 +3460,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
         <Group title="Score bar">
           <Row first icon="eye-outline" colour="#2F6FE4" title="Show score bar" right={<Toggle value={!hideBar} onChange={(v) => setHideBar(!v)} />} />
           <Row icon="albums-outline" colour="#E08A1E" title="Size" right={<Choices value={plan?.barSize ?? 'small'} options={[['small', 'Small'], ['medium', 'Medium']]} onChange={(v) => changePlan({ barSize: v })} />} />
-          <Row icon="pause-circle-outline" colour="#101B3A" title="Match will be continued slate" sub="Show break screen on stream" right={<Toggle value={adsState.breakSlate} onChange={(v) => setBreakSlate(v)} />} />
+          <Row icon="pause-circle-outline" colour="#101B3A" title="Match will be continued slate" sub="Show break screen on stream" right={<Toggle value={adsState.breakSlate} onChange={(v) => { if (v && mirror) setMessage('Mirror chal raha hai — break slate doosre phone se chalega.'); else setBreakSlate(v); }} />} />
           <Row icon="film-outline" colour="#101B3A" title="Break highlights" sub="During the break, the slate cycles into the finished innings' highlights" right={<Toggle value={adsState.breakHighlights} onChange={(v) => setBreakHighlights(v)} />} />
           <Row icon="newspaper-outline" colour="#101B3A" title="Tournament scores in ticker" sub="Other live matches of this tournament join the ticker's loop" right={<Toggle value={adsState.tickerScores} onChange={(v) => setTickerScores(v)} />} />
           {model.clashAdjusted ? (
@@ -3291,6 +3487,39 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
                 placeholderTextColor="#8A8A93"
                 style={{ borderWidth: 1, borderColor: '#D6D4CC', borderRadius: 10, padding: 10, fontSize: 13, color: '#111', backgroundColor: '#FAF9F5' }}
               />
+            }
+          />
+        </Group>
+
+        <Group title="Mirror live (doosra phone)" footer="Ek phone live kare, ye phone usi live ko dikha kar apni live kare — Facebook se YouTube, YouTube se Facebook, ya wahi platform (YouTube se YouTube, Facebook se Facebook) bhi chalega. Scoring ek hi jagah hogi, scoreboard usi picture mein hoga. Pehle doosre phone se live shuru karen, phir us live ka link yahan lagayen.">
+          <Row
+            first
+            icon="copy-outline"
+            colour="#1877F2"
+            title={mirror ? mirror.label : 'Doosre phone ki live dikhayen'}
+            sub={mirror ? (mirrorState === 'playing' ? 'Mirror chal raha hai' : mirrorState === 'reconnecting' ? 'Mirror ruk gaya hai — dobara jud raha hai' : 'Mirror jud raha hai…') : 'Facebook ya YouTube live ka link lagayen'}
+            right={
+              <RowButton
+                tone={mirror ? 'plain' : 'primary'}
+                label={mirror ? 'Hide' : mirrorBusy ? 'Jud raha hai…' : 'Show'}
+                onPress={() => {
+                  if (mirror) stopMirror();
+                  else void startMirror().then(() => { if (mirrorRef.current) { markBack(); setGraphicsOpen(false); } });
+                }}
+              />
+            }
+            below={
+              mirror ? undefined : (
+                <TextInput
+                  value={mirrorLink}
+                  onChangeText={setMirrorLink}
+                  placeholder="https://www.facebook.com/… ya https://youtu.be/…"
+                  placeholderTextColor="#8A8A93"
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  style={{ borderWidth: 1, borderColor: '#D6D4CC', borderRadius: 10, padding: 10, fontSize: 13, color: '#111', backgroundColor: '#FAF9F5' }}
+                />
+              )
             }
           />
         </Group>
@@ -3333,6 +3562,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
                       tone={active ? 'plain' : 'primary'}
                       label={active ? 'Hide' : 'Show'}
                       onPress={() => {
+                        if (!active && mirror) { setMessage('Mirror chal raha hai — ad doosre phone se chalega, wahi picture yahan dikhegi.'); return; }
                         setActiveBroadcastAd(active ? null : ad.id);
                         if (!active) { markBack(); setGraphicsOpen(false); }
                       }}
@@ -3398,7 +3628,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
                 ? feedStatus === 'sending'
                   ? 'Sending its picture to Camera 1'
                   : feedStatus === 'failed'
-                    ? 'No link to Camera 1 — check both phones are on the same WiFi or hotspot'
+                    ? 'No link to Camera 1 yet — check internet on both phones, or put both on the same WiFi/hotspot'
                     : 'Connecting to Camera 1…'
                 : secondCamera
                   ? `Camera 2 is connected · ${feedQualityLabel[feedQualityState]}`
@@ -3408,7 +3638,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
           {hasSecondCamera && !isSecondCamera ? (
             <Row icon="swap-horizontal-outline" colour="#2F6FE4" title="Live angle" sub={angle === 2 ? 'Camera 2 is live on the stream' : 'Camera 1 is live on the stream'} right={<Choices value={String(angle)} options={[['1', 'Cam 1'], ['2', 'Cam 2']]} onChange={(v) => switchAngle(v === '2' ? 2 : 1)} />} />
           ) : null}
-          {lanIp ? null : <Row icon="wifi-outline" colour="#E08A1E" title="No WiFi / hotspot" sub="Two angles need both phones on the same WiFi or hotspot" />}
+          {lanIp ? null : <Row icon="wifi-outline" colour="#E08A1E" title="No WiFi / hotspot" sub="Camera 2 will use the internet road — same WiFi/hotspot is faster" />}
         </Group>
 
         {remote ? null : (

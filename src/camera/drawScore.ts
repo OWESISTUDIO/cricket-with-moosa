@@ -1,5 +1,5 @@
 import type { Chip, Moment, RotFact, ScoreModel } from '@/design/scoreModel';
-import { PAINTER_BAR_BOTTOM_MARGIN, barBounds, barFrameColour, painterBarFitScale, painterBottomMargin } from '@/design/scoreboardSize';
+import { PAINTER_BAR_BOTTOM_MARGIN, barBounds, barFrameColour, laneOnBoard, laneSurface, painterBarFitScale, painterBottomMargin, type BoardBox } from '@/design/scoreboardSize';
 import { broadcastColour, readableOn, shadeHex } from '@/design/themes';
 
 /**
@@ -86,6 +86,160 @@ function chip(ctx: CanvasRenderingContext2D, c: Chip, x: number, y: number, size
  * app bar's 1100 span and caps every size at a safe 1224. Mirrors
  * ScorePainter.kt.
  */
+/** One lane run on the web stream: the milestone truck or the duck. */
+export interface LaneRun { kind: 'truck' | 'duck'; main: string; name: string; t: number }
+
+/**
+ * The truck/duck driving ON this design's scoreboard (FAISAL, 2026-12-15),
+ * in stream coordinates over whichever bar is underneath: the app-drawn
+ * overlay picture (its board spans 1100 x fitScale centred, bottom
+ * 28 x fitScale up) or this canvas's own bar (natural coords through the
+ * same fit-scale). The surface is the design's own top edge
+ * (LANE_SURFACE): the truck rolls in from the board's left end, parks
+ * centred on it, drives off its right end, wheels/feet on the surface
+ * with a contact shadow — the same story as LanePainter.kt and the RN
+ * lane. The web stream had no truck/duck at all before this.
+ */
+export function drawLane(ctx: CanvasRenderingContext2D, lane: LaneRun, layout: string, barScale = 1, overPicture = false, boardBox?: BoardBox | null): void {
+  const fit = painterBarFitScale(barScale);
+  const surf = laneSurface(layout);
+  const bounds = barBounds(layout);
+  let left: number; let right: number; let floor: number;
+  if (overPicture && boardBox && boardBox.w > 0 && boardBox.h > 0) {
+    // The measured app-drawn board in the picture: the only box the
+    // wheels can honestly rest on, every design (2026-12-15 recheck).
+    ({ left, right, floor } = laneOnBoard(layout, boardBox));
+  } else if (overPicture) {
+    const barLeft = FRAME.w / 2 - 550 * fit;
+    const barTop = FRAME.h - 28 * fit - (bounds.y1 - bounds.y0) * fit;
+    left = barLeft + ((surf.left - 40) / 1200) * 1100 * fit;
+    right = barLeft + ((surf.right - 40) / 1200) * 1100 * fit;
+    floor = barTop + surf.drop * fit;
+  } else {
+    // This canvas's bar: natural coords scaled about the bottom-centre,
+    // translated onto the shared bottom line (as in drawScore).
+    const dy = PAINTER_BAR_BOTTOM_MARGIN - painterBottomMargin(layout);
+    const mapX = (x: number) => FRAME.w / 2 + (x - FRAME.w / 2) * fit;
+    left = mapX(surf.left);
+    right = mapX(surf.right);
+    floor = FRAME.h + (bounds.y0 + surf.drop + dy - FRAME.h) * fit;
+  }
+  const s = surf.scale * fit;
+  const t = Math.max(0, Math.min(1, lane.t));
+  ctx.save();
+  try {
+    if (lane.kind === 'truck') drawLaneTruck(ctx, lane, t, left, right, floor, s);
+    else drawLaneDuck(ctx, lane, t, left, right, floor, s);
+  } finally {
+    ctx.restore();
+  }
+}
+
+function laneShadow(ctx: CanvasRenderingContext2D, x: number, floor: number, width: number): void {
+  ctx.fillStyle = 'rgba(0,0,0,0.32)';
+  ctx.beginPath();
+  ctx.ellipse(x + width / 2, floor + 1, width * 0.44, 4.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawLaneTruck(ctx: CanvasRenderingContext2D, lane: LaneRun, t: number, left: number, right: number, floor: number, s: number): void {
+  const truckW = 176 * s;
+  const startX = left - truckW - 12 * s;
+  const endX = right + 12 * s;
+  const parkX = Math.max(left, Math.min(right - truckW, (left + right) / 2 - truckW / 2));
+  const pc = (parkX - startX) / (endX - startX);
+  let p: number; let bob = 0;
+  if (t < 0.34) { const u = t / 0.34; p = pc * (1 - Math.pow(1 - u, 3)); bob = Math.sin(u * Math.PI) * Math.sin(u * 4 * Math.PI) * 1.6; }
+  else if (t < 0.56) p = pc;
+  else { const v = (t - 0.56) / 0.44; p = pc + (1 - pc) * v * v * v; bob = Math.sin(v * Math.PI) * Math.sin(v * 5 * Math.PI) * 1.6; }
+  const x = startX + p * (endX - startX);
+  laneShadow(ctx, x, floor, truckW);
+  ctx.translate(x, floor - bob * s);
+  ctx.scale(s, s);
+  const top = -112;
+  // Name board on the cargo roof.
+  ctx.fillStyle = '#0B142E';
+  rounded(ctx, 1, top + 2, 116, 18, 4); ctx.fill();
+  ctx.strokeStyle = '#FFC93C'; ctx.lineWidth = 2;
+  rounded(ctx, 2, top + 3, 114, 16, 3); ctx.stroke();
+  ctx.fillStyle = '#FFFFFF'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = font(800, 13);
+  ctx.fillText(fitText(ctx, lane.name.toUpperCase().slice(0, 60), 104), 59, top + 11);
+  // Cargo box with diamond rows and the number big on its side.
+  ctx.fillStyle = '#0E7A4F'; ctx.fillRect(0, top + 24, 118, 64);
+  ctx.strokeStyle = '#FFC93C'; ctx.lineWidth = 3; ctx.strokeRect(1.5, top + 25.5, 115, 61);
+  for (let i = 0; i < 5; i++) {
+    for (const [cy, c] of [[top + 33, i % 2 === 0 ? '#FFC93C' : '#D7263D'], [top + 79, i % 2 === 0 ? '#D7263D' : '#FFC93C']] as const) {
+      ctx.save(); ctx.translate(14 + i * 22, cy); ctx.rotate(Math.PI / 4);
+      ctx.fillStyle = c; ctx.fillRect(-5, -5, 10, 10); ctx.restore();
+    }
+  }
+  ctx.fillStyle = '#07502E'; ctx.fillRect(24, top + 40, 70, 34);
+  ctx.fillStyle = '#FFFFFF'; ctx.font = font(900, 38);
+  ctx.fillText(lane.main.slice(0, 12), 59, top + 58);
+  // Cab.
+  ctx.fillStyle = '#D7263D';
+  ctx.beginPath();
+  ctx.moveTo(122, top + 52); ctx.lineTo(150, top + 52); ctx.lineTo(163, top + 72);
+  ctx.lineTo(163, top + 94); ctx.lineTo(122, top + 94); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#BFE3F2'; ctx.fillRect(128, top + 56, 19, 14);
+  ctx.fillStyle = '#FFC93C';
+  ctx.beginPath(); ctx.arc(156, top + 80, 4, 0, Math.PI * 2); ctx.fill();
+  ctx.fillRect(158, top + 86, 12, 8);
+  ctx.strokeStyle = '#FFC93C'; ctx.lineWidth = 2.5;
+  for (let i = 0; i < 3; i++) { ctx.beginPath(); ctx.moveTo(104 + i * 6, top + 88); ctx.lineTo(104 + i * 6, top + 96); ctx.stroke(); }
+  // Chassis and wheels on the floor line.
+  ctx.fillStyle = '#263238'; ctx.fillRect(4, top + 88, 162, 5);
+  for (const cx of [30, 96, 146]) {
+    ctx.fillStyle = '#14181F'; ctx.beginPath(); ctx.arc(cx, -11, 11, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#FFC93C'; ctx.beginPath(); ctx.arc(cx, -11, 4.5, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+function drawLaneDuck(ctx: CanvasRenderingContext2D, lane: LaneRun, t: number, left: number, right: number, floor: number, s: number): void {
+  // The name plate rides ahead of the duck: start with duck+plate whole
+  // off the board's left end, end with the duck whole off its right end.
+  const label0 = `${lane.name.toUpperCase().slice(0, 60)} · 0`;
+  ctx.font = font(800, 14 * s);
+  const plateW = 12 * s + Math.min(ctx.measureText(label0).width, Math.max(60, (right - left) * 0.6));
+  const totalW = 112 * s + plateW;
+  const x = left - totalW - 12 * s + t * (right - left + totalW + 24 * s);
+  const step = Math.sin(t * Math.PI * 7);
+  const bob = -Math.abs(step) * 2.5 * s;
+  laneShadow(ctx, x, floor, 96 * s);
+  ctx.save();
+  ctx.translate(x, floor + bob);
+  ctx.scale(s, s);
+  ctx.rotate((step * 2.5 * Math.PI) / 180);
+  ctx.fillStyle = '#F2C230';
+  ctx.beginPath(); ctx.moveTo(10, -38); ctx.lineTo(-4, -52); ctx.lineTo(16, -24); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#FFD93B';
+  ctx.beginPath(); ctx.ellipse(45, -31, 39, 21, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#F2C230';
+  ctx.beginPath(); ctx.ellipse(45, -31, 19, 11, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#FFD93B';
+  ctx.beginPath(); ctx.arc(88, -60, 17, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#F59E0B';
+  ctx.beginPath(); ctx.moveTo(101, -65); ctx.lineTo(118, -58); ctx.lineTo(101, -51); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#1B1B1F';
+  ctx.beginPath(); ctx.arc(92, -64, 2.6, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = '#F59E0B'; ctx.lineWidth = 3;
+  for (const fx of [34, 56]) { ctx.beginPath(); ctx.moveTo(fx, -9); ctx.lineTo(fx, 0); ctx.stroke(); }
+  ctx.restore();
+  // Name plate beside the head; feet stay the lowest point.
+  const label = `${lane.name.toUpperCase().slice(0, 60)} · 0`;
+  ctx.font = font(800, 14 * s);
+  const tw = Math.min(ctx.measureText(label).width, Math.max(60, (right - left) * 0.6));
+  const plateX = x + 112 * s;
+  const plateY = floor + bob - 82 * s;
+  ctx.fillStyle = 'rgba(255,255,255,0.94)';
+  rounded(ctx, plateX, plateY, 12 * s + tw, 24 * s, 7 * s); ctx.fill();
+  ctx.strokeStyle = 'rgba(16,27,58,0.15)'; ctx.lineWidth = 1;
+  rounded(ctx, plateX, plateY, 12 * s + tw, 24 * s, 7 * s); ctx.stroke();
+  ctx.fillStyle = '#101B3A'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(fitText(ctx, label, tw), plateX + 6 * s + tw / 2, plateY + 12 * s);
+}
+
 export function drawScore(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasImageSource | null, barScale = 1): void {
   const fit = painterBarFitScale(barScale);
   ctx.save();

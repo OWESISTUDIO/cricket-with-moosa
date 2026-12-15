@@ -7,12 +7,12 @@ import { claimBack, markBack } from '@/ui/backClaim';
 import { OpenAbsorb } from '@/ui/Sheet';
 import { Text, TextInput } from '@/ui/Text';
 import { deliveries, scoreModel } from '@/design/scoreModel';
-import { useScoreboardSize } from '@/design/scoreboardSize';
+import { useScoreboardSize, type BoardBox } from '@/design/scoreboardSize';
 import { useBroadcastAds } from '@/store/broadcastAds';
 import { ScoringPanel } from '@/scoring/ScoringPanel';
 import { ScoreHeader } from '@/scoring/ScoreHeader';
 import { stateOf, type StoredMatch } from '@/store/matches';
-import { drawScore, FRAME } from './drawScore';
+import { drawLane, drawScore, FRAME, type LaneRun } from './drawScore';
 import { OverlayCapture } from './OverlayCapture';
 import { ScoringSplit } from './ScoringSplit';
 import { readRelay, saveRelay } from './relay';
@@ -76,11 +76,25 @@ export function CameraStudio({ match }: { match: StoredMatch }) {
   // that caused it — the same timing the RN bar applies itself.
   const flipSeen = useRef(deliveries(state));
   const flipUntil = useRef(0);
+  // The milestone truck / duck lane on the web stream (FAISAL, 2026-12-15):
+  // the web picture had neither. A new ball that crosses 50/100 sends the
+  // truck along the design's own top edge; a duck sends the duck. Undo
+  // ends the run at once, like the RN bar.
+  const laneRun = useRef<{ run: Omit<LaneRun, 't'>; startedAt: number; dur: number } | null>(null);
+  // The measured board box in the captured picture: the lane rides it.
+  const boardBoxRef = useRef<BoardBox | null>(null);
   useEffect(() => {
     const count = deliveries(state);
-    if (count > flipSeen.current && model.event) flipUntil.current = performance.now() + 2300;
+    if (count > flipSeen.current) {
+      if (model.event) flipUntil.current = performance.now() + 2300;
+      if (model.milestone) laneRun.current = { run: { kind: 'truck', main: String(model.milestone.runs), name: model.milestone.name }, startedAt: performance.now(), dur: 5200 };
+      else if (model.duck) laneRun.current = { run: { kind: 'duck', main: '0', name: model.duck.name }, startedAt: performance.now(), dur: 3000 };
+      else laneRun.current = null;
+    } else if (count < flipSeen.current) {
+      laneRun.current = null;
+    }
     flipSeen.current = count;
-  }, [state, model.event]);
+  }, [state, model.event, model.milestone, model.duck]);
   // The scoreboard picture in the match's design (same as the app); drawn over the camera.
   const overlayImg = useRef<HTMLImageElement | null>(null);
   // The batting side's logo for the canvas fallback below: the PNG above is the normal path,
@@ -179,7 +193,16 @@ export function CameraStudio({ match }: { match: StoredMatch }) {
     const ctx = canvas.current?.getContext('2d');
     if (!ctx) return;
     let frame = 0;
+    // The scoreboard's entrance (FAISAL, 2026-12-15): it slides up and
+    // fades in instead of popping, like the phone. The web board never
+    // hides (no toggle or graphics here), so this is its one entrance;
+    // the whoosh rides the phone's native audio feed, which the web
+    // stream does not have.
+    let boardBorn = 0;
     const draw = (now: number) => {
+      if (!boardBorn) boardBorn = now;
+      const bt = Math.min(1, (now - boardBorn) / 480);
+      const be = 1 - (1 - bt) * (1 - bt) * (1 - bt);
       ctx.setTransform(K, 0, 0, K, 0, 0);
       ctx.imageSmoothingQuality = 'high';
       ctx.fillStyle = '#000';
@@ -191,10 +214,39 @@ export function CameraStudio({ match }: { match: StoredMatch }) {
         const h = v.videoHeight * scale;
         ctx.drawImage(v, (FRAME.w - w) / 2, (FRAME.h - h) / 2, w, h);
       }
-      if (overlayImg.current) ctx.drawImage(overlayImg.current, 0, 0, FRAME.w, FRAME.h);
-      else {
-        const m = modelRef.current;
+      const m = modelRef.current;
+      if (overlayImg.current) {
+        if (bt >= 1) ctx.drawImage(overlayImg.current, 0, 0, FRAME.w, FRAME.h);
+        else {
+          // Only the board's strip moves; anything above it stays put.
+          const clipTop = FRAME.h * 0.66;
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(0, 0, FRAME.w, clipTop);
+          ctx.clip();
+          ctx.drawImage(overlayImg.current, 0, 0, FRAME.w, FRAME.h);
+          ctx.restore();
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(0, clipTop, FRAME.w, FRAME.h - clipTop);
+          ctx.clip();
+          ctx.globalAlpha = be;
+          ctx.translate(0, (1 - be) * 64);
+          ctx.drawImage(overlayImg.current, 0, 0, FRAME.w, FRAME.h);
+          ctx.restore();
+        }
+      } else {
+        ctx.save();
+        ctx.globalAlpha = be;
+        ctx.translate(0, (1 - be) * 64);
         drawScore(ctx, now < flipUntil.current ? m : { ...m, event: null }, logoImg.current, boardFactorRef.current);
+        ctx.restore();
+      }
+      const lane = laneRun.current;
+      if (lane) {
+        const t = (now - lane.startedAt) / lane.dur;
+        if (t >= 1) laneRun.current = null;
+        else drawLane(ctx, { ...lane.run, t }, m.layout, boardFactorRef.current, !!overlayImg.current, boardBoxRef.current);
       }
       frame = requestAnimationFrame(draw);
     };
@@ -311,7 +363,7 @@ export function CameraStudio({ match }: { match: StoredMatch }) {
   return (
     <View style={{ flex: 1, backgroundColor: '#000' }}>
       <video ref={video} playsInline muted autoPlay style={{ display: 'none' }} />
-      <OverlayCapture state={state} designId={match.designId} teamColours={match.teamColours} upright={false} onImage={onImage} barScale={boardSize.factor} />
+      <OverlayCapture state={state} designId={match.designId} teamColours={match.teamColours} upright={false} onImage={onImage} onBoardBox={(box) => { boardBoxRef.current = box; }} barScale={boardSize.factor} />
       <canvas
         ref={canvas}
         width={OUT.w}

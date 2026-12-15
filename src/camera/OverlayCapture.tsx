@@ -10,7 +10,7 @@ import { Text } from '@/ui/Text';
 import { GraphicView, type Graphic } from './Graphics';
 import type { BatsmanProfile } from '@/engine/profile';
 import { overlaySignature, sizeChanged } from './overlaySignature';
-import { captureBarTransform } from '@/design/scoreboardSize';
+import { barGeometry, captureBarTransform, type BoardBox } from '@/design/scoreboardSize';
 import { deliveries, scoreModel } from '@/design/scoreModel';
 
 /** A TV graphic shown on the live video, only when the scorer chooses. */
@@ -29,6 +29,7 @@ export function OverlayCapture({
   teamColours,
   upright,
   onImage,
+  onBoardBox,
   quality = 1080,
   size = 'small',
   graphic: graphicProp = null,
@@ -51,6 +52,9 @@ export function OverlayCapture({
   teamColours: [string, string];
   upright: boolean;
   onImage: (uri: string | null) => void;
+  /** The measured board box in stream units (see ScoreBar's onBoardBox):
+   * the lane over this picture rides it, every design. */
+  onBoardBox?: (box: BoardBox) => void;
   /** Stream height: 1080 draws the picture three times the frame (1920 wide), 720 twice. */
   quality?: 720 | 1080;
   /** 'small' (default) keeps the bar slim on the video; 'medium' draws it larger. */
@@ -409,7 +413,28 @@ export function OverlayCapture({
               transformOrigin: 'bottom',
             }}
           >
-            <ScoreBar state={state} designId={designId} teamColours={teamColours} still stillFlip={flipShown} />
+            <ScoreBar
+              state={state}
+              designId={designId}
+              teamColours={teamColours}
+              still
+              stillFlip={flipShown}
+              onBoardBox={
+                onBoardBox
+                  ? (box) => {
+                      const g = barGeometry(barScale, upright);
+                      const streamW = upright ? 720 : 1280;
+                      const streamH = upright ? 1280 : 720;
+                      onBoardBox({
+                        x: streamW / 2 - g.span / 2 + box.x * g.rnScaleX,
+                        y: streamH - g.bottomMargin - box.totalH * g.rnScaleY,
+                        w: box.w * g.rnScaleX,
+                        h: box.bodyH * g.rnScaleY,
+                      });
+                    }
+                  : undefined
+              }
+            />
           </View>
         )}
         {tickerNode && !ticker?.spot && ticker?.pos === 'bottom' ? tickerNode : null}

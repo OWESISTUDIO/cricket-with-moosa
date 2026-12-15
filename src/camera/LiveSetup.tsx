@@ -172,6 +172,7 @@ export function LiveSetup({
         const pick = list.find((t) => t.id === p.fbTargetId) ?? list.find((t) => t.kind === 'page') ?? list[0];
         setP((x) => ({ ...x, fbTargetId: pick.id }));
         if (result.pagesError) setNote(accountText('Facebook', result.pagesError));
+        else if (result.missingChatPermissions?.length) setNote('Facebook connected, but commenter names/replies need ' + result.missingChatPermissions.join(' + ') + ' in the Meta app login configuration — add them there, then reconnect.');
       }
     } catch (e) {
       setNote(accountText('Facebook', e));

@@ -44,51 +44,51 @@ export function ScoringSplit({
   const team = match.setup.teams[inn.batting];
   return (
     <View style={{ flex: 1, backgroundColor: '#F7F5EF' }}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingTop: 8, paddingBottom: 2, gap: 6 }}>
-        <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: streaming ? '#D10F25' : '#1E7A4C' }} />
-        <Text style={{ color: '#7A8699', fontWeight: '600', fontSize: 12, flex: 1 }}>
-          {streaming ? 'Streaming' : 'Preview'}
-        </Text>
-        {onReplay ? (
+      {/* No empty top strip (FAISAL, 2026-12-15): Streaming/Replay/close
+          live inside the score card, so the pad gets that height and
+          the buttons are not squashed. Compact score line only — no
+          THIS OVER (FAISAL, 2026-12-14). */}
+      <View style={{ marginHorizontal: 10, marginTop: 8, backgroundColor: '#FFFFFF', borderRadius: 16, paddingHorizontal: 14, paddingVertical: 6, shadowColor: NAVY, shadowOpacity: 0.08, shadowRadius: 8, shadowOffset: { width: 0, height: 2 }, elevation: 2 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: streaming ? '#D10F25' : '#1E7A4C' }} />
+          <Text style={{ color: '#7A8699', fontWeight: '600', fontSize: 12, flex: 1 }} numberOfLines={1}>
+            {streaming ? 'Streaming' : 'Preview'} · {team.name.toUpperCase()}
+          </Text>
+          {onReplay ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={replayState === 'playing' ? 'Skip replay' : replayState === 'preparing' ? 'Cancel preparation' : 'Show replay'}
+              hitSlop={6}
+              onPress={onReplay}
+              style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999, backgroundColor: replayState ? '#D10F25' : NAVY, opacity: pressed ? 0.8 : 1 })}
+            >
+              <Ionicons name={replayState === 'playing' ? 'play-skip-forward' : 'play-back'} size={13} color="#FFFFFF" />
+              <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 12 }}>
+                {replayState === 'playing' ? 'Skip replay' : replayState === 'preparing' ? 'Cancel' : 'Replay'}
+              </Text>
+            </Pressable>
+          ) : null}
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={replayState === 'playing' ? 'Skip replay' : replayState === 'preparing' ? 'Cancel preparation' : 'Show replay'}
+            accessibilityLabel="Close scoring"
             hitSlop={6}
-            onPress={onReplay}
-            style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999, backgroundColor: replayState ? '#D10F25' : NAVY, opacity: pressed ? 0.8 : 1 })}
+            onPress={() => { markBack(); onClose(); }}
+            style={({ pressed }) => ({ width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: pressed ? '#EEF1F6' : 'transparent' })}
           >
-            <Ionicons name={replayState === 'playing' ? 'play-skip-forward' : 'play-back'} size={14} color="#FFFFFF" />
-            <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 12 }}>
-              {replayState === 'playing' ? 'Skip replay' : replayState === 'preparing' ? 'Cancel' : 'Replay'}
-            </Text>
+            <Ionicons name="close" size={19} color={NAVY} />
           </Pressable>
-        ) : null}
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Close scoring"
-          hitSlop={6}
-          onPress={() => { markBack(); onClose(); }}
-          style={({ pressed }) => ({ width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center', backgroundColor: pressed ? '#EEF1F6' : 'transparent' })}
-        >
-          <Ionicons name="close" size={20} color={NAVY} />
-        </Pressable>
-      </View>
-      {/* Compact score line only — no THIS OVER (FAISAL, 2026-12-14), so the pad gets the height. */}
-      <View style={{ marginHorizontal: 10, backgroundColor: '#FFFFFF', borderRadius: 16, paddingHorizontal: 14, paddingVertical: 6, shadowColor: NAVY, shadowOpacity: 0.08, shadowRadius: 8, shadowOffset: { width: 0, height: 2 }, elevation: 2 }}>
+        </View>
         <View style={{ flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between' }}>
-          <View>
-            <Text style={{ color: NAVY, fontWeight: '800', fontSize: 12, letterSpacing: 0.6 }} numberOfLines={1}>{team.name.toUpperCase()}</Text>
-            <Text style={{ color: NAVY, fontWeight: '900', fontSize: 30, lineHeight: 34 }}>
-              {inn.runs}<Text style={{ color: '#9AA7BB', fontSize: 24 }}>-{inn.wickets}</Text>
-            </Text>
-          </View>
-          <View style={{ alignItems: 'flex-end', paddingBottom: 4 }}>
-            <Text style={{ color: NAVY, fontWeight: '800', fontSize: 18 }}>{oversText(inn.legalBalls, match.setup.rules.ballsPerOver)}</Text>
-            <Text style={{ color: '#7A8699', fontWeight: '600', fontSize: 11 }}>of {match.setup.overs} overs</Text>
+          <Text style={{ color: NAVY, fontWeight: '900', fontSize: 28, lineHeight: 32 }}>
+            {inn.runs}<Text style={{ color: '#9AA7BB', fontSize: 22 }}>-{inn.wickets}</Text>
+          </Text>
+          <View style={{ alignItems: 'flex-end', paddingBottom: 3 }}>
+            <Text style={{ color: NAVY, fontWeight: '800', fontSize: 18, lineHeight: 20 }}>{oversText(inn.legalBalls, match.setup.rules.ballsPerOver)}</Text>
+            <Text style={{ color: '#7A8699', fontWeight: '600', fontSize: 11, lineHeight: 13 }}>of {match.setup.overs} overs</Text>
           </View>
         </View>
       </View>
-      <View style={{ flex: 1, padding: 10, paddingTop: 8 }}>
+      <View style={{ flex: 1, minHeight: 0, padding: 10, paddingTop: 6, paddingBottom: 6 }}>
         <ScoringPanel match={match} state={state} compact split floatPickers allowEndInnings {...(actions ? { actions } : {})} />
       </View>
     </View>
