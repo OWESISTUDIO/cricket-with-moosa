@@ -17,6 +17,18 @@ function withAbiFilters(config) {
     } else {
       config.modResults.push({ type: 'property', key, value });
     }
+    // AARs (WebRTC for Camera 2 internet) ship x86 libs too; the RN
+    // property does not filter those, so exclude them at packaging.
+    const exKey = 'android.packagingOptions.excludes';
+    const exValue = 'lib/x86/**,lib/x86_64/**';
+    const exExisting = config.modResults.find(
+      (item) => item.type === 'property' && item.key === exKey
+    );
+    if (exExisting) {
+      exExisting.value = exValue;
+    } else {
+      config.modResults.push({ type: 'property', key: exKey, value: exValue });
+    }
     return config;
   });
 }

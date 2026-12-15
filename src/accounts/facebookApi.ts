@@ -24,6 +24,8 @@ export interface FacebookTargetsResult {
   targets: FbTarget[];
   /** Set when the Pages list could not be loaded: only the profile is listed, not silently. */
   pagesError: AccountError | null;
+  /** Chat permissions Facebook did not grant (names/replies will not work); null = could not check. */
+  missingChatPermissions?: string[] | null;
 }
 
 type Fetch = typeof fetch;
@@ -119,7 +121,21 @@ export async function facebookTargets(userToken: string, f: Fetch = fetch, userE
   // connected right up to the go-live failure.
   for (const p of pages.data ?? []) if (p.access_token) list.push({ id: p.id, name: p.name, kind: 'page', token: p.access_token, ...(userExpiresAt ? { expiresAt: userExpiresAt } : {}) });
   list.push({ id: me.id, name: me.name, kind: 'profile', token: userToken, limited: true, ...(userExpiresAt ? { expiresAt: userExpiresAt } : {}) });
-  return { targets: list, pagesError };
+  // Which chat permissions actually came back granted. Commenter names need
+  // pages_read_user_content and replying needs pages_manage_engagement;
+  // while the Login-for-Business config lacks them, Facebook silently omits
+  // every author and the panel read "Facebook viewer" on every line with no
+  // clue why (FAISAL, 2026-12-15). Ask, and say it at connect time. A failed
+  // permissions read stays unknown (null), never a false warning.
+  const missingChatPermissions = await graph<{ data?: { permission?: string; status?: string }[] }>(f, 'GET', '/me/permissions', {
+    access_token: userToken,
+  })
+    .then((r) => {
+      const granted = new Set((r.data ?? []).filter((x) => x.status === 'granted').map((x) => x.permission));
+      return ['pages_read_user_content', 'pages_manage_engagement'].filter((perm) => !granted.has(perm));
+    })
+    .catch(() => null);
+  return { targets: list, pagesError, missingChatPermissions };
 }
 
 /**
@@ -338,7 +354,7 @@ export async function findFacebookLive(
 /** One page of the live's comments, raw and newest-first: the chat module parses it. */
 export async function listFacebookComments(videoId: string, target: FbTarget, f: Fetch = fetch): Promise<unknown> {
   return graphChat(f, 'GET', `/${encodeURIComponent(videoId)}/comments`, {
-    fields: 'id,from{id,name},message,created_time',
+    fields: 'id,from,message,created_time',
     order: 'reverse_chronological',
     limit: '50',
     access_token: target.token,

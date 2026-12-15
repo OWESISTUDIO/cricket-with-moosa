@@ -1,5 +1,7 @@
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { CameraStudio } from '@/camera/CameraStudio';
+import { CameraBoundary } from '@/camera/CameraBoundary';
+import { markBack } from '@/ui/backClaim';
 import { useMatch } from '@/store/matches';
 import { Button, Empty, Screen } from '@/ui/kit';
 
@@ -17,7 +19,9 @@ function Camera() {
   return (
     <>
       <Stack.Screen options={{ headerShown: false }} />
-      <CameraStudio match={match} />
+      <CameraBoundary onBack={() => { markBack(); router.back(); }}>
+        <CameraStudio match={match} />
+      </CameraBoundary>
     </>
   );
 }

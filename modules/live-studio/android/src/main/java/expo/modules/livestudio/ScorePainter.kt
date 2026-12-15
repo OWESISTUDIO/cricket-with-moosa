@@ -26,6 +26,31 @@ data class Celebration(val label: String, val colour: String, val sub: String, v
 /** The replay wipe: a full-screen band sweeping across (t 0→1), covering everything at the middle. */
 data class Stinger(val label: String, val sub: String, val colour: String, val accent: String, val t: Float)
 
+/**
+ * One frame of the scoreboard's entrance / exit (FAISAL, 2026-12-15: the
+ * scoreboard must animate in and out nicely, with its whoosh, instead of
+ * popping). The app-drawn picture is faded and slid as a whole, or only
+ * below [imageClipTop] when the board alone moves — the ticker and the
+ * sponsor bug above that line stay put. [under] is the picture being
+ * replaced (a graphic leaving as the board returns, the board leaving as
+ * a graphic arrives), crossfaded beneath. When there is no picture the
+ * painter's own bar takes [barAlpha] / [barDy] instead. [hideBar] keeps
+ * the painter's bar off while the scoreboard is hidden and the capture
+ * picture is missing, so the fallback never resurrects a hidden board.
+ */
+data class OverlayAnim(
+  val imageAlpha: Float = 1f,
+  val imageDy: Float = 0f,
+  val imageClipTop: Float = 0f,
+  val under: Bitmap? = null,
+  val underAlpha: Float = 0f,
+  val underDy: Float = 0f,
+  val underClipTop: Float = 0f,
+  val barAlpha: Float = 1f,
+  val barDy: Float = 0f,
+  val hideBar: Boolean = false,
+)
+
 /** One frame of the lane above the scoreboard: the milestone truck or the duck,
  * `main` the number on its side (the milestone, or "0"), `name` the batsman's. */
 data class LaneFrame(val kind: String, val main: String, val name: String, val t: Float)
@@ -236,7 +261,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
    * is running. Set by the view, which starts the window when a new ball lands. */
   private var flipT = -1f
 
-  fun paint(model: JSONObject?, celebration: Celebration?, image: Bitmap? = null, stinger: Stinger? = null, moment: MomentFrame? = null, connectionBreak: Boolean = false, bowlerT: Float = -1f, flipT: Float = -1f, lane: LaneFrame? = null, bug: Bitmap? = null, bugCorner: String = "tr", teamLogo: Bitmap? = null, opponentLogo: Bitmap? = null) {
+  fun paint(model: JSONObject?, celebration: Celebration?, image: Bitmap? = null, stinger: Stinger? = null, moment: MomentFrame? = null, connectionBreak: Boolean = false, bowlerT: Float = -1f, flipT: Float = -1f, lane: LaneFrame? = null, bug: Bitmap? = null, bugCorner: String = "tr", teamLogo: Bitmap? = null, opponentLogo: Bitmap? = null, anim: OverlayAnim? = null) {
     logoTeamBmp = teamLogo
     logoOppBmp = opponentLogo
     this.bowlerT = bowlerT
@@ -254,19 +279,76 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       drawConnectionBreak()
       return
     }
+    // The picture being replaced crossfades beneath the new one (board
+    // returning as a graphic leaves, and the other way round).
+    if (anim?.under != null && anim.underAlpha > 0.01f) {
+      drawOverlayImage(anim.under, anim.underAlpha, anim.underDy, anim.underClipTop)
+    }
     if (image != null) {
-      paint.reset()
-      paint.isAntiAlias = true
-      paint.isFilterBitmap = true
-      canvas.drawBitmap(image, null, RectF(0f, 0f, W.toFloat(), H.toFloat()), paint)
+      drawOverlayImage(image, anim?.imageAlpha ?: 1f, anim?.imageDy ?: 0f, anim?.imageClipTop ?: 0f)
       // FAISAL, 2026-12-15: the 50-truck / duck lane rides ABOVE this same
       // app-drawn scoreboard. It used to drop the picture and draw the
       // painter's own bar instead — a second, differently-sized scoreboard
       // swapping in for the animation ("double scoreboard, broken"). One
       // bar only: the resting picture stays, the lane crosses over it.
       if (lane != null && model != null) {
-        val bounds = barBounds(model.optString("layout"))
-        LanePainter.draw(canvas, lane, W.toFloat(), if (tall) H - 190f else bounds[1])
+        // The lane drives on THIS picture's board, at this size setting:
+        // the app-drawn bar spans 1100 x fitScale centred, its bottom
+        // 28 x fitScale above the frame's bottom, its height the layout's
+        // natural height x fitScale (barGeometry in scoreboardSize.ts).
+        // The old floor was the layout's raw natural top, unscaled — at
+        // Bara the wheels sank into the board, at Chhota they floated
+        // above it (FAISAL, 2026-12-15 screenshot).
+        val layout = model.optString("layout")
+        val bounds = barBounds(layout)
+        val surf = LanePainter.surface(layout)
+        val fitScale = if (tall) {
+          min(barScale, (W - 32f) / (W - 40f))
+        } else {
+          min(barScale * 1100f / 1256f, 1224f / 1256f)
+        }
+        // The measured board box from the capture (model.boardBox, stream
+        // units): the lane rides the board actually drawn in the picture.
+        // The painter's natural bounds are a taller, full-width drawing —
+        // using them floated the truck above the tall designs and parked
+        // it beside the corner/stack/minimal/bug boards (2026-12-15
+        // recheck of all 65 designs). Fractions mirror laneFractions in
+        // scoreboardSize.ts, RN drop overrides included.
+        val box = model.optJSONObject("boardBox")
+        val bx = box?.optDouble("x")?.toFloat() ?: Float.NaN
+        val by = box?.optDouble("y")?.toFloat() ?: Float.NaN
+        val bw = box?.optDouble("w")?.toFloat() ?: 0f
+        val bh = box?.optDouble("h")?.toFloat() ?: 0f
+        if (bx.isFinite() && by.isFinite() && bw > 50f && bh > 20f) {
+          val leftFrac = (surf[0] - bounds[0]) / max(1f, bounds[2] - bounds[0])
+          val rightFrac = (surf[1] - bounds[0]) / max(1f, bounds[2] - bounds[0])
+          val dropFrac = when (layout) {
+            "tab" -> 0.45f
+            "ribbon" -> 0.46f
+            "lowerthird" -> 0.37f
+            else -> surf[2] / max(1f, bounds[3] - bounds[1])
+          }
+          val unit = if (tall) (W / 720f) * min(1f, 1.1f / surf[3]) else fitScale
+          LanePainter.draw(
+            canvas, lane, layout,
+            bx + leftFrac * bw,
+            bx + rightFrac * bw,
+            by + dropFrac * bh,
+            unit,
+          )
+        } else if (tall) {
+          LanePainter.draw(canvas, lane, layout, 20f, W - 20f, H - 190f, (W / 720f) * min(1f, 1.1f / surf[3]))
+        } else {
+          val barLeft = W / 2f - 550f * fitScale
+          val barTop = H - 28f * fitScale - (bounds[3] - bounds[1]) * fitScale
+          LanePainter.draw(
+            canvas, lane, layout,
+            barLeft + (surf[0] - 40f) / 1200f * 1100f * fitScale,
+            barLeft + (surf[1] - 40f) / 1200f * 1100f * fitScale,
+            barTop + surf[2] * fitScale,
+            fitScale,
+          )
+        }
       }
       // FAISAL, 2026-12-14 evening: the FOUR/SIX/WICKET word is IN this
       // picture, standing in the score's own slot (the app re-captures
@@ -275,6 +357,15 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       // that separate zone is exactly what landed SIX below the score,
       // overlapping the names, however carefully it was mapped.
     } else if (model != null) {
+      // The scoreboard's entrance / exit on this painter's own bar: the
+      // whole bar fades and slides as one layer (the lane and the bug
+      // stay outside it). A hidden board is not drawn at all.
+      val barHidden = anim?.hideBar == true
+      val barLayer = if (anim != null && (anim.barAlpha < 0.999f || anim.barDy != 0f)) {
+        canvas.save()
+        canvas.translate(0f, anim.barDy)
+        canvas.saveLayerAlpha(RectF(0f, 0f, W.toFloat(), H.toFloat()), (anim.barAlpha.coerceIn(0f, 1f) * 255).toInt())
+      } else -1
       // The bar at the chosen size (item 85), fit-scaled about the
       // bottom-centre of the frame. This painter's widest design (Arrow,
       // tips at x=14 and x=1270) spans 1256 of the 1280 frame — far wider
@@ -306,7 +397,9 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
         "glassleague" -> 30f
         else -> 28f
       }
-      val barTop = if (fitScale != 1f || dyNatural != 0f) {
+      val barTop = if (barHidden) {
+        H.toFloat()
+      } else if (fitScale != 1f || dyNatural != 0f) {
         canvas.save()
         canvas.translate(W / 2f, H.toFloat())
         canvas.scale(fitScale, fitScale)
@@ -325,7 +418,31 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       // and never carries the truck / duck — while a flip or a lane run is
       // live, the view hands over NO picture at all (see LiveStudioView's
       // repaint), so the moments always draw here, over this bar.
-      if (lane != null) LanePainter.draw(canvas, lane, W.toFloat(), barTop)
+      if (lane != null && !barHidden) {
+        // On this painter's own bar: the surface mapped through the same
+        // fit-scale about the bottom-centre the bar was drawn with.
+        val layout = model.optString("layout")
+        val surf = LanePainter.surface(layout)
+        if (tall) {
+          LanePainter.draw(canvas, lane, layout, 20f, W - 20f, barTop, (W / 720f) * min(1f, 1.1f / surf[3]))
+        } else {
+          // Floor from the bounds table + drop, mapped like the bar —
+          // drawBar's returned top is inconsistent per layout (tag top
+          // on some, plate top on others) and double-counted the drop.
+          val bounds = barBounds(layout)
+          LanePainter.draw(
+            canvas, lane, layout,
+            W / 2f + (surf[0] - W / 2f) * fitScale,
+            W / 2f + (surf[1] - W / 2f) * fitScale,
+            H + (bounds[1] + surf[2] + dyNatural - H) * fitScale,
+            fitScale,
+          )
+        }
+      }
+      if (barLayer >= 0) {
+        canvas.restoreToCount(barLayer)
+        canvas.restore()
+      }
       // The sponsor logo bug is drawn only on the frames painted here: when the
       // app-drawn picture is in use, the bug already rides inside it.
       if (bug != null) drawBug(bug, bugCorner)
@@ -336,6 +453,46 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     } finally {
       canvas.restoreToCount(saveCount)
     }
+  }
+
+  /**
+   * The app-drawn overlay picture, faded and slid for the scoreboard's
+   * entrance / exit. With [clipTop] inside the frame only the part below
+   * it moves — the board slides while the ticker and bug above stay put;
+   * the static top is drawn first, then the moving bottom over it.
+   */
+  private fun drawOverlayImage(image: Bitmap, alpha: Float, dy: Float, clipTop: Float) {
+    if (alpha <= 0.01f) return
+    paint.reset()
+    // 1:1 blit of a frame-sized picture: filtering/AA only cost time
+    // every animation frame and change nothing at native size — that
+    // cost was part of the laggy scoreboard slide (FAISAL, 2026-12-15).
+    val native = image.width == W && image.height == H
+    paint.isAntiAlias = !native
+    paint.isFilterBitmap = !native
+    if (clipTop > 1f && clipTop < H - 1f && (dy != 0f || alpha < 0.999f)) {
+      // Only the pixels each half owns: the old code drew the WHOLE
+      // frame twice under two clips every animation frame.
+      val sy = image.height.toFloat() / H
+      val clipSrc = (clipTop * sy).toInt().coerceIn(0, image.height)
+      canvas.drawBitmap(
+        image,
+        android.graphics.Rect(0, 0, image.width, clipSrc),
+        RectF(0f, 0f, W.toFloat(), clipTop),
+        paint,
+      )
+      paint.alpha = (alpha.coerceIn(0f, 1f) * 255).toInt()
+      canvas.drawBitmap(
+        image,
+        android.graphics.Rect(0, clipSrc, image.width, image.height),
+        RectF(0f, clipTop + dy, W.toFloat(), H + dy),
+        paint,
+      )
+    } else {
+      paint.alpha = (alpha.coerceIn(0f, 1f) * 255).toInt()
+      canvas.drawBitmap(image, null, RectF(0f, dy, W.toFloat(), H + dy), paint)
+    }
+    paint.alpha = 255
   }
 
   /** The persistent sponsor logo: a fixed, tasteful height in one top corner, aspect kept, like a TV channel bug. */
@@ -431,8 +588,8 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       "corner" -> floatArrayOf(40f, 422f, 444f, 692f)
       "glass" -> floatArrayOf(40f, 576f, 1240f, 692f)
       "split" -> floatArrayOf(40f, 558f, 1240f, 692f)
-      "stack" -> floatArrayOf(40f, 454f, 460f, 692f)
-      "minimal" -> floatArrayOf(40f, 626f, 760f, 692f)
+      "stack" -> floatArrayOf(40f, 444f, 460f, 692f)
+      "minimal" -> floatArrayOf(40f, 626f, 692f, 692f)
       "tab" -> floatArrayOf(40f, 528f, 1240f, 692f)
       "ribbon" -> floatArrayOf(40f, 528f, 1240f, 692f)
       "neonline" -> floatArrayOf(40f, 576f, 1240f, 692f)
@@ -441,10 +598,10 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       "bug" -> floatArrayOf(366f, 588f, 914f, 692f)
       "lowerthird" -> floatArrayOf(40f, 540f, 1240f, 692f)
       "gradient" -> floatArrayOf(40f, 576f, 1240f, 692f)
-      "probug" -> floatArrayOf(36f, 570f, 1244f, 700f)
+      "probug" -> floatArrayOf(36f, 592f, 1244f, 708f)
       "glassleague" -> floatArrayOf(28f, 529f, 1252f, 688f)
-      "grand" -> floatArrayOf(28f, 545f, 1252f, 720f)
-      "psl" -> floatArrayOf(40f, 536f, 1240f, 688f)
+      "grand" -> floatArrayOf(28f, 573f, 1252f, 720f)
+      "psl" -> floatArrayOf(40f, 548f, 1240f, 688f)
       "depth3d" -> floatArrayOf(42f, 571f, 1238f, 696f)
       "glassstack" -> floatArrayOf(28f, 558f, 1252f, 700f)
       "metalshield" -> floatArrayOf(58f, 573f, 1222f, 700f)
@@ -484,7 +641,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       "retrobroadcast" -> floatArrayOf(46f, 532f, 1234f, 700f)
       "modernbroadcast" -> floatArrayOf(46f, 532f, 1234f, 700f)
       "led" -> floatArrayOf(46f, 532f, 1234f, 700f)
-      "arrow" -> floatArrayOf(14f, 556f, 1270f, 700f)
+      "arrow" -> floatArrayOf(14f, 544f, 1270f, 700f)
       else -> floatArrayOf(40f, 540f, 1240f, 692f)
     }
 

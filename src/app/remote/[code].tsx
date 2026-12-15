@@ -3,6 +3,7 @@ import { Stack, router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import { Platform, Pressable, View } from 'react-native';
 import { CameraStudio } from '@/camera/CameraStudio';
+import { CameraBoundary } from '@/camera/CameraBoundary';
 import { ScoreHeader } from '@/scoring/ScoreHeader';
 import { ScoringPanel } from '@/scoring/ScoringPanel';
 import { RemoteDesk } from '@/team/RemoteDesk';
@@ -92,7 +93,9 @@ export default function RemoteMatch() {
     return (
       <>
         <Stack.Screen options={{ headerShown: false }} />
-        <CameraStudio key={code ?? ''} match={h.match} remote={remote} />
+        <CameraBoundary onBack={() => setCamera(false)}>
+          <CameraStudio key={code ?? ''} match={h.match} remote={remote} />
+        </CameraBoundary>
       </>
     );
   }
@@ -117,9 +120,14 @@ export default function RemoteMatch() {
       ) : null}
 
       {canScore ? (
-        <View style={{ gap: 6, marginTop: 8 }}>
-          <View style={state.result || state.current.needs ? undefined : { height: 224 }}>
-            <ScoringPanel key={code ?? ''} match={h.match} state={state} actions={h.actions} split />
+        <View style={{ gap: 6, marginTop: 6 }}>
+          {/* FAISAL, 2026-12-15: after choosing the new bowler every over the
+              pad came back with the picker's tall layout — keys stretched
+              past this box and the desk below overlapped them; rejoining
+              (a fresh mount) fixed it until the next over. Key the panel by
+              phase so picker -> pad is that same fresh mount, every time. */}
+          <View key={`padbox-${state.result ? 'result' : state.current.needs ?? 'pad'}`} style={state.result || state.current.needs ? undefined : { height: 224 }}>
+            <ScoringPanel key={`${code ?? ''}-${state.result ? 'result' : state.current.needs ?? 'pad'}`} match={h.match} state={state} actions={h.actions} split />
           </View>
           <RemoteDesk key={'desk-'+code} helper={h} match={h.match}
             openSecond={h.role === 'score' && Platform.OS !== 'web' ? () => setCamera(true) : undefined} />

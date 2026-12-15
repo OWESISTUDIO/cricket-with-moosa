@@ -281,8 +281,11 @@ function Scoring() {
           {/* The pad gets a fixed height so its keys fill it; a picker/result
               renders inline at full height instead (FAISAL, 2026-12-14: the
               strike picker was clipped inside this box in a dark frame). */}
-          <View style={state.result || state.current.needs ? undefined : { height: 372 }}>
-            <ScoringPanel key={match.setup.id} match={match} state={state} split shiftKey={note ?? ''} />
+          {/* Keyed by phase (FAISAL, 2026-12-15): picker -> pad must mount
+              fresh, or the pad keeps the picker's tall layout and spills
+              past this box over the panel below (remote scorer, every over). */}
+          <View key={`padbox-${state.result ? 'result' : state.current.needs ?? 'pad'}`} style={state.result || state.current.needs ? undefined : { height: 260, marginTop: -6 }}>
+            <ScoringPanel key={`${match.setup.id}-${state.result ? 'result' : state.current.needs ?? 'pad'}`} match={match} state={state} split shiftKey={note ?? ''} />
           </View>
           {match.team?.ownerRole === 'score' ? <OwnerLivePanel key={match.setup.id} matchId={match.setup.id} sections /> : null}
         </ScrollView>

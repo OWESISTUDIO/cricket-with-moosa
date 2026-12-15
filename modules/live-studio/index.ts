@@ -41,6 +41,14 @@ export interface LiveStudioViewProps extends ViewProps {
   /** Graphic show/hide whooshes in the stream (default on). */
   graphicSounds?: boolean;
   /**
+   * The scoreboard itself is the thing on air (no graphic, ad, break slate
+   * or hidden bar). A flip animates the board in/out — slide and fade —
+   * with the light whoosh, unless a graphic is the other half of the flip
+   * and its whoosh already sounded. Held steady through a replay, whose
+   * wipe owns that transition.
+   */
+  scoreBar?: boolean;
+  /**
    * The scoreboard size factor (item 85): 1 is Normal, 0.85 Chhota, 1.2 Bara.
    * Scales the bar the NATIVE fallback painter draws (about its bottom edge);
    * the app-drawn overlay image already carries the same factor inside it.
@@ -106,10 +114,20 @@ export interface LiveStudioViewProps extends ViewProps {
   adVideo?: string;
   onAdVideo?: (event: { nativeEvent: { state: 'playing' | 'ended' | 'failed' | 'noaudio'; message?: string; recovering?: boolean } }) => void;
   /**
+   * JSON {id, url} to mirror the other phone's Facebook/YouTube live
+   * full-frame into this phone's stream (scoreboard already burned into
+   * the source picture), or "" to stop. A new id restarts with a fresh
+   * resolved URL. Ads/replays refuse while the mirror owns the frame.
+   */
+  mirror?: string;
+  onMirror?: (event: { nativeEvent: { state: 'playing' | 'buffering' | 'reconnecting' | 'ended' | 'failed' | 'noaudio'; message?: string } }) => void;
+  /**
    * Two angles (main camera only): JSON {port} to listen on the LAN for the second
    * camera's feed, or "" to stop listening. The feed is drawn under the scoreboard.
    */
   feedListen?: string;
+  /** WebRTC signalling from Camera 2 (via MQTT), for the internet road. */
+  feedSignal?: string;
   /** "1|id" / "2|id": which camera angle is live (a new id applies it once). */
   angle?: string;
   /**
@@ -121,7 +139,7 @@ export interface LiveStudioViewProps extends ViewProps {
   lens?: 'main' | 'ultrawide';
   /** Whether this phone has an ultra-wide back lens, and which lens is open. */
   onLens?: (event: { nativeEvent: { ultrawide: boolean; lens: 'main' | 'ultrawide' } }) => void;
-  onFeed?: (event: { nativeEvent: { state: 'connected' | 'stats' | 'angle' | 'lost' | 'failed'; angle?: number; fps?: number; kbps?: number; gapMs?: number; message?: string; recovering?: boolean } }) => void;
+  onFeed?: (event: { nativeEvent: { state: 'connected' | 'stats' | 'angle' | 'lost' | 'failed' | 'signal'; angle?: number; fps?: number; kbps?: number; gapMs?: number; message?: string; recovering?: boolean } }) => void;
 }
 
 export const LiveStudioView: ComponentType<LiveStudioViewProps> = requireNativeView('LiveStudio');
@@ -133,8 +151,10 @@ export interface CameraFeedViewProps extends ViewProps {
   port: number;
   /** Send this camera to the main phone. */
   sending: boolean;
-  /** preview | connecting | sending | reconnecting | failed. */
-  onFeedStatus?: (event: { nativeEvent: { state: 'preview' | 'connecting' | 'sending' | 'reconnecting' | 'failed'; message?: string; recovering?: boolean } }) => void;
+  /** WebRTC signalling from Camera 1 (via MQTT), for the internet road. */
+  signal?: string;
+  /** preview | connecting | sending | reconnecting | failed | signal. */
+  onFeedStatus?: (event: { nativeEvent: { state: 'preview' | 'connecting' | 'sending' | 'reconnecting' | 'failed' | 'signal'; message?: string; recovering?: boolean } }) => void;
 }
 
 /**
@@ -146,8 +166,8 @@ export const CameraFeedView: ComponentType<CameraFeedViewProps> = requireNativeV
 
 /**
  * This phone's LAN address (WiFi or hotspot), for the second camera's feed.
- * Null when there is no local network — on mobile data alone the two camera
- * phones cannot reach each other, so two angles do not work. Android only.
+ * Null when there is no local network — Camera 2 then uses the internet
+ * (WebRTC) road instead. Android only.
  */
 export function getLanAddress(): Promise<string | null> {
   const m = requireNativeModule<{ getLanAddress: () => Promise<string | null> }>('LiveStudio');

@@ -90,8 +90,9 @@ export default function ProScreen() {
                     setNote(null);
                     try {
                       const err = await startTrial(pro.device);
-                      await refreshPro();
-                      setNote(err ? { text: err, ok: false } : { text: 'Free trial shuru ho gaya hai!', ok: true });
+                      const refreshed = await refreshPro();
+                      const problem = err ?? (!refreshed.trial && !refreshed.paid ? 'Access verify nahi hua. Internet check karen.' : null);
+                      setNote(problem ? { text: problem, ok: false } : { text: 'Free trial shuru ho gaya hai!', ok: true });
                     } catch {
                       setNote({ text: 'Trial shuru nahi ho saka. Internet check karke dobara try karen.', ok: false });
                     } finally {
