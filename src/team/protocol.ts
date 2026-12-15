@@ -63,7 +63,7 @@ export function teamKeys(liveCode: string, secret: string): TeamKeys {
 
 export const topics = (liveCode: string) => {
   const base = `cricketwithmoosa/v1/${canonicalCode(liveCode)}`;
-  return { cmd: `${base}/cmd`, ack: `${base}/ack`, cam: `${base}/cam` };
+  return { cmd: `${base}/cmd`, ack: `${base}/ack`, cam: `${base}/cam`, signal: `${base}/cam2-signal` };
 };
 
 /* ---------------------------------------------------------------------------------------------
@@ -71,12 +71,12 @@ export const topics = (liveCode: string) => {
  * ------------------------------------------------------------------------------------------- */
 
 export type CommandBody =
-  | { op: 'ball'; base: number; ev: MatchEvent }
-  | { op: 'undo'; base: number }
+  | { op: 'ball'; base: number; revision?: string; ev: MatchEvent }
+  | { op: 'undo'; base: number; revision?: string }
   | { op: 'cam'; cam: 'request' | 'stop' }
   | { op: 'ads'; payload: string }
   | { op: 'camera-catalog' }
-  | { op: 'camera-control'; control: CameraControl }
+  | { op: 'camera-control'; control: CameraControl; requestId?: string }
   | { op: 'speed'; speedKmh: number; confidence: 'high' | 'medium' | 'low'; at: number }
   /**
    * Facebook chat on a joined camera phone, relayed through the owner (see
@@ -462,6 +462,20 @@ function openPayload(keys: TeamKeys, payload: string): unknown {
   } catch {
     return null;
   }
+}
+
+/** Camera 2 internet (WebRTC) signalling, locked like cam orders: SDP/ICE
+ *  carry both phones' network addresses, so they never travel in clear. */
+export interface CameraSignal { id: string; from: string; signal: string }
+export function lockSignal(keys: TeamKeys, value: CameraSignal, nonce24: Uint8Array): string {
+  return lockPayload(keys, value, nonce24);
+}
+export function openSignal(keys: TeamKeys, payload: string): CameraSignal | null {
+  if (typeof payload !== 'string' || !fitsPayload(payload, 65_536)) return null;
+  const o = openPayload(keys, payload) as Partial<CameraSignal> | null;
+  if (!o || typeof o.id !== 'string' || typeof o.from !== 'string' || typeof o.signal !== 'string') return null;
+  if (!o.id || o.id.length > 64 || !o.from || o.from.length > 64 || !o.signal || o.signal.length > 32_768) return null;
+  return { id: o.id, from: o.from, signal: o.signal };
 }
 
 export function lockCam(keys: TeamKeys, order: CamOrder, nonce24: Uint8Array): string {

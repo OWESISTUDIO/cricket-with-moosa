@@ -532,7 +532,7 @@ export function BroadcastControls({ match: m, catalog, send, refreshCatalog, con
           in the stream. The phone's own speaker never makes them. */}
       <ListRow
         icon="volume-high-outline"
-        label="Graphic sounds"
+        label="Broadcast sounds"
         right={<Toggle value={ads.graphicSoundsOn} onChange={(next) => {
           // Mount absorb (37C): the one control here that bypasses
           // dispatch — a mounting double tap flipped this persisted

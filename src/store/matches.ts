@@ -660,6 +660,18 @@ export function lastScoringAtOf(m: StoredMatch): number {
   return matchLastScoringAt({ events: m.events, times: timesOf(m), startedAt: m.startedAt, createdAt: m.createdAt });
 }
 
+// Count alone cannot distinguish an edited ball or undo followed by replacement.
+// Do not use updatedAt, since watch links and recording changes also advance it.
+const revisions = new WeakMap<MatchEvent[], string>();
+export function scoreRevision(events: MatchEvent[]): string {
+  let revision = revisions.get(events);
+  if (!revision) {
+    revision = newUid();
+    revisions.set(events, revision);
+  }
+  return revision;
+}
+
 function snapshot(m: StoredMatch): LiveSnapshot {
   const watch = cleanWatchLinks(m.watch);
   return {
@@ -668,6 +680,7 @@ function snapshot(m: StoredMatch): LiveSnapshot {
     // carrying a pasted remote URL must not publish it to viewers.
     setup: sanitizedSetup(m.setup),
     events: m.events,
+    ...(m.team ? { scoreRevision: scoreRevision(m.events) } : {}),
     designId: m.designId,
     teamColours: m.teamColours,
     updatedAt: m.updatedAt,
@@ -873,11 +886,11 @@ export async function record(id: string, event: MatchEvent): Promise<string | nu
  * either queued write ran, both passed, and the same ball was recorded
  * twice — the exact stacking `base` exists to prevent.
  */
-export async function recordIfBase(id: string, event: MatchEvent, base: number): Promise<string | null> {
+export async function recordIfBase(id: string, event: MatchEvent, base: number, revision?: string): Promise<string | null> {
   return enqueue(async () => {
     const m = matches.get(canonicalId(id));
     if (!m) return 'Match not found.';
-    if (m.events.length !== base) return STALE_SCORE_MESSAGE;
+    if (m.events.length !== base || (revision !== undefined && revision !== scoreRevision(m.events))) return STALE_SCORE_MESSAGE;
     return recordEvent(m, event);
   });
 }
@@ -895,11 +908,11 @@ export async function undo(id: string): Promise<void> {
 }
 
 /** A remote helper's undo, with the same in-queue `base` check as recordIfBase. */
-export async function undoIfBase(id: string, base: number): Promise<string | null> {
+export async function undoIfBase(id: string, base: number, revision?: string): Promise<string | null> {
   return enqueue(async () => {
     const m = matches.get(canonicalId(id));
     if (!m) return 'Match not found.';
-    if (m.events.length !== base) return STALE_SCORE_MESSAGE;
+    if (m.events.length !== base || (revision !== undefined && revision !== scoreRevision(m.events))) return STALE_SCORE_MESSAGE;
     if (m.events.length === 0) return 'There is no ball to undo.';
     await undoEvent(m);
     return null;

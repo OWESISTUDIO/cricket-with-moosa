@@ -1,3 +1,4 @@
+import { ReplayReceipts } from './replayReceipts';
 import { getRandomBytes } from 'expo-crypto';
 import { bytesToHex } from '@noble/hashes/utils';
 import { MqttClient } from '@/live/mqtt';
@@ -49,6 +50,7 @@ export class TeamHost {
     this.keys = keys;
     this.t = topics(liveCode);
     const handled = new Map<string, number>();
+    const receipts = new ReplayReceipts<Awaited<ReturnType<typeof onCommand>>>();
     this.clients = BROKERS.map(
       (url) =>
         new MqttClient({
@@ -76,7 +78,9 @@ export class TeamHost {
             const now = Date.now();
             handled.set(c.n, now);
             for (const [seen, t] of handled) if (now - t > 300_000) handled.delete(seen);
-            void onCommand(c)
+            const replayId = c.op === 'camera-control' && (c.control?.replayAt || c.control?.replayStopAt)
+              && typeof c.requestId === 'string' ? c.requestId : undefined;
+            void receipts.deliver(replayId, () => onCommand(c))
               .catch((): Omit<Ack, 'n'> & { volatile?: boolean } => ({ ok: false, why: 'Something went wrong on the owner’s phone. Tap again.' }))
               .then((r) => {
                 // Closed while the command ran (team turned off / match

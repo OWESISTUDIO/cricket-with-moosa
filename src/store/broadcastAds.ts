@@ -22,7 +22,7 @@ export interface BroadcastAdsState {
    * frame (0..1 from the top-left). Set by a drag it wins over tickerPos; picking
    * Top/Bottom in the controls again clears it back to the edge it names. */
   tickerSpot: { x: number; y: number } | null;
-  /** Whoosh sounds in the stream when a graphic is shown or hidden (Broadcast
+  /** Whoosh sounds in the stream when the scoreboard or a graphic is shown or hidden (Broadcast
    * Controls toggle; the camera phone's native side plays them, the phone
    * itself stays silent). On unless the host turns them off. */
   graphicSoundsOn: boolean;

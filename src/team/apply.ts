@@ -44,11 +44,13 @@ export async function applyCommand(c: Command, d: ApplyDeps): Promise<{ ok: bool
       if (!cameraId) {
         return { ok: false, why: 'Unknown camera.' };
       }
-      if (!isLanIp(c.ip) ||
+      // Empty ip = internet-only camera (different network): it is
+      // still a camera, reached over WebRTC instead of the LAN.
+      if ((c.ip !== '' && !isLanIp(c.ip)) ||
         typeof c.port !== 'number' || !Number.isInteger(c.port) || c.port <= 0 || c.port > 65535) {
-        return { ok: false, why: 'That camera is not on this WiFi or hotspot.' };
+        return { ok: false, why: 'That camera address is not valid.' };
       }
-      d.announceCamera(cameraId, canonicalId(c.ip), c.port);
+      d.announceCamera(cameraId, c.ip === '' ? '' : canonicalId(c.ip), c.port);
       return { ok: true };
     }
     case 'angle': {

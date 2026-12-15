@@ -193,6 +193,18 @@ describe('index write after a failed load (pass 15D)', () => {
 });
 
 describe('remote base check inside the write queue (pass 16D)', () => {
+  it('refuses an old ball and undo after a same-count replacement', async () => {
+    const { store, id } = await startMatch();
+    await store.record(id, { type:'ball', runs:1 });
+    const old = store.scoreRevision(store.getMatch(id)!.events);
+    await store.undo(id);
+    await store.record(id, { type:'ball', runs:4 });
+    expect(await store.undoIfBase(id,2,old)).toContain('score changed');
+    expect(await store.recordIfBase(id,{type:'ball', runs:6},2,old)).toContain('score changed');
+    const current = store.scoreRevision(store.getMatch(id)!.events);
+    expect(await store.undoIfBase(id,2,current)).toBeNull();
+  });
+
   it('two same-base balls issued together record only one', async () => {
     const { store, id } = await startMatch(); // openers recorded: count = 1
     // Both helpers saw count 1 and tapped together (one MQTT drain): the

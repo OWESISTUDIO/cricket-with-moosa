@@ -1,3 +1,4 @@
+import { newUid } from '@/live/random';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLive } from '@/live/useLive';
 import { FEED_PORT, getCameraId, type CameraAngle } from '@/live/cameraAngles';
@@ -55,6 +56,7 @@ export function useHelper(code: string | undefined): HelperView {
   const cameraIdRef = useRef<string | null>(null);
   const helper = useRef<TeamHelper | null>(null);
   const count = useRef(0);
+  const revision = useRef<string | undefined>(undefined);
   // A new join code is a new match: the previous match's order (its
   // replay nonce, graphic, record setting, stream addresses) must not
   // sit in state and be applied to this match's camera screen.
@@ -91,6 +93,8 @@ export function useHelper(code: string | undefined): HelperView {
   // an effect (not during render) because the send callbacks read it at tap time.
   useEffect(() => {
     count.current = snapshot?.events.length ?? 0;
+    const tag = snapshot?.scoreRevision;
+    revision.current = typeof tag === 'string' && tag.length <= 100 ? tag : undefined;
   }, [snapshot]);
 
   useEffect(() => {
@@ -159,8 +163,8 @@ export function useHelper(code: string | undefined): HelperView {
       return a.ok ? null : (a.why ?? 'That did not work. Tap again.');
     };
     return {
-      record: (ev) => send({ op: 'ball', base: count.current, ev }),
-      undo: () => send({ op: 'undo', base: count.current }),
+      record: (ev) => send({ op: 'ball', base: count.current, ...(revision.current ? {revision: revision.current} : {}), ev }),
+      undo: () => send({ op: 'undo', base: count.current, ...(revision.current ? {revision: revision.current} : {}) }),
     };
   }, []);
 
@@ -186,16 +190,12 @@ export function useHelper(code: string | undefined): HelperView {
     // settles its waiters as non-retryable, ending the loop).
     const h = helper.current;
     if (!h) return 'The scoring phone is connecting. Try again in a moment.';
+    const requestId = control.replayAt || control.replayStopAt ? newUid() : undefined;
     const sendOnce = async (c: CameraControl) => {
-      const ack = await h.send({ op: 'camera-control', control: c });
+      const ack = await h.send({ op: 'camera-control', control: c, ...(requestId ? {requestId} : {}) });
       return ack?.ok ? null : ack?.why ?? 'The camera phone did not accept this control.';
     };
-    // Replay must land every time (FAISAL, 2026-12-14): a lost ack re-sends
-    // the trigger (fresh timestamp each time; the camera queues it behind
-    // a playing replay), while a plain refusal — no Pro, camera closed —
-    // is shown at once and never retried. If the first trigger did land
-    // and only its ack was lost, the replay simply shows again, which is
-    // what the scorer asked for.
+    // Retries repeat the same request ID even though the signed nonce changes.
     if (control.replayAt || control.replayStopAt) {
       const gen = ++replayGen.current;
       try {

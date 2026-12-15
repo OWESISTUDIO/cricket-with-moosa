@@ -98,6 +98,7 @@ export function AccountsGroup() {
                     const result = await connectFacebook();
                     if (result) setFb(result.targets);
                     if (result?.pagesError) setNote(accountText('Facebook', result.pagesError));
+                    else if (result?.missingChatPermissions?.length) setNote('Facebook connected, but commenter names/replies need ' + result.missingChatPermissions.join(' + ') + ' in the Meta app login configuration — add them there, then reconnect.');
                   }),
               }
             : {})}
@@ -107,6 +108,7 @@ export function AccountsGroup() {
             // is untouched, so the row must not flip to "Not connected".
             if (result) setFb(result.targets);
             if (result?.pagesError) setNote(accountText('Facebook', result.pagesError));
+                    else if (result?.missingChatPermissions?.length) setNote('Facebook connected, but commenter names/replies need ' + result.missingChatPermissions.join(' + ') + ' in the Meta app login configuration — add them there, then reconnect.');
           }), () => void run('fb', async () => {
             await disconnectFacebook();
             setFb([]);

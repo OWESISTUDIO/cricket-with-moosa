@@ -105,8 +105,9 @@ export function registerLocalCamera(id: string): () => void {
  * hotspot) two angles cannot work from this phone, and the single camera is unaffected.
  */
 export function setLocalCameraFeed(id: string, cameraId: string, ip: string | null): void {
-  if (!ip || !canonicalId(ip)) return;
-  noteCamera(canonicalId(id), { id: canonicalId(cameraId), ip: canonicalId(ip), port: FEED_PORT, seenAt: Date.now(), local: true });
+  // No LAN address still registers: Camera 2 then reaches this phone
+  // over the internet (WebRTC) instead of the local network.
+  noteCamera(canonicalId(id), { id: canonicalId(cameraId), ip: ip && canonicalId(ip) ? canonicalId(ip) : '', port: FEED_PORT, seenAt: Date.now(), local: true });
 }
 
 /** The cameras of a match that are still around, oldest first. */
@@ -743,8 +744,8 @@ function hostFor(id: string, liveCode: string, secret: string): TeamHost {
     }
     return applyCommand(c, {
       count: () => getMatch(id)?.events.length ?? null,
-      record: (ev, base) => recordIfBase(id, ev, base),
-      undo: (base) => undoIfBase(id, base),
+      record: (ev, base) => recordIfBase(id, ev, base, c.op === 'ball' ? c.revision : undefined),
+      undo: (base) => undoIfBase(id, base, c.op === 'undo' ? c.revision : undefined),
       camera: (ask) => {
         lastAskAt.set(id, Date.now());
         setCam(id, { cameraSeenAt: Date.now() });

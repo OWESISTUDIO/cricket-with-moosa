@@ -114,9 +114,9 @@ describe('angles', () => {
     expect(getLiveAngle('m1')).toBeUndefined();
   });
 
-  it('says the same-network and range facts in the help text', () => {
-    expect(TWO_CAMERAS_SHORT).toContain('same WiFi or hotspot');
-    expect(TWO_CAMERAS_SHORT).toContain('different networks');
+  it('says both networks work in the help text', () => {
+    expect(TWO_CAMERAS_SHORT).toContain('same WiFi/hotspot');
+    expect(TWO_CAMERAS_SHORT).toContain('different internets');
     expect(TWO_CAMERAS_HELP).toContain('20–30 m');
     expect(TWO_CAMERAS_HELP).toContain('falls back to Camera 1');
   });
