@@ -88,9 +88,9 @@ describe('pass 30A recording/native', () => {
   });
 
   it('every lens/recording tail guards its attach and still runs', () => {
-    // Seven guarded attaches: switch, last resort, lens-watch fallback,
+    // Eight guarded attaches including missing camera input recovery: switch, last resort, lens-watch fallback,
     // Lens tap, preview open, background return, off-screen move (50A).
-    expect(view.match(/try \{ attachOverlay\(\) \} catch \(_: Exception\) \{\}/g)).toHaveLength(7);
+    expect(view.match(/try \{ attachOverlay\(\) \} catch \(_: Exception\) \{\}/g)).toHaveLength(8);
 
     const resort = view.slice(
       view.indexOf('private fun openMainAtUltraZoom()'),

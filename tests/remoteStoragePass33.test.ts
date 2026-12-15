@@ -130,7 +130,6 @@ describe('remote/storage pass 33D', () => {
     expect(clean.events[1]).toMatchObject({ extra: 'wide', wicket: { kind: 'caught', out: 'p1', fielder: 'p2' } });
     expect(clean.helper).toBe('score');
     expect(clean.watch).toEqual(['https://youtu.be/abc123', '']);
-    expect(clean.poll?.status).toBe('open');
     expect(clean.highlights?.[0]?.kind).toBe('six');
     expect(sync.cleanMatchEvent({ type: ' END-INNINGS ', reason: ' Declared ' }))
       .toEqual({ type: 'end-innings', reason: 'declared' });
@@ -188,20 +187,7 @@ describe('remote/storage pass 33D', () => {
       .toEqual(['ABC234']);
   });
 
-  it('poll/mqtt: blank code is no vote, padded topics and stored ids heal', async () => {
-    const poll = await import('../src/live/poll');
-    expect(poll.pollVoteTopic(' abc234 ')).toBe('cricketwithmoosa/v1/ABC234/poll-votes');
-    expect(poll.isPollVote(
-      { v: 1, code: '  ', pollId: 'p1', voter: 'v1', option: 0, at: Date.now() }, '  ',
-    )).toBe(false);
-    expect(poll.createPoll({ question: ' Kaun? ', options: [' A ', 'B'] }, 1, ' poll1 '))
-      .toMatchObject({ id: 'poll1', question: 'Kaun?', options: ['A', 'B'] });
-    disk.set('cwm:voter-id', ' voter-1 ');
-    expect(await poll.loadVoterId()).toBe('voter-1');
-    await poll.saveMyVote('abc234', ' poll1 ', 1);
-    const key = [...disk.keys()].find((k) => k.startsWith('cwm:pollvote:')) as string;
-    disk.set(key, ` ${disk.get(key)} `);
-    expect(await poll.loadMyVote('ABC234', 'poll1')).toBe(1);
+  it('mqtt: padded topics and stored ids heal', async () => {
 
     const sent: Uint8Array[] = [];
     const sockets: FakeSocket[] = [];

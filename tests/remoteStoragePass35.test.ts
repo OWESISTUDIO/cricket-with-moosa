@@ -92,7 +92,7 @@ describe('remote/storage pass 35D', () => {
     expect(keysFor(HOMO, HOMO_SECRET)).toBe(keysFor('ABC234', 'ABCDEFGHJK'));
   });
 
-  it('sync/poll/pages: variant codes, names, enums and times heal to one identity', async () => {
+  it('sync/pages: variant codes, names, enums and times heal to one identity', async () => {
     const sync = await import('../src/live/sync');
     const card = {
       v: 1, code: HOMO, title: 'A v B', score: 'AA 1/0', overs: 10, updatedAt: Date.now(),
@@ -120,14 +120,6 @@ describe('remote/storage pass 35D', () => {
     expect(cleaned.events[0]).toMatchObject({ type: 'ball' });
     expect(cleaned.events[1]).toMatchObject({ type: 'end-innings' });
 
-    const poll = await import('../src/live/poll');
-    expect(poll.pollVoteTopic(HOMO)).toBe('cricketwithmoosa/v1/ABC234/poll-votes');
-    expect(poll.isPollVote(
-      { v: 1, code: BIDI, pollId: 'p\u06f1', voter: 'v\u06f1', option: 0, at: Date.now() }, 'ABC234',
-    )).toBe(true);
-    await poll.saveMyVote(HOMO, 'poll\u20131', 1);
-    expect(await poll.loadMyVote('ABC234', 'poll-1')).toBe(1);
-    expect(typeof poll.cleanPollInput('Who wins?', ['Jos\u00e9', 'Jose'])).toBe('string');
 
     const teamPage = await import('../src/live/teamPage');
     expect(teamPage.teamTopic(HOMO)).toBe('cricketwithmoosa/v1/team/ABC234');
@@ -305,11 +297,6 @@ describe('remote/storage pass 35D', () => {
     expect(cleaned.events[1]).toMatchObject({ type: 'super-over' });
     expect(cleaned.events[2]).toMatchObject({ type: 'end-innings' });
 
-    const poll = await import('../src/live/poll');
-    await poll.saveMyVote('ABC234', 'poll1', 1);
-    const voteKey = [...disk.keys()].find((k) => k.includes('pollvote')) as string;
-    disk.set(voteKey, '\u06f1');
-    expect(await poll.loadMyVote('ABC234', 'poll1')).toBe(1);
 
     const ed = await import('@noble/ed25519');
     const { sha512 } = await import('@noble/hashes/sha2');

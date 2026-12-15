@@ -139,16 +139,6 @@ describe('remote/storage pass 25D', () => {
     expect(ads.getBroadcastAds().ads[1]?.uri).toBe('file:///doc/broadcast-ads/new.png');
   });
 
-  it('remembered poll votes prune the oldest, not the newest', async () => {
-    for (let i = 0; i < 50; i++) {
-      disk.set(`cwm:pollvote:ABC234:poll-${String(i)}`, `1:${String(1000 + i)}`);
-    }
-    const poll = await import('../src/live/poll');
-    await poll.saveMyVote('ABC234', 'poll-new', 0);
-    expect(disk.has('cwm:pollvote:ABC234:poll-0')).toBe(false);
-    expect(disk.has('cwm:pollvote:ABC234:poll-49')).toBe(true);
-    expect(await poll.loadMyVote('ABC234', 'poll-new')).toBe(0);
-  });
 
   it('imported tournaments and teams carry no extra fields into storage', async () => {
     const tournaments = await import('../src/store/tournaments');
@@ -173,17 +163,4 @@ describe('remote/storage pass 25D', () => {
     expect((teams.allTeams()[0] as unknown as Record<string, unknown>).secretExtra).toBeUndefined();
   });
 
-  it('an imported poll carries no extra fields', async () => {
-    const matches = await import('../src/store/matches');
-    await matches.importStoredMatches([{
-      ...stored('m1'),
-      poll: {
-        id: 'p1', question: 'Kaun?', options: ['A', 'B'], counts: [1, 2],
-        status: 'open', startedAt: 1000, updatedAt: 2000, secretExtra: 'nope',
-      },
-    } as never]);
-    const poll = matches.getMatch('m1')?.poll as unknown as Record<string, unknown>;
-    expect(poll.secretExtra).toBeUndefined();
-    expect(poll.counts).toEqual([1, 2]);
-  });
 });

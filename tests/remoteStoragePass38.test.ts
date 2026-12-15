@@ -314,6 +314,7 @@ describe('remote/storage pass 38D', () => {
     expect(canonicalStamp('20 Dec 2026 (Sunday)')).toBe(day);
     expect(canonicalStamp('20/12/2026, 7:30 pm')).toBe(new Date(2026, 11, 20, 19, 30).getTime());
     const ms = Date.now();
+    expect(canonicalStamp(1797306868346 * 1_000_000)).toBe(1797306868346);
     expect(canonicalStamp(ms * 1_000_000)).toBe(ms);
 
     expect(cleanWatchLinks(['https://youtube.com:0443/watch?v=abc123', ''])[0])

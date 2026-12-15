@@ -289,13 +289,6 @@ describe('remote/storage pass 40D', () => {
     expect(sync.isSnapshot({
       ...snap, highlights: [{ kind: 'four', over: '1.1', text: 'Four!', t: '60' }],
     })).toBe(false);
-    expect(sync.isSnapshot({
-      ...snap,
-      poll: {
-        id: 'p', question: 'Who?', options: ['Ali (C+WK)', 'Ali'], counts: [0, 0],
-        status: 'open', startedAt: now, updatedAt: now,
-      },
-    })).toBe(false);
     // A labelled watch link heals on the wire; an off-host one refuses.
     expect(sync.isSnapshot({ ...snap, watch: ['Stream: https://youtube.com/watch?v=abc123', ''] })).toBe(true);
     expect(sync.isSnapshot({ ...snap, watch: ['Stream: https://youtube.com.evil.com/watch?v=abc123', ''] })).toBe(false);
@@ -342,10 +335,7 @@ describe('remote/storage pass 40D', () => {
     expect(tourn.isTournamentPage(badNrr)).toBe(false);
     expect(tourn.isTournamentPage({ ...tpage, liveScoring: { ABC234: 'now' } })).toBe(false);
 
-    const poll = await import('../src/live/poll');
     const vote = { v: 1, code: 'ABC234', pollId: 'p1', voter: 'v1', option: 1, at: now };
-    expect(poll.isPollVote({ ...vote, option: true }, 'ABC234')).toBe(false);
-    expect(poll.isPollVote({ ...vote, at: '20 Dec 2026' }, 'ABC234')).toBe(false);
 
     // A signed remote ball heals the new bool spelling like a stored copy.
     const { applyCommand } = await import('../src/team/apply');

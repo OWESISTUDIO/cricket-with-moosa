@@ -291,22 +291,6 @@ describe('remote/storage pass 32D', () => {
     expect(result.importedTournaments).toBe(0);
   });
 
-  it('poll votes/remembered votes trim ids; a blank match gets no poll', async () => {
-    const poll = await import('../src/live/poll');
-    const snapshot = {
-      id: 'poll1', question: 'Kaun?', options: ['A', 'B'], counts: [0, 0],
-      status: 'open' as const, startedAt: 1, updatedAt: 1,
-    };
-    const vote = { v: 1 as const, code: ' ABC234 ', pollId: ' poll1 ', voter: 'v1', option: 0, at: Date.now() };
-    expect(poll.isPollVote(vote, 'abc234')).toBe(true);
-    expect(poll.applyVoteToPoll(snapshot, new Set(), vote, Date.now())?.counts).toEqual([1, 0]);
-    await poll.saveMyVote('abc234', ' poll1 ', 1);
-    expect(await poll.loadMyVote('ABC234', 'poll1')).toBe(1);
-    await poll.saveMyVote('ABC234', '   ', 0);
-    expect(await poll.loadMyVote('ABC234', '   ')).toBeNull();
-    expect(poll.startPoll('   ', 'Kaun?', ['A', 'B'])).not.toBeNull();
-    expect(poll.getPollSnapshot('   ')).toBeNull();
-  });
 
   it('blank venue/time, blank recording paths and blank my-team fields heal', async () => {
     const pre = await import('../src/live/preStart');

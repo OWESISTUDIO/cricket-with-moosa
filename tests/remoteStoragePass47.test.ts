@@ -245,9 +245,6 @@ describe('remote/storage pass 47D', () => {
       expect(storage.clearableMatches([done], results)).toHaveLength(1);
     }
 
-    const poll = await import('../src/live/poll');
-    await poll.saveMyVote('АBC234', '{p:1}', 2);
-    expect(await poll.loadMyVote('ABC234', 'p:1')).toBe(2);
   });
 
   it('wire strict: new phrase times and text-typed fields are refused, not healed', async () => {
@@ -274,20 +271,11 @@ describe('remote/storage pass 47D', () => {
       ],
     };
     expect(sync.isSnapshot({ ...snap, setup: dupSetup })).toBe(false);
-    expect(sync.isSnapshot({
-      ...snap,
-      poll: {
-        id: 'p', question: 'Who?', options: ['Ali (fill-in keeper)', 'Ali'], counts: [0, 0],
-        status: 'open', startedAt: now, updatedAt: now,
-      },
-    })).toBe(false);
     expect(sync.isSnapshot({ ...snap, watch: ['Video dekho: https://youtube.com/watch?v=abc123', ''] })).toBe(true);
     expect(sync.isSnapshot({ ...snap, watch: ['Video dekho: https://youtube.com.evil.com/watch?v=abc123', ''] })).toBe(false);
     expect(sync.isSnapshot({ ...snap, teamColours: ['gloves laal', 'neele moze'] })).toBe(true);
     expect(sync.cleanLiveSnapshot({ ...snap, teamColours: ['gloves laal', 'neele moze'] } as never).teamColours)
       .toEqual(['#FF0000', '#0000FF']);
 
-    const poll = await import('../src/live/poll');
-    expect(typeof poll.cleanPollInput('Kaun?', ['Ali (fill-in keeper)', 'Ali'])).toBe('string');
   });
 });

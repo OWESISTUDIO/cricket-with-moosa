@@ -140,8 +140,8 @@ describe('pass 44A recording/native', () => {
   });
 
   it('GL programs are only deleted on their own context', () => {
-    expect(grade).toContain('initContext === currentContext');
-    expect(tap).toContain('initContext === currentContext');
+    expect(grade).toContain('initContext == currentContext');
+    expect(tap).toContain('initContext == currentContext');
     expect(grade).toContain('viewport[0] + px - 8');
     const sample = grade.slice(grade.indexOf('private fun sampleBlank'));
     expect(sample.indexOf('blankWhite = false')).toBeLessThan(sample.indexOf('var allBlank = true'));

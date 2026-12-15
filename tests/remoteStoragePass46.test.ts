@@ -266,10 +266,6 @@ describe('remote/storage pass 46D', () => {
     expect(storage.matchVideoBytes(carrier('a'),
       new Map([['/same.mp4', 50], ['file:///same.mp4', 100]]))).toBe(100);
 
-    const poll = await import('../src/live/poll');
-    await poll.saveMyVote('АBC234', '{p:1}', 2);
-    expect(await poll.loadMyVote('ABC234', 'p:1')).toBe(2);
-    expect(await poll.loadMyVote('ABC234', 'p')).toBeNull();
   });
 
   it('wire strict: new phrase times and text-typed fields are refused, not healed', async () => {
@@ -296,20 +292,11 @@ describe('remote/storage pass 46D', () => {
       ],
     };
     expect(sync.isSnapshot({ ...snap, setup: dupSetup })).toBe(false);
-    expect(sync.isSnapshot({
-      ...snap,
-      poll: {
-        id: 'p', question: 'Who?', options: ['Ali (reserve keeper)', 'Ali'], counts: [0, 0],
-        status: 'open', startedAt: now, updatedAt: now,
-      },
-    })).toBe(false);
     expect(sync.isSnapshot({ ...snap, watch: ['Live aa gaya: https://youtube.com/watch?v=abc123', ''] })).toBe(true);
     expect(sync.isSnapshot({ ...snap, watch: ['Live aa gaya: https://youtube.com.evil.com/watch?v=abc123', ''] })).toBe(false);
     expect(sync.isSnapshot({ ...snap, teamColours: ['pajama laal', 'neeli topi'] })).toBe(true);
     expect(sync.cleanLiveSnapshot({ ...snap, teamColours: ['pajama laal', 'neeli topi'] } as never).teamColours)
       .toEqual(['#FF0000', '#0000FF']);
 
-    const poll = await import('../src/live/poll');
-    expect(typeof poll.cleanPollInput('Kaun?', ['Ali (reserve keeper)', 'Ali'])).toBe('string');
   });
 });

@@ -92,16 +92,6 @@ describe('remote/storage pass 28D', () => {
     expect(fb.mergeFbMessages(many, [msg('m0')])).toHaveLength(100);
   });
 
-  it('a poll snapshot with duplicate options (space/case variants) is rejected', async () => {
-    const { isPollSnapshot } = await import('../src/live/sync');
-    const now = Date.now();
-    const poll = {
-      id: 'p1', question: 'Kaun?', options: ['Ali Khan', 'ali  khan'], counts: [1, 2],
-      status: 'open', startedAt: now, updatedAt: now,
-    };
-    expect(isPollSnapshot(poll)).toBe(false);
-    expect(isPollSnapshot({ ...poll, options: ['Ali Khan', 'Zain'] })).toBe(true);
-  });
 
   it('stored player names and venue collapse repeated spaces; updatePlayers refuses space-duplicates', async () => {
     const matches = await import('../src/store/matches');

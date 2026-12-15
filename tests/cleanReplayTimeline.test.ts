@@ -242,7 +242,7 @@ describe('recording/native pass 19', () => {
     // end; later pinch crossings and preview restarts then failed
     // without trying a lens. Fresh switches restart the walk, and a
     // failed switch reverts to the lens actually open.
-    expect(view).toContain('ultraCandidateIndex = 0\n        if (!openUltrawideCandidate()) throw');
+    expect(view).toContain('ultraCandidateIndex = 0\n        if (!openUltrawideCandidate()) openMainAtUltraZoom()');
     expect(view).toContain('ultraCandidateIndex = 0\n        // Try each ultra-wide candidate');
     expect(view).toContain('lens = previous\n      emitLens()\n      throw e');
     expect(view).toContain('lens = previousLens');
@@ -293,7 +293,7 @@ describe('replay reaches the moment across pieces', () => {
   });
 
   it('an older moment still ends the window at the moment, not at the latest action', () => {
-    expect(view).toContain('if (endAt in earliest..piece.third) endAt - 400 else piece.third');
+    expect(view).toContain('ReplayTiming.end(holder, target)');
     expect(view).not.toContain('piece.second - 60_000');
   });
 });

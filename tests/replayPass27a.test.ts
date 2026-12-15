@@ -69,7 +69,7 @@ describe('pass 27A recording/native', () => {
       view.indexOf('private fun openMainLens()'),
       view.indexOf('private fun armLensFrameWatch()'),
     );
-    expect(main.indexOf('camera.openPhysicalCamera("")')).toBeLessThan(
+    expect(main.indexOf('camera.openPhysicalCamera(null)')).toBeLessThan(
       main.indexOf('physicalPinned = false'),
     );
     expect(main).not.toContain('physicalPinned = false\n      // Empty pin');

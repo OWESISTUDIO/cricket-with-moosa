@@ -109,12 +109,12 @@ describe('pass 25A recording/native', () => {
       view.indexOf('/** Stops the replay'),
     );
     expect(fail).toContain('val message = rawMessage.ifBlank { "The replay could not be made." }');
-    expect(fail).toContain('endReplay(message)');
+    expect(fail).toContain('endReplay("Replay player failed: $message")');
     // Muxer/tap reasons name the exception class when its message is blank.
     expect(clean).not.toContain('e.message ?: e.javaClass.simpleName');
-    // 33C disposition: 5, not 4 — a second muxer-start site got the same
+    // Include MP4 finalization in the checks for a
     // blank-safe reason; every site still names the exception class.
-    expect(clean.match(/takeIf \{ it\.isNotBlank\(\) \} \?: e\.javaClass\.simpleName/g)).toHaveLength(5);
+    expect(clean.match(/takeIf \{ it\.isNotBlank\(\) \} \?: e\.javaClass\.simpleName/g)).toHaveLength(6);
     expect(tap).toContain('e.message?.takeIf { it.isNotBlank() } ?: "gl tap failed"');
   });
 });

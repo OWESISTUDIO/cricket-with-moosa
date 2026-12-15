@@ -98,7 +98,7 @@ describe('pass 45C JS UI/camera', () => {
     expect(edit).toContain('if (ev.speedKmh != null) next.speedKmh = ev.speedKmh;');
     expect(edit).toContain('const sameScore = runs === ev.runs && extra === (ev.extra ?? \'none\');');
     expect(edit).toContain('? !!ev.boundary');
-    expect(edit).toContain("(runs === 6 && (extra === 'none' || (extra === 'noball' && (ev.noBallRunsFrom ?? 'bat') === 'bat')))");
+    expect(edit).toContain("(runs === 6 && (extra === 'none' || (extra === 'noball' && from === 'bat')))");
     expect(edit).not.toContain("(extra === 'none' || extra === 'bye' || extra === 'legbye' || extra === 'noball')) next.boundary = true;");
     expect(edit).toContain("{ value: 'hitwicket', label: 'Hit wicket' }");
     expect(edit).toContain("{ value: 'retired', label: 'Retired out' }");

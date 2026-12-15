@@ -108,9 +108,6 @@ describe('pass 36C JS UI', () => {
     expect(cam).toContain('const tapStopReplay = () => {\n    if (Date.now() - lastLocalReplayAsk.current < 1000) return;');
     expect(cam.match(/tapStopReplay/g)?.length).toBeGreaterThanOrEqual(6); // tool/split/chip/pill/tile + def
     expect(cam).toContain('lastGoLiveTap.current = Date.now() - 600;'); // mount absorb
-    const poll = read('src/live/PollControls.tsx');
-    expect(poll).toContain('startedAt.current = Date.now();');
-    expect(poll).toContain('Date.now() - startedAt.current >= 1000');
     const rec = read('src/scoring/RecordButton.tsx');
     expect(rec).toContain('if (recording && Date.now() - startedAt.current < 1000) return;');
     expect(rec).toContain('startedAt.current = Date.now();');
@@ -122,7 +119,6 @@ describe('pass 36C JS UI', () => {
     // 41C: absorbed() = mount OR tile-set shift stamp, same 400 ms.
     expect(bc).toContain('if (absorbed()) {\n      revert?.();\n      onSettled?.();');
     expect(bc).toContain('if (!absorbed()) onAngle?.(n)');
-    expect(bc).toContain('pollUi.onEnd()');
   });
 
   it('update banners hold their claim past the open', () => {

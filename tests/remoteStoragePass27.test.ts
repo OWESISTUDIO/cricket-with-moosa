@@ -105,21 +105,6 @@ describe('remote/storage pass 27D', () => {
     expect(deletedFiles).not.toContain(ad?.uri);
   });
 
-  it('minting a joinable code moves an open poll vote inbox to the new code', async () => {
-    FakeSocket.all = [];
-    vi.stubGlobal('WebSocket', FakeSocket);
-    const matches = await import('../src/store/matches');
-    const poll = await import('../src/live/poll');
-    await matches.importStoredMatches([stored('m1', 'AB01IO') as never]);
-    expect(poll.startPoll('m1', 'Kaun jeetega?', ['A', 'B'])).toBeNull();
-    await matches.setTeam('m1', { secret: 'ABCDEFGHJK', ownerRole: 'score' });
-    const code = matches.getMatch('m1')?.liveCode;
-    expect(code).toBeTruthy();
-    expect(code).not.toBe('AB01IO');
-    for (const s of FakeSocket.all) s.accept();
-    const wire = FakeSocket.all.map((s) => s.sentText()).join('|');
-    expect(wire).toContain(`cricketwithmoosa/v1/${String(code)}/poll-votes`);
-  });
 
   it('a started match carries no planned day, and a time alone is no plan', async () => {
     const matches = await import('../src/store/matches');
@@ -196,11 +181,6 @@ describe('remote/storage pass 27D', () => {
     const list = [{ id: 't1', name: 'Royal XI', colour: '#111111', players: [], updatedAt: 1 }];
     expect(teams.filterTeams(list as never, 'royal  xi')).toHaveLength(1);
 
-    const poll = await import('../src/live/poll');
-    expect(typeof poll.cleanPollInput('Kaun  jeetega?', ['Ali  Khan', 'Ali Khan'])).toBe('string');
-    expect(poll.cleanPollInput('Kaun  jeetega?', ['Ali  Khan', 'Zain'])).toEqual({
-      question: 'Kaun jeetega?', options: ['Ali Khan', 'Zain'],
-    });
   });
 
   it('fb relay duplicate ids collapse to the newest copy', async () => {

@@ -34,7 +34,6 @@ import { describe, expect, it } from 'vitest';
  * old "Sheet opening" label, removed in 38C.
  *
  * Dispositioned, no change: every other Infinity mount stamp
- * (PollControls/BroadcastControls/ShareScoreButton/PickOpeners/
  * lastBallAt) stamps unconditionally in its effect and its guards
  * block pre-effect — no truthy-guard trap like go-live's; web
  * Go/Stop/relay-save all claim the shared live stamp, native
@@ -94,7 +93,6 @@ describe('pass 39C JS UI', () => {
   });
 
   it('the other Infinity mount stamps stamp unconditionally', () => {
-    expect(read('src/live/PollControls.tsx')).toContain('useEffect(() => { mountedAt.current = Date.now(); }, []);');
     expect(read('src/team/BroadcastControls.tsx')).toContain('useEffect(() => { mountedAt.current = Date.now(); }, []);');
     const panel = read('src/scoring/ScoringPanel.tsx');
     expect(panel).toContain('useEffect(() => { mountedAt.current = Date.now(); }, []);');

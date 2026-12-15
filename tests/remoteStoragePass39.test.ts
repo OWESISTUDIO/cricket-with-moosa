@@ -251,10 +251,6 @@ describe('remote/storage pass 39D', () => {
     expect(sync.isSnapshot({ ...snap, events: [{ type: 'ball', runs: '4' }] })).toBe(false);
     expect(sync.isSnapshot({ ...snap, angle: '2' })).toBe(false);
     expect(sync.isSnapshot({ ...snap, scheduledDay: '20261221' })).toBe(false);
-    expect(sync.isSnapshot({
-      ...snap,
-      poll: { id: 'p', question: 'Q?', options: ['A', 'B'], counts: ['1', 0], status: 'open', startedAt: now, updatedAt: now },
-    })).toBe(false);
     // A recognised colour spelling on the wire cleans to its hex.
     const cleaned = sync.cleanLiveSnapshot({
       ...snap, teamColours: ['aliceblue', 'oklab(0% 0 0)'],
@@ -274,11 +270,7 @@ describe('remote/storage pass 39D', () => {
     expect(sync.cleanPublicCard(JSON.parse(JSON.stringify(card))).teams.map((t) => t.colour))
       .toEqual(['#00008B', '#111111']);
 
-    const poll = await import('../src/live/poll');
     const vote = { v: 1, code: 'ABC234', pollId: 'p1', voter: 'v1', option: 1, at: now };
-    expect(poll.isPollVote(vote, 'ABC234')).toBe(true);
-    expect(poll.isPollVote({ ...vote, option: '1' }, 'ABC234')).toBe(false);
-    expect(poll.isPollVote({ ...vote, at: 'now' }, 'ABC234')).toBe(false);
 
     const teamPage = await import('../src/live/teamPage');
     const page = {

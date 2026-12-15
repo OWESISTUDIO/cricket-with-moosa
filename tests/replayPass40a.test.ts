@@ -174,10 +174,10 @@ describe('pass 40A recording/native', () => {
 
   it('GL filter re-init releases only same-context resources', () => {
     const tap = read(dir + 'CleanTapFilter.kt');
-    expect(tap).toContain('if (initContext != null && initContext === currentContext) {');
+    expect(tap).toContain('if (initContext != null && initContext == currentContext) {');
     expect(tap).toContain('try { screenRender?.release() } catch');
     const grade = read(dir + 'GradeFilterRender.kt');
-    expect(grade).toContain('if (initContext != null && initContext === currentContext && program != -1) {');
+    expect(grade).toContain('if (initContext != null && initContext == currentContext && program != -1) {');
     expect(grade).toContain('program = GlUtil.createProgram(VERTEX_SHADER, FRAGMENT_SHADER)');
     expect(grade.indexOf('try {')).toBeLessThan(grade.indexOf('program = GlUtil.createProgram'));
   });

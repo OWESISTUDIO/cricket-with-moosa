@@ -97,17 +97,17 @@ describe('replay cannot wedge', () => {
 
   it('file-mode highlights play without active recording and are never deleted', () => {
     const fileMode = view.indexOf('val file = j.optString("file", "")');
-    const recordingCheck = view.indexOf('if (!camera.isRecording || recordingPath == null)', fileMode);
+    const recordingCheck = view.indexOf('if (!camera.isRecording || recordingPath == null || savedMoment)', fileMode);
     expect(fileMode).toBeGreaterThan(-1);
     expect(recordingCheck).toBeGreaterThan(fileMode);
     expect(view).toContain('else if (path == replayTempPath) try { java.io.File(path).delete() } catch (_: Exception) {}');
   });
 
   it('multi-piece cut falls back through a ladder before failing', () => {
-    // Holder-piece-only, shorter window, then latest seconds plain: see
-    // cutAndPlay's fallback ladder (2026-12-14).
-    expect(view).toContain('addAttempt(maxOf(start, holder.second), minOf(end, holder.third), 2_500, staleMoment)');
-    expect(view).toContain('addAttempt(piece.third - seconds * 1000L, piece.third, 2_500, true)');
+    // Retries must still include the ball. Never substitute the newest footage.
+    expect(view).toContain('addAttempt(maxOf(start, holder.second), minOf(end, holder.third), 2_500)');
+    expect(view).not.toContain('addAttempt(piece.third - seconds');
+    expect(view).toContain('Highlights.makeReplay(parts, out, holder.first, target - holder.second)');
   });
 
   it('JS clears a stuck preparing state with a plain message', () => {

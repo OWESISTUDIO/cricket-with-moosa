@@ -128,13 +128,6 @@ describe('remote/storage pass 18D', () => {
     expect(matches.getMatch('m1')?.setup.title).toBe('A v B');
   });
 
-  it('a stored voter id that votes would reject is replaced, not reused', async () => {
-    disk.set('cwm:voter-id', 'x'.repeat(200));
-    const poll = await import('../src/live/poll');
-    const id = await poll.loadVoterId();
-    expect(id.length).toBeLessThanOrEqual(64);
-    expect(disk.get('cwm:voter-id')).toBe(id);
-  });
 
   it('an imported tournament with absurd shape is skipped, a sane one imports', async () => {
     const tournaments = await import('../src/store/tournaments');

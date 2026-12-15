@@ -142,7 +142,8 @@ describe('pass 41C JS UI', () => {
   it('instant-delete lists stamp against the shifted-up row', () => {
     const voice = read('src/app/voice.tsx');
     expect(voice).toContain('const lastDeleteAt = useRef(0);');
-    expect(voice).toContain('if (Date.now() - lastDeleteAt.current < 400) return; lastDeleteAt.current = Date.now(); removeLine(k, uri);');
+    expect(voice).toContain('if (Date.now() - lastDeleteAt.current < 400) return; lastDeleteAt.current = Date.now(); Alert.alert(');
+    expect(voice).toContain("style:'destructive',onPress:()=>removeLine(k,uri)");
     const teams = read('src/app/teams/new.tsx');
     expect(teams).toContain('const lastRemoveAt = useRef(0);');
     const remove = teams.slice(teams.indexOf('const remove = (i: number) => {'));

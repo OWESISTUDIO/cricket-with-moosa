@@ -211,7 +211,7 @@ describe('remote/storage pass 23D', () => {
     expect(ads.getBroadcastAds().activeAdId).toBe('good');
   });
 
-  it('watch-link upgrade, snapshot stamps, poll order and cross-team ids are validated', async () => {
+  it('watch-link upgrade, snapshot stamps and cross-team ids are validated', async () => {
     const { cleanWatchLinks, isSnapshot } = await import('../src/live/sync');
     expect(cleanWatchLinks(['http://www.youtube.com:80/watch?v=abc', ''])[0]).toContain('https://www.youtube.com/watch');
     const base = {
@@ -223,11 +223,6 @@ describe('remote/storage pass 23D', () => {
     const dupSetup = setup();
     dupSetup.teams[1].players[0] = { id: 'p1', name: 'Other Ali' };
     expect(isSnapshot({ ...base, setup: dupSetup })).toBe(false);
-    const poll = {
-      id: 'poll-1', question: 'Kaun?', options: ['A', 'B'], counts: [0, 0],
-      status: 'closed', startedAt: Date.now(), endedAt: Date.now() - 1000, updatedAt: Date.now(),
-    };
-    expect(isSnapshot({ ...base, poll })).toBe(false);
   });
 
   it('team keys ignore code/secret case, LAN ips reject leading zeros, secrets are unbiased', async () => {

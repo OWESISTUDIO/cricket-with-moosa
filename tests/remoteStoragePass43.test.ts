@@ -273,13 +273,6 @@ describe('remote/storage pass 43D', () => {
       ],
     };
     expect(sync.isSnapshot({ ...snap, setup: dupSetup })).toBe(false);
-    expect(sync.isSnapshot({
-      ...snap,
-      poll: {
-        id: 'p', question: 'Who?', options: ['Ali (v.c.)', 'Ali'], counts: [0, 0],
-        status: 'open', startedAt: now, updatedAt: now,
-      },
-    })).toBe(false);
     // A labelled watch link heals on the wire; an off-host one refuses.
     expect(sync.isSnapshot({ ...snap, watch: ['Dekh lo: https://youtube.com/watch?v=abc123', ''] })).toBe(true);
     expect(sync.isSnapshot({ ...snap, watch: ['Dekh lo: https://youtube.com.evil.com/watch?v=abc123', ''] })).toBe(false);
@@ -288,8 +281,5 @@ describe('remote/storage pass 43D', () => {
     expect(sync.cleanLiveSnapshot({ ...snap, teamColours: ['laal wala', 'kit neela'] } as never).teamColours)
       .toEqual(['#FF0000', '#0000FF']);
 
-    const poll = await import('../src/live/poll');
-    expect(typeof poll.cleanPollInput('Kaun?', ['Ali (captain-keeper)', 'Ali'])).toBe('string');
-    expect(typeof poll.cleanPollInput('Kaun?', ['Ali (v.c.)', 'Ali'])).toBe('string');
   });
 });

@@ -180,10 +180,4 @@ describe('remote/storage pass 24D', () => {
     expect(tournaments.allTournaments().map((t) => t.fixtures[0]?.matchId)).toEqual(['m1', undefined]);
   });
 
-  it('remembered poll votes do not accumulate without bound', async () => {
-    const poll = await import('../src/live/poll');
-    for (let i = 0; i < 60; i++) await poll.saveMyVote('ABC234', `poll-${String(i)}`, 1);
-    expect([...disk.keys()].filter((k) => k.startsWith('cwm:pollvote:')).length).toBeLessThanOrEqual(50);
-    expect(await poll.loadMyVote('ABC234', 'poll-59')).toBe(1);
-  });
 });

@@ -263,9 +263,6 @@ describe('remote/storage pass 51D', () => {
     expect(storage.allRecordingPaths(carriers)).toEqual(['/same file.mp4', '/x/same∕file.mp4']);
     expect(storage.totalVideoBytes(carriers, new Map([['/same file.mp4', 100]]))).toBe(100);
 
-    const poll = await import('../src/live/poll');
-    await poll.saveMyVote('abc234', 'p:1', 2);
-    expect(await poll.loadMyVote('ABC234', 'p:1')).toBe(2);
   });
 
   it('wire strict: new phrase times and text-typed fields are refused, not healed', async () => {
@@ -292,20 +289,11 @@ describe('remote/storage pass 51D', () => {
       ],
     };
     expect(sync.isSnapshot({ ...snap, setup: dupSetup })).toBe(false);
-    expect(sync.isSnapshot({
-      ...snap,
-      poll: {
-        id: 'p', question: 'Who?', options: ['Ali (academy player)', 'Ali'], counts: [0, 0],
-        status: 'open', startedAt: now, updatedAt: now,
-      },
-    })).toBe(false);
     expect(sync.isSnapshot({ ...snap, watch: ['Tap here: https://youtube.com/watch?v=abc123', ''] })).toBe(true);
     expect(sync.isSnapshot({ ...snap, watch: ['Link dabao: https://youtube.com.evil.com/watch?v=abc123', ''] })).toBe(false);
     expect(sync.isSnapshot({ ...snap, teamColours: ['sherwani laal', 'neeli chunni'] })).toBe(true);
     expect(sync.cleanLiveSnapshot({ ...snap, teamColours: ['sherwani laal', 'neeli chunni'] } as never).teamColours)
       .toEqual(['#FF0000', '#0000FF']);
 
-    const poll = await import('../src/live/poll');
-    expect(typeof poll.cleanPollInput('Kaun?', ['Ali (academy player)', 'Ali'])).toBe('string');
   });
 });

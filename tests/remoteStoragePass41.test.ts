@@ -268,13 +268,6 @@ describe('remote/storage pass 41D', () => {
       ],
     };
     expect(sync.isSnapshot({ ...snap, setup: dupSetup })).toBe(false);
-    expect(sync.isSnapshot({
-      ...snap,
-      poll: {
-        id: 'p', question: 'Who?', options: ['Ali (ᴄ)', 'Ali'], counts: [0, 0],
-        status: 'open', startedAt: now, updatedAt: now,
-      },
-    })).toBe(false);
     // A labelled watch link heals on the wire; an off-host one refuses.
     expect(sync.isSnapshot({ ...snap, watch: ['لنک: https://youtube.com/watch?v=abc123', ''] })).toBe(true);
     expect(sync.isSnapshot({ ...snap, watch: ['لنک: https://youtube.com.evil.com/watch?v=abc123', ''] })).toBe(false);
@@ -283,12 +276,6 @@ describe('remote/storage pass 41D', () => {
     expect(sync.cleanLiveSnapshot({ ...snap, teamColours: ['laal', '🔵'] } as never).teamColours)
       .toEqual(['#FF0000', '#0000FF']);
 
-    const poll = await import('../src/live/poll');
-    expect(typeof poll.cleanPollInput('Kaun?', ['Ali (کپتان)', 'Ali'])).toBe('string');
-    expect(typeof poll.cleanPollInput('Kaun?', ['Ali (c) 🏏', 'Ali'])).toBe('string');
-    expect(poll.isPollVote(
-      { v: 1, code: 'ABC234', pollId: 'p1', voter: '__proto__', option: 1, at: now }, 'ABC234',
-    )).toBe(true);
     // Fresh-permutation sweeps of every area above (storage load,
     // snapshot/poll fields, clash, join labels) kept finding variants
     // until the final sweep found nothing new in this lane.

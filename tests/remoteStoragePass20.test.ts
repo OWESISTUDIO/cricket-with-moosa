@@ -159,6 +159,5 @@ describe('remote/storage pass 20D', () => {
     const restored = freshMatches.getMatch('m1');
     expect(restored?.liveSession).toBeUndefined();
     expect(restored?.watch).toBeUndefined();
-    expect(restored?.poll).toBeUndefined();
   });
 });

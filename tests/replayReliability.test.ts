@@ -170,12 +170,12 @@ describe('native replay guarantees (pinned; Kotlin cannot run here)', () => {
 
   it('not recording right now still replays from finished pieces', () => {
     expect(view).toContain('Cut from history, and get');
-    expect(view).toContain('Nothing recorded yet — give the recording a few seconds, then tap Replay.');
+    expect(view).toContain('"message" to unavailable()');
     expect(view).not.toContain('Start recording (Live or Record) to show a replay.');
   });
 
   it('the cut has a fallback ladder and verifies its output before playing', () => {
-    expect(view).toContain('fallback ladder');
+    expect(view).toContain('addAttempt(end - 5_000, end, 2_500');
     expect(view).toContain('Highlights.isReadable(out)');
     expect(view).toContain('replay-$generation-$attemptNo-');
   });
@@ -239,8 +239,8 @@ describe('native replay guarantees (pinned; Kotlin cannot run here)', () => {
   });
 
   it('a moment in a recording gap does not play under its SIX/WICKET label', () => {
-    expect(view).toContain('val momentRecorded = endAt <= 0L || history.any {');
-    expect(view).toContain('endAt <= it.third + 2_500');
+    expect(view).toContain('ReplayTiming.holder(history, target)');
+    expect(view).toContain('This moment falls outside the saved camera footage.');
   });
 
   it('a segment past the file end never writes the tail as the moment', () => {

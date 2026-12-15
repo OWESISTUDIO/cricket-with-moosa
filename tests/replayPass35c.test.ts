@@ -59,7 +59,8 @@ describe('pass 35C JS UI', () => {
     // 41C: dedented with send()'s landed-report; stamp+close stay paired.
     expect(panel).toContain('lastBallAt.current = Date.now();\n      setSheet(null);');
     expect(panel).toContain('now - lastBallAt.current < 400'); // ball bounce
-    expect(panel.match(/Date\.now\(\) - lastBallAt\.current < 400/g)).toHaveLength(3); // undo + redo + end-innings (36C)
+    expect(panel.match(/Date\.now\(\) - lastBallAt\.current < 400/g)).toHaveLength(4); // undo + redo + end-innings + quick-tap feedback
+    expect(panel).toContain('Quick tap ignored. Check the last entry.');
     // 42C: undo arms the stale-Redo length tracker.
     // 44C superseded: the Redo offer also arms its exact context.
     expect(panel).toContain('undoneAtLength.current = match.events.length - 1; undoneAtContext.current =');

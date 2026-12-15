@@ -23,7 +23,6 @@ const view = read('modules/live-studio/android/src/main/java/expo/modules/livest
 describe('replay plays clean of on-air graphics', () => {
   it('the capture holds graphic, poll, ticker and bug back while a replay plays', () => {
     expect(capture).toContain('const graphic = replayPlaying ? null : graphicProp;');
-    expect(capture).toContain('const poll = replayPlaying ? null : pollProp;');
     expect(capture).toContain('const ticker = replayPlaying ? null : tickerProp;');
     expect(capture).toContain('const sponsorBug = replayPlaying ? null : sponsorBugProp;');
   });

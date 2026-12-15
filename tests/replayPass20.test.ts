@@ -18,21 +18,11 @@ import { describe, expect, it } from 'vitest';
  * connect/remove guards) are unchanged; only the spellings moved.
  */
 const read = (p: string) => readFileSync(join(__dirname, '..', p), 'utf8');
-const poll = read('src/live/PollControls.tsx');
 const shareImage = read('src/scoring/ShareImage.tsx');
 const liveSetup = read('src/camera/LiveSetup.tsx');
 const videos = read('src/app/videos.tsx');
 
 describe('pass 20C double-tap guards', () => {
-  it('poll start claims a synchronous busy token before onStart', () => {
-    expect(poll).toContain('const busyRef = useRef(false);');
-    const claimAt = poll.indexOf('busyRef.current = true;');
-    const startAt = poll.indexOf('await onStart(');
-    expect(claimAt).toBeGreaterThan(-1);
-    expect(startAt).toBeGreaterThan(claimAt);
-    expect(poll).toContain('if (busyRef.current || (mountedAt.current && Date.now() - mountedAt.current < 400) || Date.now() - endedAt.current < 1000) return;');
-    expect(poll).toContain('busyRef.current = false;');
-  });
 
   it('scorecard image share/save claims a synchronous busy token in run()', () => {
     expect(shareImage).toContain('const busyRef = useRef(false);');

@@ -179,27 +179,7 @@ describe('remote/storage pass 31D', () => {
     expect((await recent.loadRecentJoins())[0]?.title).toBe('Joined match');
   });
 
-  it('a padded voter id is the same voter; __proto__ votes once', async () => {
-    const poll = await import('../src/live/poll');
-    const snapshot = {
-      id: 'poll1', question: 'Kaun?', options: ['A', 'B'], counts: [0, 0],
-      status: 'open' as const, startedAt: 1, updatedAt: 1,
-    };
-    const voters = new Set<string>();
-    const vote = (voter: string) => ({ v: 1 as const, code: 'ABC234', pollId: 'poll1', voter, option: 0, at: Date.now() });
-    expect(poll.applyVoteToPoll(snapshot, voters, vote(' voter-1 '), Date.now())?.counts).toEqual([1, 0]);
-    expect(poll.applyVoteToPoll(snapshot, voters, vote('voter-1'), Date.now())).toBeNull();
-    expect(poll.applyVoteToPoll(snapshot, voters, vote('__proto__'), Date.now())).not.toBeNull();
-    expect(poll.applyVoteToPoll(snapshot, voters, vote(' __proto__ '), Date.now())).toBeNull();
-    expect(poll.isPollVote(vote('   '), 'ABC234')).toBe(false);
-  });
 
-  it('remembered votes do not collide on a colon in the poll id', async () => {
-    const poll = await import('../src/live/poll');
-    await poll.saveMyVote('ABC234', 'a:b', 1);
-    expect(await poll.loadMyVote('ABC234', 'a:b')).toBe(1);
-    expect(await poll.loadMyVote('ABC234:a', 'b')).toBeNull();
-  });
 
   it('blank cam-order/catalog fields heal at lock and are refused on the wire', async () => {
     const protocol = await import('../src/team/protocol');

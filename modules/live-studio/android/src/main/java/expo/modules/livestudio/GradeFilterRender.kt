@@ -83,7 +83,7 @@ class GradeFilterRender : BaseFilterRender() {
     // like CleanTapFilter's init: a createProgram throw escaped
     // into Pedro's GL thread and took the chain's init with it.
     val currentContext = try { EGL14.eglGetCurrentContext() } catch (_: Exception) { null }
-    if (initContext != null && initContext === currentContext && program != -1) {
+    if (initContext != null && initContext == currentContext && program != -1) {
       try { GLES20.glDeleteProgram(program) } catch (_: Exception) {}
     }
     program = -1
@@ -241,7 +241,7 @@ class GradeFilterRender : BaseFilterRender() {
     // context swap, the id may name a live program of the new
     // context and deleting it broke that chain's drawing.
     val currentContext = try { EGL14.eglGetCurrentContext() } catch (_: Exception) { null }
-    if (program != -1 && initContext != null && initContext === currentContext) {
+    if (program != -1 && initContext != null && initContext == currentContext) {
       try { GLES20.glDeleteProgram(program) } catch (_: Exception) {}
     }
     program = -1

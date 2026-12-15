@@ -120,7 +120,7 @@ describe('pass 45A recording/native', () => {
     const init = grade.slice(grade.indexOf('override fun initGlFilter'), grade.indexOf('framesDrawn'));
     expect(init).toContain('blankWhite = false');
     expect(init).toContain('glDeleteProgram(program)');
-    expect(tap).toContain('initContext === releaseContext');
+    expect(tap).toContain('initContext == releaseContext');
   });
 
   it('decoded bitmaps are capped and paths decoded', () => {

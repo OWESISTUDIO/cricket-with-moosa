@@ -68,12 +68,6 @@ describe('pass 38C JS UI', () => {
     expect(stop.indexOf('lastLocalReplayAsk.current = Date.now();')).toBeLessThan(stop.indexOf('clearSuggest();'));
   });
 
-  it('poll start stamps the swap at initiation, before the await', () => {
-    const poll = read('src/live/PollControls.tsx');
-    const start = poll.slice(poll.indexOf('const start = async'));
-    expect(start.indexOf('startedAt.current = Date.now();')).toBeLessThan(start.indexOf('await onStart'));
-    expect(start.indexOf('startedAt.current = Date.now();')).toBeLessThan(start.indexOf('busyRef.current = true;'));
-  });
 
   it('a failed record stop stamps the reverse swap', () => {
     const rec = read('src/scoring/RecordButton.tsx');

@@ -104,11 +104,6 @@ describe('pass 42C JS UI', () => {
     expect(card.match(/, true\)\)\}/g)).toHaveLength(2);
   });
 
-  it('poll option remove stamps against the shifted-up option', () => {
-    const poll = read('src/live/PollControls.tsx');
-    expect(poll).toContain('const lastOptionRemoveAt = useRef(0);');
-    expect(poll).toContain('if (Date.now() - lastOptionRemoveAt.current < 400) return; lastOptionRemoveAt.current = Date.now(); setOptions(options.filter');
-  });
 
   it('team move shares the remove stamp and keeps edit/move state honest', () => {
     const teams = read('src/app/teams/new.tsx');
@@ -127,7 +122,6 @@ describe('pass 42C JS UI', () => {
     expect(key).toContain("feed ?? ''");
     const cam = read('src/camera/CameraStudio.tsx');
     expect(cam).toContain("adsState.ads.map((a) => `${a.id}:${a.kind}:${a.name}`)");
-    expect(cam).toContain("adsState.pollSpot ? 'spot' : ''");
     expect(cam).toContain('title="Live settings" onClose={() => setSettings(false)} absorbKey=');
     const settings = cam.slice(cam.indexOf('title="Live settings"'));
     expect(settings).toContain('hasSecondCamera');

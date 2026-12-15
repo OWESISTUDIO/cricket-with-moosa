@@ -34,7 +34,7 @@ describe('pass 28C JS UI', () => {
     expect(t).toContain('accessibilityLabel="Back" hitSlop={10} disabled={proceeding || flying}');
     expect(t).toContain('disabled={proceeding || flying}\n          onPress={() => { if (claimOpen()) router.push(`/team-sheet/${setup.id}` as never); }}'); // claim added 34C
     expect(t).toContain('selected={chose === k} disabled={proceeding}');
-    expect(t).toContain('accessibilityLabel="Flip again" disabled={proceeding}');
+    expect(t).toContain('accessibilityLabel="Toss again" disabled={proceeding}');
     expect(t).toContain('if (flyingRef.current || proceedingRef.current) return;');
     expect(t).toContain('<ProceedButton disabled={proceeding} onPress={proceed} />');
     expect(t).toContain('accessibilityState={{ selected, disabled: !!disabled }}');
@@ -66,7 +66,7 @@ describe('pass 28C JS UI', () => {
     expect(t.match(/disabled=\{busy\}\n\s+onPress=\{\(\) => \{ if \(claimOpen\(\)\) router\.push\(\`\/(tournament|fixtures)-poster/g)).toHaveLength(2); // claim added 34C
     expect(t).toContain('key={`${row.name}-${row.team}`} disabled={busy}');
     expect(t).toContain('<TournamentPublicSection t={t} disabled={busy}');
-    expect(t).toContain('<Toggle value={isPublic} disabled={disabled} onChange={flip} />');
+    expect(t).toContain('<Toggle value={isPublic} disabled={disabled || updating} onChange={flip} />');
     expect(t).toContain('<Button title="Publish now" tone="secondary" disabled={disabled}');
     // The legit fourth guard behind the stale replayPass21 pin.
     expect(t).toContain('const openFixtureClaimed = async');

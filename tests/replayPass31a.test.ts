@@ -58,8 +58,8 @@ const tap = read('modules/live-studio/android/src/main/java/expo/modules/livestu
 
 describe('pass 31A recording/native', () => {
   it('pass 30A invariants still hold', () => {
-    // 7 since 50A: surfaceDestroyed's off-screen attach is guarded apart from the move.
-    expect(view.match(/try \{ attachOverlay\(\) \} catch \(_: Exception\) \{\}/g)).toHaveLength(7);
+    // 8 including the clean input watchdog: surfaceDestroyed's off-screen attach is guarded apart from the move.
+    expect(view.match(/try \{ attachOverlay\(\) \} catch \(_: Exception\) \{\}/g)).toHaveLength(8);
     expect(tap).toContain('try { encodeClean() } catch (_: Exception) {}');
     expect(tap).toContain('ScreenRender().also { it.initGl(context) }');
     const exposure = view.slice(

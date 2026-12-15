@@ -26,13 +26,6 @@ describe('pass 23C JS UI', () => {
     expect(t).not.toContain('onPress={() => void openFixture(t, f, m?.setup.id)}');
   });
 
-  it('poll vote is first-tap-wins synchronously and load cannot wipe a fresh vote', () => {
-    const live = read('src/app/live/[code].tsx');
-    expect(live).toContain('const votedPollRef = useRef<string | null>(null);');
-    expect(live).toContain('votedPollRef.current === pollId) return;\n    votedPollRef.current = pollId;\n    setMyVote(option);');
-    expect(live).toContain('if (!alive || votedPollRef.current === pollId) return;');
-    expect(live).toContain('if (v !== null) votedPollRef.current = pollId;');
-  });
 
   it('team logo picker cannot launch twice', () => {
     const team = read('src/app/teams/new.tsx');

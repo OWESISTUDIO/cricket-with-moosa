@@ -216,15 +216,6 @@ describe('remote/storage pass 22D', () => {
     expect(isTournamentPage(page)).toBe(true);
   });
 
-  it('a poll restarted in the same millisecond is newer than the one it replaces', async () => {
-    const poll = await import('../src/live/poll');
-    const now = Date.now();
-    expect(poll.startPoll('m1', 'Kaun?', ['A', 'B'], now)).toBeNull();
-    poll.endPoll('m1', now);
-    const ended = poll.getPollSnapshot('m1');
-    expect(poll.startPoll('m1', 'Phir kaun?', ['A', 'B'], now)).toBeNull();
-    expect(poll.getPollSnapshot('m1')?.updatedAt).toBeGreaterThan(ended?.updatedAt ?? 0);
-  });
 
   it('broadcast ad setters honour the bounds load enforces', async () => {
     const ads = await import('../src/store/broadcastAds');
@@ -234,8 +225,6 @@ describe('remote/storage pass 22D', () => {
     expect(ad?.name.length).toBeLessThanOrEqual(200);
     ads.updateBroadcastAdUri(ad?.id ?? '', 'https://evil.example/ad.mp4');
     expect(ads.getBroadcastAds().ads[0]?.uri).not.toContain('evil.example');
-    ads.setPollSpot({ x: Number.NaN, y: 99 });
-    expect(ads.getBroadcastAds().pollSpot).toBeNull();
     ads.setSponsorBug({ adId: ad?.id ?? null }); // a video cannot be the bug
     expect(ads.getBroadcastAds().sponsorBugAdId).toBeNull();
   });

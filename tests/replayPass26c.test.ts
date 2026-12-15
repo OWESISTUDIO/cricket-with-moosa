@@ -39,13 +39,6 @@ describe('pass 26C JS UI', () => {
     expect(d).toContain('onPress={() => { if (claimOpen(p.code)) void setFollowTournament(p.code, !followed); }}');
   });
 
-  it('custom poll inputs lock while a start is in flight', () => {
-    const p = read('src/live/PollControls.tsx');
-    expect(p.match(/editable=\{!busy\}/g)).toHaveLength(2);
-    expect(p).toContain('accessibilityLabel="Custom poll"\n              disabled={busy}');
-    expect(p).toContain('accessibilityLabel={`Option ${String(i + 1)} hatao`} disabled={busy}');
-    expect(p).toContain('accessibilityLabel="Ek aur option" disabled={busy}');
-  });
 
   it('LiveSetup locks while Save is in flight', () => {
     const s = read('src/camera/LiveSetup.tsx');

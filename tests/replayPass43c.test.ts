@@ -101,7 +101,7 @@ describe('pass 43C JS UI', () => {
     const remote = read('src/app/remote/[code].tsx');
     expect(remote).toContain('<CameraStudio key={code ?? \'\'}');
     expect(remote).toContain('<ScoringPanel key={code ?? \'\'}');
-    expect(remote).toContain("key={code ?? ''}\n            sections");
+    expect(remote).toContain("<RemoteDesk key={'desk-'+code}");
     const owner = read('src/team/OwnerLivePanel.tsx');
     expect(owner).toContain('key={matchId}\n        sections={sections}');
   });

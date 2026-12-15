@@ -55,9 +55,9 @@ describe('pass 36A recording/native', () => {
 
   it('every dispatcher emit is guarded, named or multiline', () => {
     const names = 'onStatus|onZoom|onExposure|onFocusTap|onRecord|onReplay|onFeed|onLens|onAdVideo';
-    // 38 calls total: 32 inline-guarded + 6 in multiline trys below.
-    expect(view.match(new RegExp(`\\b(${names})\\(`, 'g'))).toHaveLength(38);
-    expect(view.match(new RegExp(`try \\{ (${names})\\(`, 'g'))).toHaveLength(32);
+    // 39 calls total (including clean video buffering): 33 inline-guarded + 6 in multiline trys below.
+    expect(view.match(new RegExp(`\\b(${names})\\(`, 'g'))).toHaveLength(39);
+    expect(view.match(new RegExp(`try \\{ (${names})\\(`, 'g'))).toHaveLength(33);
     expect(view).toContain('if (failure == null) onReplay(mapOf("state" to "ended"))');
     expect(view).toMatch(/try \{\n\s+if \(failure == null\) onReplay/);
     expect(view).toMatch(/try \{\n\s+onRecord\(/);

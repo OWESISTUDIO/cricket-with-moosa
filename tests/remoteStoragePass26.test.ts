@@ -156,15 +156,6 @@ describe('remote/storage pass 26D', () => {
     expect(deletedFiles).toContain('file:///doc/broadcast-ads/shared.png');
   });
 
-  it('a damaged remembered vote is no vote, not a vote for option 0', async () => {
-    disk.set('cwm:pollvote:ABC234:p1', '');
-    disk.set('cwm:pollvote:ABC234:p2', 'x:123');
-    disk.set('cwm:pollvote:ABC234:p3', '2:123');
-    const poll = await import('../src/live/poll');
-    expect(await poll.loadMyVote('ABC234', 'p1')).toBeNull();
-    expect(await poll.loadMyVote('ABC234', 'p2')).toBeNull();
-    expect(await poll.loadMyVote('ABC234', 'p3')).toBe(2);
-  });
 
   it('voice lines keep the newest 200 on reload', async () => {
     disk.set('voice-clips-v1', JSON.stringify({

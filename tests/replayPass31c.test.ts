@@ -131,7 +131,7 @@ describe('pass 31C JS UI', () => {
     const cam = read('src/camera/CameraStudio.tsx');
     expect(cam).toContain('const endingLiveRef = useRef(false);');
     expect(cam).toContain('if (endingLiveRef.current) return;\n    endingLiveRef.current = true;');
-    expect(cam).toContain('function finishLive() {\n    if (endingLiveRef.current) return;');
+    expect(cam).toContain('function finishLive() {\n    if (endingLiveRef.current || rebuildingEnd.current) return;');
     expect(cam).toContain('if (addAdBusyRef.current) return;');
     expect(cam).toContain('.finally(() => { addAdBusyRef.current = false; });');
     expect(cam).toContain('if (!claimSheetNav()) return; setSettings(false);');

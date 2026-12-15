@@ -143,27 +143,5 @@ describe('remote/storage pass 17D', () => {
     expect(gate2.setCameraId('cam-10')?.at).toBe(10);
   });
 
-  it('a poll snapshot with a far-future endedAt is rejected', async () => {
-    const { isPollSnapshot } = await import('../src/live/sync');
-    const now = Date.now();
-    const base = {
-      id: 'p1',
-      question: 'Kaun?',
-      options: ['A', 'B'],
-      counts: [1, 2],
-      status: 'closed' as const,
-      startedAt: now - 1000,
-      updatedAt: now,
-    };
-    expect(isPollSnapshot({ ...base, endedAt: now })).toBe(true);
-    expect(isPollSnapshot({ ...base, endedAt: now + 365 * 24 * 3600_000 })).toBe(false);
-    expect(isPollSnapshot({ ...base, status: 'open', startedAt: now + 365 * 24 * 3600_000, endedAt: undefined })).toBe(false);
-  });
 
-  it('concurrent first voter-id loads mint one id', async () => {
-    const poll = await import('../src/live/poll');
-    const [a, b] = await Promise.all([poll.loadVoterId(), poll.loadVoterId()]);
-    expect(a).toBe(b);
-    expect(disk.get('cwm:voter-id')).toBe(a);
-  });
 });

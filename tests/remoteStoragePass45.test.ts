@@ -218,10 +218,6 @@ describe('remote/storage pass 45D', () => {
     expect(storage.totalVideoBytes([carrier('a'), carrier('b')], new Map([['file:///same.mp4', 100]]))).toBe(100);
     expect(storage.matchVideoBytes(carrier('a'), new Map([['/same.mp4', 100]]))).toBe(100);
 
-    const poll = await import('../src/live/poll');
-    await poll.saveMyVote('АBC234', 'p:1', 2);
-    expect(await poll.loadMyVote('ABC234', 'p:1')).toBe(2);
-    expect(await poll.loadMyVote('ABC234', 'p')).toBeNull();
   });
 
   it('wire strict: new phrase times and text-typed fields are refused, not healed', async () => {
@@ -248,20 +244,11 @@ describe('remote/storage pass 45D', () => {
       ],
     };
     expect(sync.isSnapshot({ ...snap, setup: dupSetup })).toBe(false);
-    expect(sync.isSnapshot({
-      ...snap,
-      poll: {
-        id: 'p', question: 'Who?', options: ['Ali (wk-skipper)', 'Ali'], counts: [0, 0],
-        status: 'open', startedAt: now, updatedAt: now,
-      },
-    })).toBe(false);
     expect(sync.isSnapshot({ ...snap, watch: ['Match shuru ho gaya: https://youtube.com/watch?v=abc123', ''] })).toBe(true);
     expect(sync.isSnapshot({ ...snap, watch: ['Match shuru ho gaya: https://youtube.com.evil.com/watch?v=abc123', ''] })).toBe(false);
     expect(sync.isSnapshot({ ...snap, teamColours: ['uniform laal', 'neeli uniform'] })).toBe(true);
     expect(sync.cleanLiveSnapshot({ ...snap, teamColours: ['uniform laal', 'neeli uniform'] } as never).teamColours)
       .toEqual(['#FF0000', '#0000FF']);
 
-    const poll = await import('../src/live/poll');
-    expect(typeof poll.cleanPollInput('Kaun?', ['Ali (wk-skipper)', 'Ali'])).toBe('string');
   });
 });

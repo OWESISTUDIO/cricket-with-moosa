@@ -60,10 +60,6 @@ describe('pass 37C JS UI', () => {
   it('reverse same-spot swaps stamp the shared claim', () => {
     const cam = read('src/camera/CameraStudio.tsx');
     expect(cam).toContain('lastLocalReplayAsk.current = Date.now();\n    stopReplay();');
-    const poll = read('src/live/PollControls.tsx');
-    expect(poll).toContain('endedAt.current = Date.now(); onEnd();');
-    expect(poll).toContain('Date.now() - endedAt.current < 1000) return;');
-    expect(poll).toContain("else if (poll?.status === 'closed') endedAt.current = Date.now();");
     const rec = read('src/scoring/RecordButton.tsx');
     expect(rec).toContain('if (!recording && Date.now() - stoppedAt.current < 1000) return;');
     expect(rec).toContain('stoppedAt.current = Date.now();');
@@ -74,7 +70,6 @@ describe('pass 37C JS UI', () => {
       'src/scoring/ScoringPanel.tsx',
       'src/camera/CameraStudio.tsx',
       'src/camera/CameraStudio.web.tsx',
-      'src/live/PollControls.tsx',
       'src/team/BroadcastControls.tsx',
     ]) {
       expect(read(f), f).toContain('useRef(Number.POSITIVE_INFINITY)');

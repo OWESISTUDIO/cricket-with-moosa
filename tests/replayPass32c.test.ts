@@ -151,7 +151,7 @@ describe('pass 32C JS UI', () => {
 
   it('wizard step-backs claim; Next cannot fall through to Create/Save', () => {
     const fresh = read('src/app/new.tsx');
-    expect(fresh).toContain('if (creatingRef.current || !claimBack()) return; if (step > 0) setStep(step - 1); else if (router.canGoBack()) router.back(); else router.replace(\'/\');');
+    expect(fresh).toContain('if (creatingRef.current || !claimBack()) return; if (step > 0) setStep(step - 1); else if (hasDraft) leaveDraft(); else if (router.canGoBack()) router.back(); else router.replace(\'/\');');
     expect(fresh).toContain('onPress={() => { if (!creatingRef.current && claimBack()) setStep(step - 1); }}');
     expect(fresh).toContain('onPress={() => { if (!creatingRef.current && claimBack()) setStep(step + 1); }}');
     expect(fresh).toContain('if (!claimBack()) return;\n    setError(null);\n    setStep(1);');

@@ -41,7 +41,7 @@ describe('one replay gate for every entry point', () => {
     expect(readCameraControl({ record: false }, 100)).toBeNull();
     expect(host).toContain('record: plan.record ?? true');
     expect(panel).toContain('sendCameraControl(matchId, { record: pl.record ?? true })');
-    expect(studio).toContain('remote.cam?.record ?? true');
+    expect(studio).toContain('remote.cam?.record === true');
   });
 });
 
@@ -78,7 +78,7 @@ describe('landscape scoring split can trigger and see replay', () => {
     // Always passed, never recording-gated: off/no-Pro/Camera-2 taps explain.
     // 38B disposition: stale pin — Skip is tapStopReplay since 36C/37C
     // (same stop, plus the shared double-tap stamp both directions).
-    expect(studio).toContain("onReplay={replayState === 'playing' ? tapStopReplay : tapReplay}");
+    expect(studio).toContain("onReplay={replayState ? tapStopReplay : tapReplay}");
   });
 
   it('the prompt/preparing/error stack stays visible over the split video pane', () => {
@@ -96,7 +96,7 @@ describe('break highlights on a remote camera', () => {
 });
 
 describe('pass 5-6: every surface, no duplicate or silent taps', () => {
-  const remote = read('src/app/remote/[code].tsx');
+  const remote = read('src/team/RemoteDesk.tsx');
   it('camera Replay tool always exists and becomes Skip while playing', () => {
     expect(studio).toContain("label={replayState === 'playing' ? 'Skip replay'");
     expect(studio).not.toContain('recording ? <Tool icon="play-back" label="Replay"');
@@ -128,7 +128,7 @@ describe('pass 5-6: every surface, no duplicate or silent taps', () => {
     expect(panel).toContain('(patch.replayAt || patch.replayStopAt) && !replayConnected');
   });
   it('remote scorer send failure settles as a shown problem', () => {
-    expect(remote).toContain('Camera phone ko control nahi gaya. Dobara tap karen.');
+    expect(remote).toContain('Control failed. Tap again.');
   });
 });
 
@@ -218,9 +218,9 @@ describe('pass 13C: sheet skip, undo/edit moment, cross-control feedback', () =>
     expect(controls).toContain('setError({ text: problem, key });');
   });
   it('a stale remote ack cannot overwrite the newest control status', () => {
-    const remote = read('src/app/remote/[code].tsx');
-    expect(remote).toContain('const controlSeq = useRef(0);');
-    expect(remote).toContain('if (seq === controlSeq.current) setCameraStatus(problem ??');
+    const remote = read('src/team/RemoteDesk.tsx');
+    expect(remote).toContain('pending.current.set(key,item);');
+    expect(remote).toContain('if (problem && pending.current.get(key) === item)');
   });
 });
 

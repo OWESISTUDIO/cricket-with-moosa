@@ -125,7 +125,7 @@ describe('pass 29A recording/native', () => {
       view.indexOf('private fun openMainAtUltraZoom()'),
     );
     expect(unpin).toContain('lens != "main" || !physicalPinned) return');
-    expect(unpin.indexOf('camera.openPhysicalCamera("")')).toBeLessThan(
+    expect(unpin.indexOf('camera.openPhysicalCamera(null)')).toBeLessThan(
       unpin.indexOf('physicalPinned = false'),
     );
     const facing = view.slice(

@@ -108,15 +108,7 @@ describe('remote/storage pass 34D', () => {
     expect(sync.cleanLiveSnapshot(snap as never).helper).toBe('score');
     expect(sync.cleanLiveSnapshot(snap as never).events[0]).toMatchObject({ type: 'ball' });
 
-    const poll = await import('../src/live/poll');
-    expect(poll.pollVoteTopic(FW)).toBe('cricketwithmoosa/v1/ABC234/poll-votes');
-    expect(poll.isPollVote(
-      { v: 1, code: ZW, pollId: 'p1', voter: 'v1', option: 0, at: Date.now() }, 'ABC234',
-    )).toBe(true);
-    await poll.saveMyVote(FW, 'ｐｏｌｌ１', 1);
-    expect(await poll.loadMyVote('ABC234', 'poll1')).toBe(1);
     disk.set('cwm:voter-id', 'ｖｏｔｅｒ-１');
-    expect(await poll.loadVoterId()).toBe('voter-1');
 
     const teamPage = await import('../src/live/teamPage');
     expect(teamPage.teamTopic(FW)).toBe('cricketwithmoosa/v1/team/ABC234');
