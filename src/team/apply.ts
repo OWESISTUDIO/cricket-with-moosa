@@ -1,6 +1,5 @@
 import type { MatchEvent } from '@/engine/types';
 import { cleanCameraId, isLanIp } from '@/live/cameraAngles';
-import { cleanPollInput } from '@/live/poll';
 import { cleanMatchEvent } from '@/live/sync';
 import { STALE_SCORE_MESSAGE, type Command } from './protocol';
 import { canonicalId, canonicalEnum } from '@/live/inputLimits';
@@ -15,13 +14,6 @@ export interface ApplyDeps {
   camera: (ask: 'request' | 'stop') => void;
   /** An auto-measured ball speed from the camera phone, for the next ball. */
   suggestSpeed: (speedKmh: number, confidence: 'high' | 'medium' | 'low', at: number) => void;
-  /**
-   * A remote scorer starting/ending the viewer poll on the owner's phone, which
-   * owns the tally. Returns a problem to show the scorer, or null when it took.
-   * Optional so older hosts (and test doubles) without poll support answer the
-   * command with a plain refusal instead of failing to build.
-   */
-  poll?: (action: 'start' | 'end', question?: string, options?: string[]) => string | null;
   /** A camera phone announcing itself for two angles (id, LAN address, feed port). */
   announceCamera: (cameraId: string, ip: string, port: number) => void;
   /** The main camera reporting which angle is live and how the second link is doing. */
@@ -95,21 +87,6 @@ export async function applyCommand(c: Command, d: ApplyDeps): Promise<{ ok: bool
       if (cam !== 'request' && cam !== 'stop') return { ok: false, why: 'Unknown camera ask.' };
       d.camera(cam);
       return { ok: true };
-    case 'poll': {
-      // The draft is validated here, before it reaches the owner's poll store, so a
-      // malformed signed command gets the same answer as the host UI gives locally.
-      if (!d.poll) return { ok: false, why: 'Poll is not available on the owner’s phone.' };
-      const action = typeof c.action === 'string' ? canonicalEnum(c.action) : '';
-      if (action === 'end') {
-        const why = d.poll('end');
-        return why ? { ok: false, why } : { ok: true };
-      }
-      if (action !== 'start') return { ok: false, why: 'Unknown poll action.' };
-      const cleaned = cleanPollInput(c.question ?? '', c.options ?? []);
-      if (typeof cleaned === 'string') return { ok: false, why: cleaned };
-      const why = d.poll('start', cleaned.question, cleaned.options);
-      return why ? { ok: false, why } : { ok: true };
-    }
     case 'speed': {
       // A suggestion, not a ball: no base check, but the speed must be plausible
       // and the confidence one of the three bands the detector reports.

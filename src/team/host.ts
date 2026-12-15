@@ -1,3 +1,4 @@
+import { localDisplay, localReplay } from './localReplay';
 import { useSyncExternalStore } from 'react';
 import { getRandomBytes } from 'expo-crypto';
 import { facebookSaved, youTubeAccount } from '@/accounts/auth';
@@ -10,7 +11,6 @@ import { allMatches, getMatch, recordIfBase, setLiveSession, setWatch, stateOf, 
 import { loadStreamKeys } from '@/store/streamKeys';
 import { applyCommand } from './apply';
 import { suggestAutoSpeed } from '@/live/autoSpeed';
-import { endPoll, startPoll } from '@/live/poll';
 import { TeamHost, keysFor } from './link';
 import { refreshPro } from '@/pro/license';
 import { FacebookChat, resolveFbChatTarget } from '@/live/facebookChat';
@@ -37,6 +37,7 @@ export interface CamState {
   live?: boolean;
   problems?: string[];
   ads?: CameraAdCatalog;
+  catalogSeenAt?: number;
   localControl?: CameraControl;
   /** The camera phones of this match, first announced = Camera 1 (the streamer). */
   cameras?: CameraPresence[];
@@ -82,7 +83,7 @@ export function registerLocalCamera(id: string): () => void {
   const host = match?.team ? hosts.get(id)?.host : undefined;
   if (match?.team && host) {
     const state = getBroadcastAds();
-    setCam(id, { ads: { ads: state.ads.map(({ id, name, kind }) => ({ id, name, kind })), active: state.activeAdId, breakSlate: state.breakSlate, endOfOver: state.endOfOverGraphic, breakHighlights: state.breakHighlights, tickerScores: state.tickerScores } });
+    setCam(id, { ads: { ads: state.ads.map(({ id, name, kind }) => ({ id, name, kind })), active: state.activeAdId, breakSlate: state.breakSlate, endOfOver: state.endOfOverGraphic, breakHighlights: state.breakHighlights, tickerScores: state.tickerScores, ...(localReplay.has(id)?{replayFeedback:localReplay.get(id)!}:{}) } });
   }
   let released = false;
   return () => {
@@ -632,11 +633,9 @@ function hostFor(id: string, liveCode: string, secret: string): TeamHost {
       if (route === 'reject') {
         return Promise.resolve({ ok: false, why: 'Open Live camera on the camera phone first.' });
       }
-      const state = getBroadcastAds();
-      // The ads that live on the camera: this phone's own, or the catalog the
-      // joined camera phone reported (the 'ads' command below).
-      const catalog: CameraAdCatalog | undefined =
-        route === 'local' ? { ads: state.ads, active: state.activeAdId, breakSlate: state.breakSlate, endOfOver: state.endOfOverGraphic, breakHighlights: state.breakHighlights, tickerScores: state.tickerScores } : cams.get(id)?.ads;
+      const camera = cams.get(id);
+      const catalog = route === 'local' ? localDisplay.get(id)
+        : Date.now() - (camera?.catalogSeenAt ?? 0) < 60_000 ? camera?.ads : undefined;
       if (c.op === 'camera-catalog') {
         if (!catalog) {
           return Promise.resolve({ ok: false, why: 'Camera phone se ads list abhi nahi mili. Camera screen khuli aur online rakhein.' });
@@ -653,6 +652,12 @@ function hostFor(id: string, liveCode: string, secret: string): TeamHost {
       const replayGate = replayGateFor(id);
       const replaySeq = control.replayAt || control.replayStopAt ? replayGate.begin() : 0;
       const replaySuperseded = () => replaySeq !== 0 && !replayGate.isCurrent(replaySeq);
+      if (control.graphic && (catalog?.active || catalog?.breakSlate || catalog?.replayFeedback === 'playing')) {
+        return Promise.resolve({ ok: false, why: 'Stop the ad, break or replay first, then show the graphic.' });
+      }
+      if (route === 'relay' && !catalog && control.graphic) {
+        return Promise.resolve({ ok: false, why: 'Main camera has not checked in. Open its camera screen and retry.' });
+      }
       const adId = control.adPick?.id;
       if (adId && !catalog) {
         return Promise.resolve({ ok: false, why: 'Camera phone se ads list abhi nahi mili. Camera screen khuli aur online rakhein.' });
@@ -732,7 +737,7 @@ function hostFor(id: string, liveCode: string, secret: string): TeamHost {
       if (!ads) return Promise.resolve({ ok: false, why: 'Could not read the camera phone’s sponsor ads.' });
       if (c.at >= (lastCatalogTimes.get(id) ?? 0)) {
         lastCatalogTimes.set(id, c.at);
-        setCam(id, { ads, cameraSeenAt: Date.now() });
+        setCam(id, { ads, cameraSeenAt: Date.now(), catalogSeenAt: Date.now() });
       }
       return Promise.resolve({ ok: true });
     }
@@ -764,15 +769,6 @@ function hostFor(id: string, liveCode: string, secret: string): TeamHost {
       suggestSpeed: (speedKmh, confidence, at) => {
         const m = getMatch(id);
         suggestAutoSpeed(speedKmh, confidence, at, m ? `${id}|${String(m.events.filter((e) => e.type === 'ball').length)}|${String(stateOf(m).innings.length)}` : id);
-      },
-      // A remote scorer starting/ending the viewer poll: the tally lives here, in
-      // this phone's poll store, and rides the snapshot this phone publishes.
-      poll: (action, question, options) => {
-        if (action === 'end') {
-          endPoll(id);
-          return null;
-        }
-        return startPoll(id, question ?? '', options ?? []);
       },
       // Two angles: a camera phone saying "here I am" (first = Camera 1, second = Camera 2).
       announceCamera: (cameraId, ip, port) => noteCamera(id, { id: cameraId, ip, port, seenAt: Date.now() }),

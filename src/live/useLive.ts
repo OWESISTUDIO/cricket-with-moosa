@@ -13,7 +13,7 @@ export type LiveView =
  * scoreboard has been published under this code yet, then "live" — and it stays live with the
  * last known score if the connection drops, showing that it is reconnecting.
  */
-export function useLive(code: string | undefined): LiveView {
+export function useLive(code: string | undefined, retry = 0): LiveView {
   const [snapshot, setSnapshot] = useState<LiveSnapshot | null>(null);
   const [connected, setConnected] = useState(false);
 
@@ -30,7 +30,7 @@ export function useLive(code: string | undefined): LiveView {
   useEffect(() => {
     if (!code) return;
     return watchLive(code, setSnapshot, setConnected);
-  }, [code]);
+  }, [code,retry]);
 
   // A snapshot is shape-checked in isSnapshot, but a rule-breaking event sequence can still
   // surprise the engine — never let a bad snapshot take the viewer screen down with it.

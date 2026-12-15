@@ -409,6 +409,25 @@ export async function createTeam(input: TeamInput): Promise<StoredTeam> {
 }
 
 /** Replace a team's fields. The name must not be blank and must not collide with another team. */
+async function commitRosters(next: StoredTeam[]) {
+  const text=JSON.stringify(next);
+  if(loaded) await AsyncStorage.setItem(KEY,text);
+  list=next;
+  emit();
+  if(loaded) await AsyncStorage.setItem(BACKUP_KEY,text).catch(()=>undefined);
+}
+export async function transferPlayer(source:string,target:string,player:string){
+  return enqueue(async()=>{
+    const a=list.find(t=>t.id===source), b=list.find(t=>t.id===target);
+    if(!loaded||!a||!b||a===b||!a.players.includes(player))throw new Error('Save the source team first and retry.');
+    if(b.players.some(p=>p.toLowerCase()===player.toLowerCase()))throw new Error('A player with this name already exists on the destination team.');
+    const from=buildTeam({...a,players:a.players.filter(p=>p!==player),captain:a.captain===player?undefined:a.captain,wicketKeeper:a.wicketKeeper===player?undefined:a.wicketKeeper});
+    const to=buildTeam({...b,players:[...b.players,player]});
+    if(!to.players.includes(player))throw new Error('Destination roster is full.');
+    await commitRosters(list.map(t=>t===a?{...from,id:a.id}:t===b?{...to,id:b.id}:t));
+  });
+}
+
 export async function updateTeam(id: string, input: TeamInput): Promise<StoredTeam> {
   id = canonicalId(id);
   return enqueue(async () => {
@@ -434,9 +453,7 @@ export async function deleteTeam(id: string): Promise<void> {
     // recovery load merged the disk copy straight back in.
     if (!loaded) deletedBeforeLoad.add(id);
     if (!list.some((t) => t.id === id)) return;
-    list = list.filter((t) => t.id !== id);
-    emit();
-    await persist();
+    await commitRosters(list.filter(t=>t.id!==id));
   });
 }
 

@@ -316,9 +316,12 @@ export async function setTournamentLogo(tournamentId: string, logoUrl: string | 
 export async function setTournamentPublic(tournamentId: string, isPublic: boolean): Promise<void> {
   tournamentId = canonicalId(tournamentId);
   return enqueue(async () => {
-    list = list.map((t) => (t.id === tournamentId ? { ...t, isPublic } : t));
-    emit();
-    await persist();
+    if(!loaded||!list.some(t=>t.id===tournamentId))throw new Error('Tournament unavailable.');
+    const next=list.map(t=>t.id===tournamentId?{...t,isPublic}:t);
+    const text=JSON.stringify(next);
+    await AsyncStorage.setItem(KEY,text);
+    list=next;emit();
+    await AsyncStorage.setItem(BACKUP_KEY,text).catch(()=>undefined);
   });
 }
 

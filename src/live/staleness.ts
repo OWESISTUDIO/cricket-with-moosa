@@ -26,7 +26,7 @@ export function useMinuteNow(): number {
  * stays on the broker, and the next ball republishes it fresh.
  *
  * "Scoring" means actual match progress — a ball scored — never a mere
- * republish: poll votes, watch links, graphics and settings changes all
+ * republish: watch links, graphics and settings changes all
  * re-send the card, and none of them may keep a dead match alive. The
  * creator's phone stamps each card (and snapshot) with the time its latest
  * ball was scored (`lastScoringAt`); cards from older app versions carry no
@@ -66,7 +66,7 @@ export function isCardLive(card: Pick<PublicCard, 'lastScoringAt' | 'updatedAt'>
  * `times` lines up with `events` (the ms each event was scored on the
  * phone; 0 where unknown). Only `ball` events count — the other event
  * kinds are the scorer setting up around the balls, and the republish
- * triggers that are not events at all (polls, links, look) never reach
+ * triggers that are not events at all (links, look) never reach
  * this. Before the first ball — or on a legacy record whose ball times
  * were never kept — the match's own start (or creation) is the freshest
  * honest moment: a fresh match is never hidden before its first ball,

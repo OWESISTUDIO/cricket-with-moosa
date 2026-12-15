@@ -96,7 +96,7 @@ export async function setRole(next: Role): Promise<void> {
   try {
     await AsyncStorage.setItem(ROLE_KEY, next);
   } catch {
-    // The choice still applies for this session.
+    throw new Error('Role changed for this session only.');
   }
 }
 

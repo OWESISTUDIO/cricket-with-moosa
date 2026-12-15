@@ -5,7 +5,6 @@ import { loadPlan, type LivePlan } from '@/accounts/plan';
 import { endRetryLabel, platformsOfSaved, previousLiveWarning, probeSavedLive, savedWithoutEnded } from '@/accounts/prepare';
 import { saveLiveSetup } from '@/accounts/saveSetup';
 import { LiveSetup } from '@/camera/LiveSetup';
-import { endPoll, startPoll, usePoll } from '@/live/poll';
 import { usePro } from '@/pro/license';
 import { getMatch, setLiveSession } from '@/store/matches';
 import { loadStreamKeys, type StreamKeys } from '@/store/streamKeys';
@@ -24,7 +23,6 @@ export function OwnerLivePanel({ matchId, sections }: { matchId: string; section
   const pro = usePro();
   const c = useColors();
   const cam = useCamState(matchId);
-  const poll = usePoll(matchId);
   const [keys, setKeys] = useState<StreamKeys | null>(null);
   const [plan, setPlan] = useState<LivePlan | null>(null);
   const [edit, setEdit] = useState(false);
@@ -192,11 +190,6 @@ export function OwnerLivePanel({ matchId, sections }: { matchId: string; section
         // claim connection from a seenAt hours old.
         connected={replayConnected}
         status={replayConnected ? 'Camera phone connected hai — live controls wahan jayenge.' : 'Camera phone par Live camera kholen, phir controls connect honge.'}
-        pollUi={{
-          poll,
-          onStart: (question, options) => startPoll(matchId, question, options),
-          onEnd: () => endPoll(matchId),
-        }}
         // Fresh cameras only: a stale Camera 2 row stayed tappable long
         // after that phone closed, and the angle tap went into the void.
         cameras={knownCameras}

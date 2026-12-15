@@ -79,13 +79,6 @@ export type CommandBody =
   | { op: 'camera-control'; control: CameraControl }
   | { op: 'speed'; speedKmh: number; confidence: 'high' | 'medium' | 'low'; at: number }
   /**
-   * A remote scorer starting or ending the match's viewer poll. The owner's phone
-   * validates the draft (apply.ts) and owns the tally; the poll itself then rides
-   * the public snapshot like the score does. Signed like every other command, so
-   * a mere watcher (who has only the live code) can never start a poll.
-   */
-  | { op: 'poll'; action: 'start' | 'end'; question?: string; options?: string[] }
-  /**
    * Facebook chat on a joined camera phone, relayed through the owner (see
    * FbChatRelaySnapshot below): the camera asks for the latest comments, or
    * asks the owner to post one reply. The reply text rides LOCKED in
@@ -214,6 +207,8 @@ export interface CamOrder {
   watch?: [string, string];
   /** Remote graphic id (e.g. 'scorecard', 'summary') or null to hide. */
   graphic?: string | null;
+  graphicAt?: number;
+  graphicSounds?: boolean;
   /** Timestamp nonce when the scoring phone triggers a replay on the camera phone. */
   replayAt?: number;
   replayStopAt?: number;
@@ -255,7 +250,15 @@ export interface CamOrder {
   cameras?: { id: string; role: 'main' | 'second' }[];
 }
 
+export type ReplayFeedback = 'off'|'starting'|'recording'|'preparing'|'playing'|'ended'|'failed'|'locked';
 export interface CameraAdCatalog {
+  angle?: 1 | 2;
+  secondConnected?: boolean;
+  graphic?: string | null;
+  graphicSounds?: boolean;
+  ticker?: CamOrder['ticker'];
+  sponsorBug?: CamOrder['sponsorBug'];
+  replayFeedback?: ReplayFeedback;
   ads: { id: string; name: string; kind: 'image' | 'video' }[];
   active: string | null;
   /**
@@ -273,7 +276,7 @@ export interface CameraAdCatalog {
 
 // 'record' is owner-only: readCameraControl never accepts it from a
 // joining scorer, only the owner's own panel sends it.
-export type CameraControl = Pick<CamOrder, 'graphic' | 'replayAt' | 'replayStopAt' | 'breakSlate' | 'ticker' | 'adPick' | 'angle' | 'sponsorBug' | 'endOfOver' | 'breakHighlights' | 'tickerScores' | 'record'>;
+export type CameraControl = Pick<CamOrder, 'graphic' | 'graphicSounds' | 'replayAt' | 'replayStopAt' | 'breakSlate' | 'ticker' | 'adPick' | 'angle' | 'sponsorBug' | 'endOfOver' | 'breakHighlights' | 'tickerScores' | 'record'>;
 
 /** Normalize a scorer's command using the camera phone's clock. */
 export function readCameraControl(input: CameraControl | undefined, at: number): CameraControl | null {
@@ -284,6 +287,7 @@ export function readCameraControl(input: CameraControl | undefined, at: number):
   }
   if (typeof input.replayStopAt === 'number' && Number.isFinite(input.replayStopAt)) return { replayStopAt: at };
   if (typeof input.replayAt === 'number' && Number.isFinite(input.replayAt)) return { replayAt: at };
+  if (typeof input.graphicSounds === 'boolean') return { graphicSounds: input.graphicSounds };
   if (typeof input.breakSlate === 'boolean') return { breakSlate: input.breakSlate };
   if (typeof input.endOfOver === 'boolean') return { endOfOver: input.endOfOver };
   if (typeof input.breakHighlights === 'boolean') return { breakHighlights: input.breakHighlights };
@@ -340,6 +344,7 @@ export function mergeCameraControl(
   // right after a retry's future-dated nonce) carried the same value
   // and the second tap silently vanished. Keep them strictly increasing
   // across both fields, so the newest command always wins the dedupe.
+  if (patch.graphic !== undefined) next.graphicAt = Math.max(at, (prev?.graphicAt ?? 0) + 1);
   const lastReplayNonce = Math.max(prev?.replayAt ?? 0, prev?.replayStopAt ?? 0);
   if (patch.replayAt != null) next.replayAt = Math.max(patch.replayAt, at, lastReplayNonce + 1);
   if (patch.replayStopAt != null) next.replayStopAt = Math.max(patch.replayStopAt, at, lastReplayNonce + 1);
@@ -502,6 +507,8 @@ export function openCam(keys: TeamKeys, payload: string): CamOrder | null {
   if (watch[0] || watch[1]) order.watch = watch;
   if (o.graphic === null || (typeof o.graphic === 'string' && /^[a-zA-Z][a-zA-Z0-9-]{0,39}$/.test(canonicalId(o.graphic)))) {
     order.graphic = o.graphic === null ? null : canonicalId(o.graphic);
+    const graphicAt = num(o.graphicAt);
+    if (graphicAt !== undefined) order.graphicAt = graphicAt;
   }
   const replayAt = num(o.replayAt);
   if (replayAt !== undefined) order.replayAt = replayAt;
@@ -512,7 +519,7 @@ export function openCam(keys: TeamKeys, payload: string): CamOrder | null {
   const adId = idOrNull(o.adPick?.id);
   const adAt = num(o.adPick?.at);
   if (adId !== undefined && adAt !== undefined) order.adPick = { id: adId, at: adAt };
-  for (const k of ['breakSlate', 'endOfOver', 'breakHighlights', 'tickerScores'] as const) {
+  for (const k of ['graphicSounds', 'breakSlate', 'endOfOver', 'breakHighlights', 'tickerScores'] as const) {
     const v = bool(o[k]);
     if (v !== undefined) order[k] = v;
   }
@@ -570,6 +577,18 @@ export function openCam(keys: TeamKeys, payload: string): CamOrder | null {
   return order;
 }
 
+// Keep only validated display state. Never send file paths or stream keys.
+function cameraDisplay(c: Partial<CameraAdCatalog>) {
+  return {
+    ...(c.angle === 1 || c.angle === 2 ? {angle:c.angle} : {}),
+    ...(typeof c.secondConnected === 'boolean' ? {secondConnected:c.secondConnected} : {}),
+    ...(readCameraControl({ graphic: c.graphic }, 0) ?? {}),
+    ...(readCameraControl({ graphicSounds: c.graphicSounds }, 0) ?? {}),
+    ...(readCameraControl({ ticker: c.ticker }, 0) ?? {}),
+    ...(readCameraControl({ sponsorBug: c.sponsorBug }, 0) ?? {}),
+  };
+}
+
 export function lockCameraAds(keys: TeamKeys, catalog: CameraAdCatalog, nonce24: Uint8Array): string {
   // Deduped/capped like openCameraAds demands: a duplicate id in the
   // catalog made the scorer reject the WHOLE catalog, switches included.
@@ -581,9 +600,11 @@ export function lockCameraAds(keys: TeamKeys, catalog: CameraAdCatalog, nonce24:
       !seenAdIds.has(canonicalId(ad.id)) && (seenAdIds.add(canonicalId(ad.id)), true))
     .slice(0, 50).map(({ id, name, kind }) => ({ id: canonicalId(id), name: canonicalText(name) ? canonicalText(name).slice(0, 96) : 'Sponsor ad', kind }));
   const switches = {
+    ...cameraDisplay(catalog),
     ...(typeof catalog.breakSlate === 'boolean' ? { breakSlate: catalog.breakSlate } : {}),
     ...(typeof catalog.endOfOver === 'boolean' ? { endOfOver: catalog.endOfOver } : {}),
     ...(typeof catalog.breakHighlights === 'boolean' ? { breakHighlights: catalog.breakHighlights } : {}),
+    ...(typeof catalog.replayFeedback==='string' && ['off','starting','recording','preparing','playing','ended','failed','locked'].includes(catalog.replayFeedback) ? {replayFeedback:catalog.replayFeedback}:{}),
     ...(typeof catalog.tickerScores === 'boolean' ? { tickerScores: catalog.tickerScores } : {}),
   };
   return lockPayload(keys, { ads, active: ads.some((ad) => canonicalId(ad.id) === canonicalId(catalog.active ?? '')) ? canonicalId(catalog.active as string) : null, ...switches }, nonce24);
@@ -604,9 +625,11 @@ export function openCameraAds(keys: TeamKeys, payload: string): CameraAdCatalog 
   return {
     ads: ads.map(({ id, name, kind }) => ({ id: canonicalId(id), name: canonicalText(name), kind: canonicalEnum(kind) as 'image' | 'video' })),
     active: ads.some((ad) => canonicalId(ad.id) === canonicalId(catalog.active ?? '')) ? canonicalId(catalog.active as string) : null,
+    ...cameraDisplay(catalog),
     ...(typeof catalog.breakSlate === 'boolean' ? { breakSlate: catalog.breakSlate } : {}),
     ...(typeof catalog.endOfOver === 'boolean' ? { endOfOver: catalog.endOfOver } : {}),
     ...(typeof catalog.breakHighlights === 'boolean' ? { breakHighlights: catalog.breakHighlights } : {}),
+    ...(typeof catalog.replayFeedback==='string' && ['off','starting','recording','preparing','playing','ended','failed','locked'].includes(catalog.replayFeedback) ? {replayFeedback:catalog.replayFeedback}:{}),
     ...(typeof catalog.tickerScores === 'boolean' ? { tickerScores: catalog.tickerScores } : {}),
   };
 }

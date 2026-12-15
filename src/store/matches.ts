@@ -6,10 +6,9 @@ import { oversText, problemWith, replay } from '@/engine/replay';
 import { backfillPlan, inheritedPlayers, rosterChangeProblem } from '@/engine/roster';
 import { battingFirstAfter } from '@/engine/summary';
 import { DEFAULT_RULES, type MatchEvent, type MatchSetup, type MatchState, type Toss } from '@/engine/types';
-import { CLOCK_SKEW_MS, LivePublisher, cleanMatchEvent, cleanWatchLinks, isPollSnapshot, newLiveCode, type LiveSnapshot, type PollSnapshot, type PublicCard, type SnapshotHighlight } from '@/live/sync';
+import { CLOCK_SKEW_MS, LivePublisher, cleanMatchEvent, cleanWatchLinks, newLiveCode, type LiveSnapshot, type PublicCard, type SnapshotHighlight } from '@/live/sync';
 import { matchLastScoringAt } from '@/live/staleness';
 import { snapshotHighlights } from '@/live/highlightLinks';
-import { applyVote as applyPollVote, clearPoll, getPollSnapshot, PollVoteListener, subscribePollChanges } from '@/live/poll';
 import { getLiveAngle } from '@/live/cameraAngles';
 import { newUid } from '@/live/random';
 import { STALE_SCORE_MESSAGE, helperRoleFor, type OwnerRole } from '@/team/protocol';
@@ -68,12 +67,6 @@ export interface StoredMatch {
   startedAt?: number;
   /** Where the match is live on video (YouTube, Facebook), while it is. */
   watch?: [string, string];
-  /**
-   * The current viewer poll, only on a helper phone's rebuilt copy of the match (from
-   * its live snapshot — see useHelper). The owner's own record never carries it: on
-   * the owner's phone the poll lives in live/poll's host store, not with the match.
-   */
-  poll?: PollSnapshot;
   /** Saved live broadcast IDs/URLs so a paused or dropped live can be resumed on the same link. */
   liveSession?: {
     yt?: { id: string; url: string; watchUrl: string; liveChatId?: string };
@@ -469,17 +462,6 @@ function normalizeMatch(m: StoredMatch): StoredMatch {
     : undefined;
   if (squads) out.squads = squads;
   if (team) out.team = team;
-  // Rebuilt known-fields-only: an extra field on an imported poll rode
-  // into storage and every snapshot (isPollSnapshot only shape-checks).
-  if (isPollSnapshot(m.poll)) {
-    const poll = m.poll;
-    out.poll = {
-      id: canonicalId(poll.id), question: canonicalText(poll.question),
-      options: poll.options.map((o) => canonicalText(o)), counts: [...poll.counts],
-      status: poll.status, startedAt: poll.startedAt, updatedAt: poll.updatedAt,
-      ...(poll.endedAt !== undefined ? { endedAt: poll.endedAt } : {}),
-    };
-  }
   const session = (v: unknown, extra: string): Record<string, string> | undefined => {
     if (!v || typeof v !== 'object') return undefined;
     const o = v as Record<string, unknown>;
@@ -656,7 +638,7 @@ export function stateOf(m: StoredMatch): MatchState {
 /**
  * The match's viewer highlights (item 93), computed once per stored version:
  * the moments list replays every event, and a snapshot is rebuilt on every
- * ball and poll change, so the result is cached on the match object itself
+ * ball change, so the result is cached on the match object itself
  * (a save replaces the object, which naturally invalidates the cache).
  */
 const highlightsCache = new WeakMap<StoredMatch, SnapshotHighlight[]>();
@@ -679,11 +661,6 @@ export function lastScoringAtOf(m: StoredMatch): number {
 }
 
 function snapshot(m: StoredMatch): LiveSnapshot {
-  // The current viewer poll rides inside the snapshot (question + the host's tallied
-  // counts), and its own update time can move the snapshot's: viewers only accept a
-  // snapshot newer than the last, and a vote changes no ball — without this, fresh
-  // poll results would be dropped as "not newer" until the next ball was scored.
-  const poll = getPollSnapshot(m.setup.id);
   const watch = cleanWatchLinks(m.watch);
   return {
     v: 1,
@@ -693,9 +670,8 @@ function snapshot(m: StoredMatch): LiveSnapshot {
     events: m.events,
     designId: m.designId,
     teamColours: m.teamColours,
-    updatedAt: Math.max(m.updatedAt, poll?.updatedAt ?? 0),
+    updatedAt: m.updatedAt,
     lastScoringAt: lastScoringAtOf(m),
-    ...(poll ? { poll } : {}),
     ...(m.team ? { helper: helperRoleFor(m.team.ownerRole) } : {}),
     ...(getLiveAngle(m.setup.id) ? { angle: getLiveAngle(m.setup.id) } : {}),
     ...(watch[0] || watch[1] ? { watch } : {}),
@@ -735,26 +711,6 @@ function cardFor(m: StoredMatch): PublicCard {
   };
 }
 
-/** One vote inbox per live match, on the owner's phone (see live/poll). */
-const pollListeners = new Map<string, PollVoteListener>();
-
-/**
- * Starts hearing viewer votes for a match — lazily, when its first poll starts,
- * so a match that never polls opens no extra broker connections. The listener
- * then lives as long as the match does on this phone; deleteMatch closes it.
- * Votes only ever count through live/poll's tally (one per device, open poll only).
- */
-function ensurePollListener(m: StoredMatch): void {
-  const id = m.setup.id;
-  if (pollListeners.has(id)) return;
-  pollListeners.set(
-    id,
-    new PollVoteListener(m.liveCode, (vote) => {
-      applyPollVote(id, vote);
-    }),
-  );
-}
-
 /** Mirrors the match to its live link. Cheap to call on every change. */
 function broadcast(m: StoredMatch): void {
   let p = publishers.get(m.setup.id);
@@ -782,45 +738,6 @@ function broadcast(m: StoredMatch): void {
     retiring.set(m.setup.id, p);
   }
 }
-
-/**
- * A poll change (started, a vote counted, ended, cleared) re-publishes the match's
- * snapshot so viewers see it with the score. Votes can arrive in a rush, and every
- * snapshot carries the whole event list, so re-publishes are throttled to about
- * one per 1.5 s per match with a trailing one — the tally itself is never throttled,
- * only how often it is mirrored.
- */
-const pollMirrorAt = new Map<string, number>();
-const pollMirrorTimers = new Map<string, ReturnType<typeof setTimeout>>();
-const POLL_MIRROR_MS = 1500;
-
-function mirrorPollChange(matchId: string): void {
-  const m = matches.get(matchId);
-  if (!m) return;
-  const wait = POLL_MIRROR_MS - (Date.now() - (pollMirrorAt.get(matchId) ?? 0));
-  if (wait <= 0) {
-    pollMirrorAt.set(matchId, Date.now());
-    broadcast(m);
-    return;
-  }
-  if (pollMirrorTimers.has(matchId)) return;
-  pollMirrorTimers.set(
-    matchId,
-    setTimeout(() => {
-      pollMirrorTimers.delete(matchId);
-      pollMirrorAt.set(matchId, Date.now());
-      const latest = matches.get(matchId);
-      if (latest) broadcast(latest);
-    }, wait),
-  );
-}
-
-subscribePollChanges((matchId) => {
-  // A poll that just started needs its vote inbox before the first vote arrives.
-  const m = matches.get(matchId);
-  if (m && getPollSnapshot(matchId)) ensurePollListener(m);
-  mirrorPollChange(matchId);
-});
 
 async function save(m: StoredMatch): Promise<void> {
   matches.set(m.setup.id, m);
@@ -1185,7 +1102,7 @@ export async function setTeam(id: string, team: StoredMatch['team'] | null): Pro
       if (!/^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{6}$/.test(m.liveCode)) {
         // The stored code is outside the join alphabet (see normalizeMatch):
         // mint one a helper can type, and retire the old code's publisher
-        // and poll inbox so nothing keeps publishing under it.
+        // so nothing keeps publishing under it.
         const taken = new Set([...matches.values()].map((x) => x.liveCode));
         let fresh = newLiveCode();
         while (taken.has(fresh)) fresh = newLiveCode();
@@ -1201,12 +1118,6 @@ export async function setTeam(id: string, team: StoredMatch['team'] | null): Pro
         clearing.card(null);
         clearing.clearState();
         clearing.closeAfterFlush();
-        pollListeners.get(id)?.close();
-        pollListeners.delete(id);
-        // An open poll's vote inbox must move to the new code at once:
-        // it is otherwise only recreated on the next poll change, and
-        // no vote can arrive on the new topic to cause one.
-        if (getPollSnapshot(id)) ensurePollListener(next);
       }
     } else if (team) return; // a malformed join state is dropped on reload; never store it
     else delete next.team;
@@ -1226,7 +1137,7 @@ export async function setSquad(id: string, side: 0 | 1, playerIds: string[]): Pr
     if (!m) return;
     const roster = new Set(m.setup.teams[side].players.map((p) => p.id));
     const clean = [...new Set(playerIds.map((p) => (typeof p === 'string' ? canonicalId(p) : p)).filter((p) => roster.has(p)))];
-    const squads: [string[], string[]] = m.squads ? [[...m.squads[0]], [...m.squads[1]]] : [[], []];
+    const squads: [string[], string[]] = m.squads ? [[...m.squads[0]], [...m.squads[1]]] : [m.setup.teams[0].players.map(p=>p.id),m.setup.teams[1].players.map(p=>p.id)];
     squads[side] = clean;
     await save({ ...m, squads, updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
   });
@@ -1326,16 +1237,6 @@ export async function deleteMatch(id: string): Promise<void> {
   const victim = matches.get(id);
   const liveCode = victim?.liveCode;
   matches.delete(id);
-  // The poll goes with the match: stop hearing its votes and drop its poll, so the
-  // cleared snapshot below is the last word (a late vote must not re-publish a poll
-  // for a match that no longer exists — mirrorPollChange already finds no match).
-  pollListeners.get(id)?.close();
-  pollListeners.delete(id);
-  const mirrorTimer = pollMirrorTimers.get(id);
-  if (mirrorTimer) clearTimeout(mirrorTimer);
-  pollMirrorTimers.delete(id);
-  pollMirrorAt.delete(id);
-  clearPoll(id);
   // Clear both retained copies before closing: the public card and the live snapshot itself.
   // Clearing only the card left a deleted match's whole scoreboard viewable by its live code.
   let p = publishers.get(id);

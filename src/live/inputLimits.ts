@@ -1240,7 +1240,12 @@ export const canonicalStamp = (v: unknown): number => {
     if (n >= 946_684_800 && n < 4_102_444_800) return n * 1000;
     // A microsecond epoch (some exports) is the same instant in ms.
     if (n >= 946_684_800_000_000 && n < 4_102_444_800_000_000) return Math.floor(n / 1000);
-    if (n >= 946_684_800_000_000_000 && n < 4_102_444_800_000_000_000) return Math.floor(n / 1_000_000);
+    if (n >= 946_684_800_000_000_000 && n < 4_102_444_800_000_000_000) {
+      // A millisecond converted to nanoseconds can round just below the
+      // integer boundary in JS. Only snap exact round-trips.
+      const ms = Math.round(n / 1_000_000);
+      return ms * 1_000_000 === n ? ms : Math.floor(n / 1_000_000);
+    }
     return n;
   }
   if (typeof v !== 'string') return NaN;

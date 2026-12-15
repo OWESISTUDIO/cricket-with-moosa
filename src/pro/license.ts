@@ -6,6 +6,7 @@ import { Platform } from 'react-native';
 import { useSyncExternalStore } from 'react';
 import { PRO_PUBLIC_KEY } from './publicConfig';
 import { canonicalCode, canonicalId, canonicalUpper } from '@/live/inputLimits';
+import { loadCachedTrial, syncTrial, trialActiveAt, trialUntil } from './trial';
 
 /*
  * Pro, and why it cannot be had for free:
@@ -67,6 +68,12 @@ async function mintDeviceCode(): Promise<string> {
 
 export interface ProState {
   active: boolean;
+  /** True when a paid activation code is what makes Pro active (not the trial). */
+  paid?: boolean;
+  /** True when the 3-day free trial is what makes Pro active. */
+  trial?: boolean;
+  /** End of the free trial (ms), when this phone has had one. */
+  trialUntil?: number | null;
   /** End of Pro (ms), when active. */
   until: number | null;
   device: string;
@@ -122,8 +129,31 @@ export async function refreshPro(): Promise<ProState> {
   const now = await checkedTime();
   const until = code ? checkCode(code, device) : null;
   const revoked = revokeCheck(device);
-  state = { active: !revoked && !!until && until > now, until, device, revoked };
+  const paid = !revoked && !!until && until > now;
+  // The free trial only fills the gap when there is no paid Pro, and a
+  // paused (revoked) phone gets neither. The cached record is judged
+  // against the guarded clock, so offline use runs to the fixed expiry
+  // and no further; the background sync recovers the original start
+  // after a reinstall and re-checks against the relays.
+  const trialRecord = paid || revoked ? null : await loadCachedTrial(device);
+  const trial = trialActiveAt(trialRecord, now);
+  state = {
+    active: paid || trial,
+    paid,
+    trial,
+    trialUntil: trialRecord ? trialUntil(trialRecord.startedAt) : null,
+    until: paid ? until : trial && trialRecord ? trialUntil(trialRecord.startedAt) : until,
+    device,
+    revoked,
+  };
   emit();
+  if (!paid && !revoked) {
+    void syncTrial(device)
+      .then((changed) => {
+        if (changed) void refreshPro();
+      })
+      .catch(() => undefined);
+  }
   return state;
 }
 

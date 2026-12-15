@@ -22,8 +22,6 @@ export interface BroadcastAdsState {
    * frame (0..1 from the top-left). Set by a drag it wins over tickerPos; picking
    * Top/Bottom in the controls again clears it back to the edge it names. */
   tickerSpot: { x: number; y: number } | null;
-  /** Poll card centre as frame fractions; null = screen centre (FAISAL 2026-12-14). */
-  pollSpot: { x: number; y: number } | null;
   /** Whoosh sounds in the stream when a graphic is shown or hidden (Broadcast
    * Controls toggle; the camera phone's native side plays them, the phone
    * itself stays silent). On unless the host turns them off. */
@@ -81,7 +79,6 @@ let state: BroadcastAdsState = {
   tickerText: DEFAULT_TICKER,
   tickerPos: 'bottom',
   tickerSpot: null,
-  pollSpot: null,
   graphicSoundsOn: true,
   ads: [],
   activeAdId: null,
@@ -146,7 +143,6 @@ function persist(): void {
       tickerText: state.tickerText,
       tickerPos: state.tickerPos,
       tickerSpot: state.tickerSpot,
-      pollSpot: state.pollSpot,
       graphicSoundsOn: state.graphicSoundsOn,
       ads: state.ads,
       sponsorBugAdId: state.sponsorBugAdId,
@@ -204,10 +200,6 @@ async function doLoadBroadcastAds(): Promise<void> {
         tickerSpot:
           p.tickerSpot && Number.isFinite(canonicalNumber(p.tickerSpot.x)) && Number.isFinite(canonicalNumber(p.tickerSpot.y))
             ? { x: Math.min(1, Math.max(0, canonicalNumber(p.tickerSpot.x))), y: Math.min(1, Math.max(0, canonicalNumber(p.tickerSpot.y))) }
-            : null,
-        pollSpot:
-          p.pollSpot && Number.isFinite(canonicalNumber(p.pollSpot.x)) && Number.isFinite(canonicalNumber(p.pollSpot.y))
-            ? { x: Math.min(1.5, Math.max(-0.5, canonicalNumber(p.pollSpot.x))), y: Math.min(1.5, Math.max(-0.5, canonicalNumber(p.pollSpot.y))) }
             : null,
         graphicSoundsOn: canonicalBool(p.graphicSoundsOn) ?? state.graphicSoundsOn,
         // Name/kind checked too: a stored ad without them crashed the
@@ -310,16 +302,6 @@ async function doLoadBroadcastAds(): Promise<void> {
 
 export function setGraphicSoundsOn(on: boolean): void {
   update({ graphicSoundsOn: on });
-  persist();
-}
-
-export function setPollSpot(spot: { x: number; y: number } | null): void {
-  // Clamp like load does: a NaN spot persisted as null and broke the
-  // overlay maths in memory until the next launch.
-  const clean = spot && Number.isFinite(spot.x) && Number.isFinite(spot.y)
-    ? { x: Math.min(1.5, Math.max(-0.5, spot.x)), y: Math.min(1.5, Math.max(-0.5, spot.y)) }
-    : null;
-  update({ pollSpot: clean });
   persist();
 }
 

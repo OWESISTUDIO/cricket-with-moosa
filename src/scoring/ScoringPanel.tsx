@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { Alert, Modal, Platform, Pressable, ScrollView, Share, Vibration, View, type ViewStyle } from 'react-native';
 import { markBack } from '@/ui/backClaim';
-import { Text } from '@/ui/Text';
+import { Text, TextInput } from '@/ui/Text';
 import { parScore } from '@/engine/dls';
 import { batsmanForm, formLine, headToHead, matchup, matchupLine } from '@/engine/history';
 import { summaryText } from '@/engine/summary';
@@ -273,6 +273,9 @@ export function ScoringPanel({ match, state, compact, actions, allowEndInnings, 
   // the bounce stamp (possibly a remote ball's, landing while the
   // dialog sat open) must not silently swallow it; the picker/share
   // surfaces it swaps in carry their own mount absorb.
+  const [savingEntry,setSavingEntry]=useState(false);
+  const [moreRuns,setMoreRuns]=useState(false);
+  const [runText,setRunText]=useState('');
   const send = async (event: MatchEvent, confirmed = false): Promise<boolean> => {
     if (actingRef.current) return false;
     // Bounce guard for EVERY event (36C), not just balls: the reverse
@@ -302,9 +305,10 @@ export function ScoringPanel({ match, state, compact, actions, allowEndInnings, 
       }
       if (speed !== null) event = { ...event, speedKmh: speed };
     }
-    actingRef.current = true;
+    actingRef.current = true; setSavingEntry(true);
     try {
       const problem = await act.record(event);
+      if (!problem && event.type === 'ball') tick(true);
       setMessage(problem);
       if (problem) {
         // 42C: nothing landed and no surface swapped, so the bounce
@@ -335,7 +339,7 @@ export function ScoringPanel({ match, state, compact, actions, allowEndInnings, 
       }
       return true;
     } finally {
-      actingRef.current = false;
+      actingRef.current = false; setSavingEntry(false);
     }
   };
 
@@ -347,8 +351,8 @@ export function ScoringPanel({ match, state, compact, actions, allowEndInnings, 
     if (actingRef.current) return;
     // Sheet-close fallthrough (35C): the wicket/extra confirm sits over
     // the Undo row, so a double tap undid the ball just recorded.
-    if (Date.now() - lastBallAt.current < 400 || Date.now() - layoutShiftAt.current < 400) return;
-    actingRef.current = true;
+    if (Date.now() - lastBallAt.current < 400 || Date.now() - layoutShiftAt.current < 400) { setMessage('Wait for the score to settle and tap again.'); return; }
+    actingRef.current = true; setSavingEntry(true);
     const ev = match.events[match.events.length - 1] ?? null;
     try {
       setMessage(null);
@@ -356,21 +360,21 @@ export function ScoringPanel({ match, state, compact, actions, allowEndInnings, 
       setMessage(problem);
       if (!problem) { lastBallAt.current = Date.now(); undoneAtLength.current = match.events.length - 1; undoneAtContext.current = `${match.setup.id}|${JSON.stringify(match.events.slice(0, -1))}`; setUndone(ev); }
     } finally {
-      actingRef.current = false;
+      actingRef.current = false; setSavingEntry(false);
     }
   };
   const redoOnce = async () => {
     if (actingRef.current || !undone) return;
     // The Redo bar appears where the double tap on Undo already is (35C).
-    if (Date.now() - lastBallAt.current < 400 || Date.now() - layoutShiftAt.current < 400) return;
-    actingRef.current = true;
+    if (Date.now() - lastBallAt.current < 400 || Date.now() - layoutShiftAt.current < 400) { setMessage('Wait for the score to settle and tap again.'); return; }
+    actingRef.current = true; setSavingEntry(true);
     const ev = undone;
     try {
       const problem = await act.record(ev);
       setMessage(problem);
       if (!problem) { lastBallAt.current = Date.now(); undoneAtLength.current = -1; undoneAtContext.current = null; setUndone(null); }
     } finally {
-      actingRef.current = false;
+      actingRef.current = false; setSavingEntry(false);
     }
   };
   // One End-innings confirm at a time: a fast double tap queued two
@@ -483,7 +487,14 @@ export function ScoringPanel({ match, state, compact, actions, allowEndInnings, 
         c={c}
         compact={compact}
         fill={split}
-        onRuns={(runs) => send({ type: 'ball', runs, ...(runs === 4 || runs === 6 ? { boundary: true } : {}) })}
+        onMore={() => { setRunText(''); setMoreRuns(true); }}
+        onRuns={(runs) => {
+          if (!actingRef.current && Date.now() - lastBallAt.current < 400) {
+            setMessage('Quick tap ignored. Check the last entry.');
+            return;
+          }
+          void send({ type: 'ball', runs, ...(runs === 4 || runs === 6 ? { boundary: true } : {}) });
+        }}
         onExtra={(extra) => setSheet({ kind: 'extra', extra })}
         onWicket={() => setSheet({ kind: 'wicket' })}
       />
@@ -633,7 +644,14 @@ export function ScoringPanel({ match, state, compact, actions, allowEndInnings, 
       {/* Close locks while a ball is sending (backdrop and Android
           back alike): closing mid-send hid the refusal message and
           lost the wicket choices the scorer had picked. */}
-      <ExtraSheet sheet={sheet} onClose={() => { if (!actingRef.current) setSheet(null); }} onSend={send} />
+      {split && (message||persistError)?<Text accessibilityLiveRegion="polite" numberOfLines={2} style={{color:c.danger,fontSize:12}}>{persistError||message}</Text>:null}
+      {savingEntry ? <Text accessibilityLiveRegion="polite" style={{color:c.text}}>Saving entry…</Text> : null}
+      <BottomSheet title="Completed runs · no boundary" open={moreRuns} onClose={() => {if(!actingRef.current)setMoreRuns(false);}}>
+        <TextInput accessibilityLabel="Completed runs" keyboardType="number-pad" maxLength={3} placeholder="0 – 100" value={runText} onChangeText={setRunText} style={{color:c.text,padding:12,backgroundColor:c.surface2}} />
+        <View style={{flexDirection:'row', gap:8}}>{[4,5,6].map(n=><Key key={n} label={String(n)} bg={c.surface2} fg={c.text} onPress={()=>setRunText(String(n))}/>)}</View>
+        <Button title="Record runs" disabled={savingEntry || !/^\d+$/.test(runText) || Number(runText)>100} onPress={async()=>{if(await send({type:'ball',runs:Number(runText)})) setMoreRuns(false);}}/>
+      </BottomSheet>
+      <ExtraSheet wide={match.setup.rules.wideRuns} noBall={match.setup.rules.noBallRuns} sheet={sheet} onClose={() => { if (!actingRef.current) setSheet(null); }} onSend={send} />
       <WicketSheet open={sheet?.kind === 'wicket'} state={state} name={name} onClose={() => { if (!actingRef.current) setSheet(null); }} onSend={send} />
     </View>
   );
@@ -650,7 +668,7 @@ function Key({ label, sub, onPress, bg, fg, big, strong, fill, wide }: { label: 
       accessibilityRole="button"
       accessibilityLabel={sub ? `${label} ${sub}` : label}
       onPress={() => {
-        tick(strong);
+
         onPress();
       }}
       style={({ pressed }) => ({
@@ -684,6 +702,7 @@ function Keypad({
   c,
   compact,
   fill,
+  onMore,
   onRuns,
   onExtra,
   onWicket,
@@ -691,6 +710,7 @@ function Keypad({
   c: Colors;
   compact?: boolean | undefined;
   fill?: boolean | undefined;
+  onMore: () => void;
   onRuns: (runs: number) => void;
   onExtra: (e: Extra) => void;
   onWicket: () => void;
@@ -711,6 +731,7 @@ function Keypad({
       <View style={row}>
         <Key fill={fill} big={!compact || fill} strong label="4" sub="FOUR" bg="#1D6FD1" fg="#FFFFFF" onPress={() => onRuns(4)} />
         <Key fill={fill} big={!compact || fill} strong label="6" sub="SIX" bg="#7C3AED" fg="#FFFFFF" onPress={() => onRuns(6)} />
+        <Key fill={fill} label="5+" sub="RUNS" bg="#E1EDFF" fg="#112746" onPress={onMore} />
         <Key fill={fill} big={!compact || fill} strong label="OUT" wide bg="#E11D2E" fg="#FFFFFF" onPress={onWicket} />
       </View>
       <View style={row}>
@@ -765,7 +786,7 @@ function BottomSheet({ open, onClose, title, children }: { open: boolean; onClos
   );
 }
 
-function ExtraSheet({ sheet, onClose, onSend }: { sheet: Sheet; onClose: () => void; onSend: (e: MatchEvent) => Promise<boolean> }) {
+function ExtraSheet({ wide, noBall, sheet, onClose, onSend }: { wide:number; noBall:number; sheet: Sheet; onClose: () => void; onSend: (e: MatchEvent) => Promise<boolean> }) {
   const c = useColors();
   const [from, setFrom] = useState<NoBallRunsFrom>('bat');
   const extra = sheet?.kind === 'extra' ? sheet.extra : null;
@@ -778,7 +799,7 @@ function ExtraSheet({ sheet, onClose, onSend }: { sheet: Sheet; onClose: () => v
     if (extra) setFrom('bat');
   }
   const title =
-    extra === 'wide' ? 'Wide: runs run?' : extra === 'noball' ? 'No-ball: runs?' : extra === 'bye' ? 'Bye: runs?' : 'Leg-bye: runs?';
+    extra === 'wide' ? 'Wide · additional runs' : extra === 'noball' ? 'No-ball: runs?' : extra === 'bye' ? 'Bye: runs?' : 'Leg-bye: runs?';
   const options = extra === 'noball' ? [0, 1, 2, 3, 4, 6] : extra === 'wide' ? [0, 1, 2, 3, 4] : [1, 2, 3, 4];
   return (
     <BottomSheet open={extra !== null} onClose={onClose} title={title}>
@@ -800,7 +821,7 @@ function ExtraSheet({ sheet, onClose, onSend }: { sheet: Sheet; onClose: () => v
             <Key
               key={r}
               label={String(r)}
-              sub={r === 4 ? 'boundary' : r === 6 ? 'six' : undefined}
+              sub={extra==='wide'||extra==='noball' ? '+' + (r+(extra==='wide'?wide:noBall))+' total' : r===4?'boundary':undefined}
               bg={c.surface2}
               fg={c.text}
               onPress={() => {
@@ -1119,7 +1140,7 @@ function PickOpeners({ state, onDone }: { state: MatchState; onDone: (e: MatchEv
               </View>
             ))}
           </View>
-          <Button title="Start the first ball" onPress={() => { if (Date.now() - lastPickAt.current < 400) return; lastPickAt.current = Date.now(); onDone({ type: 'openers', striker, nonStriker, bowler }); }} />
+          <Button title="Start the first ball" onPress={() => { if (Date.now() - lastPickAt.current < 400) { Alert.alert("Ready", "Confirm the players and tap Start again."); return; } lastPickAt.current = Date.now(); onDone({ type: 'openers', striker, nonStriker, bowler }); }} />
         </>
       )}
     </View>

@@ -4,8 +4,6 @@ import { ActivityIndicator, Pressable, useWindowDimensions, View } from 'react-n
 import { graphicsFor } from '@/camera/Graphics';
 import { oversText } from '@/engine/replay';
 import { feedQualityLabel, TWO_CAMERAS_SHORT, type CameraAngle } from '@/live/cameraAngles';
-import { PollHostControls } from '@/live/PollControls';
-import type { PollSnapshot } from '@/live/sync';
 import { loadBroadcastAds, setGraphicSoundsOn, useBroadcastAds } from '@/store/broadcastAds';
 import { stateOf, type StoredMatch } from '@/store/matches';
 import { Toggle } from '@/ui/SettingsKit';
@@ -16,7 +14,7 @@ import type { CameraAdCatalog, CameraControl } from './protocol';
 /**
  * The broadcast panel a scorer (this phone, or a joined phone) works while a match is
  * live: grouped like the camera screen — a status header, then Broadcast / Graphics /
- * Stream settings / Sponsor Ads / Cameras / Poll sections of tidy rows, never a pile
+ * Stream settings / Sponsor Ads / Cameras sections of tidy rows, never a pile
  * of pills. Presentation only: every control sends exactly what it sent before.
  */
 
@@ -82,7 +80,7 @@ function SelectedChip() {
  * red "Show" top-right; active = navy fill + red border + red dot (no
  * ON AIR / live text — FAISAL removed that wording).
  */
-export function GraphicTile({ label, active, onPress, onLongPress }: { icon?: keyof typeof Ionicons.glyphMap; label: string; active: boolean; onPress: () => void; onLongPress?: () => void }) {
+export function GraphicTile({ label, active, onPress, onLongPress, dense }: { dense?: boolean; icon?: keyof typeof Ionicons.glyphMap; label: string; active: boolean; onPress: () => void; onLongPress?: () => void }) {
   // Quick Graphics chip exactly like FAISAL's design image: light chip,
   // centred bold navy name, no "Show" text. Active = navy chip, white name,
   // red border + dot (no ON AIR wording — FAISAL removed that).
@@ -122,9 +120,9 @@ export function GraphicTile({ label, active, onPress, onLongPress }: { icon?: ke
         flexGrow: 1,
         flexBasis: wide ? '21%' : '29%',
         maxWidth: wide ? '23.5%' : '32%',
-        minHeight: 54,
-        paddingHorizontal: 5,
-        paddingVertical: 8,
+        minHeight: dense ? 40 : 54,
+        paddingHorizontal: dense ? 2 : 5,
+        paddingVertical: dense ? 3 : 8,
         borderRadius: 14,
         backgroundColor: active ? '#0A1F44' : '#EEF1F6',
         borderWidth: 2,
@@ -135,7 +133,7 @@ export function GraphicTile({ label, active, onPress, onLongPress }: { icon?: ke
       })}
     >
       <Text
-        style={{ color: active ? '#FFFFFF' : '#0A1F44', fontWeight: '800', fontSize: 12, lineHeight: 15, textAlign: 'center' }}
+        style={{ color: active ? '#FFFFFF' : '#0A1F44', fontWeight: '800', fontSize: dense ? 11.5 : 12, lineHeight: 15, textAlign: 'center' }}
         maxFontSizeMultiplier={1}
       >
         {short}
@@ -145,7 +143,7 @@ export function GraphicTile({ label, active, onPress, onLongPress }: { icon?: ke
   );
 }
 
-export function BroadcastControls({ match: m, catalog, send, refreshCatalog, connected, status, cameras, angle, feed, feedFps, feedKbps, onAngle, pollUi, sections }: {
+export function BroadcastControls({ match: m, catalog, send, refreshCatalog, connected, status, cameras, angle, feed, feedFps, feedKbps, onAngle, sections }: {
   match: StoredMatch | null;
   catalog?: CameraAdCatalog | null;
   /**
@@ -154,16 +152,6 @@ export function BroadcastControls({ match: m, catalog, send, refreshCatalog, con
    * no ack channel) counts as sent.
    */
   send: (control: CameraControl) => Promise<string | null> | string | null | void;
-  /**
-   * Viewer poll controls, when the caller can run them: the owner's phone works
-   * its own poll store, a remote scorer asks the owner's phone over the signed
-   * command channel. Absent = no poll section (e.g. a camera-only surface).
-   */
-  pollUi?: {
-    poll: PollSnapshot | null;
-    onStart: (question: string, options: string[]) => Promise<string | null> | string | null;
-    onEnd: () => void;
-  };
   refreshCatalog?: () => Promise<CameraAdCatalog | null>;
   connected?: boolean;
   status?: string | null;
@@ -178,7 +166,7 @@ export function BroadcastControls({ match: m, catalog, send, refreshCatalog, con
   feedKbps?: number;
   /** Switch the live angle (scorer / owner tap). */
   onAngle?: (angle: CameraAngle) => void;
-  /** Design 1 (FAISAL 2026-12-12): no tabs — Graphics/Ads/Settings/Poll as
+  /** Design 1 (FAISAL 2026-12-12): no tabs — Graphics/Ads/Settings as
    * stacked sections below the scoring pad, reached by scrolling. */
   sections?: boolean;
 }) {
@@ -222,7 +210,7 @@ export function BroadcastControls({ match: m, catalog, send, refreshCatalog, con
   const tickerPos = tickerPosition ?? ads.tickerPos;
   const [loadingAds, setLoadingAds] = useState(false);
   // One tab at a time (FAISAL 2026-12-12): the old single long list meant
-  // scrolling past every graphic to reach ads/settings/poll. Each tab now
+  // scrolling past every graphic to reach ads/settings. Each tab now
   // fits about one sheet screen, clean, with little or no scroll.
   // Keyed by control, like dispatchSeq: starting (or failing) a graphic/ad
   // order used to clear a replay refusal the scorer had not read yet, and
@@ -331,7 +319,7 @@ export function BroadcastControls({ match: m, catalog, send, refreshCatalog, con
   // 42C: 41C's key missed the header connection line (status text
   // wrapping to two lines pushes every tile down), ad names (a rename
   // wraps its tile/row), and the camera-feed state (its quality/lost
-  // line appears under the camera rows, shifting the poll below).
+  // line appears under the camera rows, shifting rows below).
   const layoutKey = `${remoteGraphics.map((g) => g.id).join(',')}|${(catalog?.ads ?? []).map((a) => `${a.id}:${a.kind}:${a.name}`).join(',')}|${(cameras ?? []).map((cam) => cam.role).join(',')}|${tickerOn ? 1 : 0}|${error?.text ?? ''}|${catalogError ?? ''}|${replayNote?.at ?? ''}|${status ?? (connected ? 'on' : 'off')}|${feed ?? ''}`;
   useEffect(() => { shiftedAt.current = Date.now(); }, [layoutKey]);
 
@@ -423,12 +411,12 @@ export function BroadcastControls({ match: m, catalog, send, refreshCatalog, con
         <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: connected ? c.good : c.danger }} />
         <Text style={{ color: c.muted, fontSize: 12, flex: 1 }}>{connectionLine}</Text>
       </View>
-      {error?.text ?? catalogError ? <Text style={{ color: c.danger, fontSize: 12, fontWeight: '700' }}>{error?.text ?? catalogError}</Text> : null}
+      {error?.text ?? catalogError ? <Text style={{ color: /^Instant replay off/i.test(error?.text ?? '') ? c.primary : c.danger, fontSize: 12, fontWeight: '700' }}>{error?.text ?? catalogError}</Text> : null}
       {/* The confirmation shows even beside an ads-catalog (or other
           control's) error: suppressing it there left a successful replay
           tap with no feedback at all, so scorers tapped again and queued
           a second replay. A replay refusal clears the note itself. */}
-      {replayNote ? <Text style={{ color: c.good, fontSize: 12, fontWeight: '700' }}>{replayNote.text}</Text> : null}
+      {replayNote ? <Text style={{ color: c.primary, fontSize: 12, fontWeight: '700' }}>{replayNote.text} · Check camera status</Text> : null}
     </View>
 
     {true ? (
@@ -696,18 +684,6 @@ export function BroadcastControls({ match: m, catalog, send, refreshCatalog, con
       </Section>
     ) : null}
 
-    {/* Viewer poll: the host starts/ends it here; votes are tallied on the owner's
-        phone and ride the public snapshot back to every viewer. */}
-    {m && pollUi ? (
-      <Section title="Viewer poll" first={false}>
-        <PollHostControls
-          poll={pollUi.poll}
-          teams={[m.setup.teams[0].name, m.setup.teams[1].name]}
-          onStart={(q, opts) => (absorbed() ? 'Ek second ruken, phir poll lagayen.' : pollUi.onStart(q, opts))}
-          onEnd={() => { if (!absorbed()) pollUi.onEnd(); }}
-        />
-      </Section>
-    ) : null}
   </View>
   );
 }

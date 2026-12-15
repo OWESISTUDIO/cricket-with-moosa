@@ -24,7 +24,7 @@ export const BACKUP_KIND = 'cricket-with-moosa-backup';
 export const BACKUP_VERSION = 1;
 
 /** A match as it appears in a backup: join and live-session state are never exported. */
-export type ExportedMatch = Omit<StoredMatch, 'team' | 'liveSession' | 'watch' | 'poll'>;
+export type ExportedMatch = Omit<StoredMatch, 'team' | 'liveSession' | 'watch'>;
 
 export interface BackupData {
   kind: typeof BACKUP_KIND;
@@ -56,7 +56,7 @@ export function exportBackup(): string {
       delete copy.team;
       delete copy.liveSession;
       delete copy.watch;
-      delete copy.poll;
+      delete (copy as { poll?: unknown }).poll;
       return copy;
     }),
     tournaments: allTournaments(),
@@ -120,7 +120,7 @@ export async function importBackup(text: string): Promise<ImportResult> {
     delete restored.team;
     delete restored.liveSession;
     delete restored.watch;
-    delete restored.poll;
+    delete (restored as { poll?: unknown }).poll;
     freshMatches.push(restored);
   }
   const freshTournaments: TournamentType[] = [];

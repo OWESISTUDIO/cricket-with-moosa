@@ -16,26 +16,6 @@ export { BROKERS } from './brokers';
  * What a live link carries: everything a viewer needs to rebuild the scoreboard itself. The
  * viewer replays the events with the same engine as the scorer, so both always agree.
  */
-/**
- * A live viewer poll, as the host publishes it inside the snapshot: the question, the
- * options, the host's tallied counts and whether voting is still open. The host is the
- * only tally authority — viewers send votes on the poll-votes topic (see poll.ts) and
- * read results from here, so every viewer sees the same numbers. Counts are bounded
- * (MAX_POLL_COUNT) so a spoofed snapshot cannot render absurd totals.
- */
-export interface PollSnapshot {
-  id: string;
-  question: string;
-  options: string[];
-  counts: number[];
-  status: 'open' | 'closed';
-  startedAt: number;
-  endedAt?: number;
-  updatedAt: number;
-}
-
-/** The most votes one option may ever show; anything past it is not a real tally. */
-export const MAX_POLL_COUNT = 1_000_000;
 
 /**
  * One highlight of a YouTube-streamed match, as the scorer's phone publishes
@@ -64,8 +44,6 @@ export interface LiveSnapshot {
   designId: string;
   teamColours: [string, string];
   updatedAt: number;
-  /** The current viewer poll (open, or just closed with its final counts), when one exists. */
-  poll?: PollSnapshot;
   /**
    * When the latest ball was scored on the scorer's phone (see live/staleness):
    * the live page shows one plain line when it is over an hour old, instead of
@@ -490,39 +468,6 @@ export function cleanMatchEvent(x: unknown): MatchEvent | null {
  * event used to reach the engine and crash the viewer's app. Shape-valid but rule-breaking
  * events are still refused by the engine's own checks where they apply.
  */
-/**
- * A poll riding in a snapshot is untrusted like the rest of it: shape, lengths and
- * count bounds are all checked before any screen renders a question or a total. A
- * far-future poll timestamp is rejected for the same reason as the snapshot's own
- * (issue #2): it must never win a newest-wins comparison it has no right to.
- */
-export function isPollSnapshot(x: unknown): x is PollSnapshot {
-  if (!isRecord(x)) return false;
-  if (!isStr(x.id) || !canonicalId(x.id) || x.id.length > 64) return false;
-  if (!isStr(x.question) || canonicalText(x.question).length === 0 || x.question.length > 120) return false;
-  if (!Array.isArray(x.options) || x.options.length < 2 || x.options.length > 4) return false;
-  if (!x.options.every((o) => isStr(o) && canonicalText(o).length > 0 && o.length <= 40)) return false;
-  // cleanPollInput refuses duplicate options (case/space-insensitive);
-  // a spoofed/stored poll carrying "Ali Khan" and "Ali  Khan" split
-  // the vote across two identical-looking options.
-  const optionKeys = (x.options as string[]).map((o) => nameKeyOf(o));
-  if (new Set(optionKeys).size !== optionKeys.length) return false;
-  if (!Array.isArray(x.counts) || x.counts.length !== x.options.length) return false;
-  if (!x.counts.every((n) => isIntIn(n, 0, MAX_POLL_COUNT))) return false;
-  const pollStatus = typeof x.status === 'string' ? canonicalEnum(x.status) : '';
-  if (pollStatus !== 'open' && pollStatus !== 'closed') return false;
-  if (!isNum(x.startedAt) || x.startedAt <= 0 || x.startedAt > Date.now() + CLOCK_SKEW_MS) return false;
-  if (!isNum(x.updatedAt) || x.updatedAt <= 0 || x.updatedAt > Date.now() + CLOCK_SKEW_MS) return false;
-  // A far-future endedAt read as "just closed" forever (negative age), so
-  // the final poll card never left the stream/viewer screen.
-  if (x.endedAt !== undefined && (!isNum(x.endedAt) || x.endedAt <= 0 || x.endedAt > Date.now() + CLOCK_SKEW_MS)) return false;
-  if (pollStatus === 'closed' && x.endedAt === undefined) return false;
-  if (pollStatus === 'open' && x.endedAt !== undefined) return false;
-  if (x.updatedAt < x.startedAt) return false;
-  if (x.endedAt !== undefined && x.endedAt < x.startedAt) return false;
-  return true;
-}
-
 export function isSnapshot(value: unknown): value is LiveSnapshot {
   const v = value as Partial<LiveSnapshot> | null;
   if (!v || v.v !== 1 || !isNum(v.updatedAt) || !isSetup(v.setup)) return false;
@@ -551,7 +496,6 @@ export function isSnapshot(value: unknown): value is LiveSnapshot {
   if (v.scheduledTime !== undefined && (!isStr(v.scheduledTime) || !canonicalTime(v.scheduledTime) || v.scheduledTime.length > 12 ||
     !/^(\d{1,2}[:.;h\-_,]\d{1,2}(:\d{1,2})?|\d{3,4}|\d{1,2}h?)([ap]\.?m\.?|[ap])?$/i.test(canonicalId(v.scheduledTime)))) return false;
   if (v.venue !== undefined && (!isStr(v.venue) || !canonicalText(v.venue) || v.venue.length > 120)) return false;
-  if (v.poll !== undefined && !isPollSnapshot(v.poll)) return false;
   if (v.highlights !== undefined && !isHighlights(v.highlights)) return false;
   if (v.lastScoringAt !== undefined && (!isNum(v.lastScoringAt) || v.lastScoringAt < 0 || v.lastScoringAt > Date.now() + CLOCK_SKEW_MS)) return false;
   return true;
@@ -581,6 +525,7 @@ function isHighlights(x: unknown): x is SnapshotHighlight[] {
 export function cleanLiveSnapshot(snap: LiveSnapshot): LiveSnapshot {
   const clean = (v: string) => canonicalText(v);
   snap.v = 1;
+  delete (snap as { poll?: unknown }).poll;
   snap.updatedAt = canonicalStamp(snap.updatedAt);
   if (snap.angle !== undefined) snap.angle = canonicalNumber(snap.angle) as 1 | 2;
   if (snap.scheduledDay !== undefined) snap.scheduledDay = canonicalStamp(snap.scheduledDay);
@@ -623,19 +568,6 @@ export function cleanLiveSnapshot(snap: LiveSnapshot): LiveSnapshot {
     else delete snap.scheduledTime;
   }
   if (snap.venue !== undefined) snap.venue = clean(snap.venue);
-  if (snap.poll) {
-    snap.poll = {
-      ...snap.poll,
-      counts: snap.poll.counts.map((n) => canonicalNumber(n)),
-      startedAt: canonicalStamp(snap.poll.startedAt),
-      updatedAt: canonicalStamp(snap.poll.updatedAt),
-      ...(snap.poll.endedAt !== undefined ? { endedAt: canonicalStamp(snap.poll.endedAt) } : {}),
-      id: canonicalId(snap.poll.id),
-      question: clean(snap.poll.question),
-      options: snap.poll.options.map(clean),
-      status: canonicalEnum(String(snap.poll.status)) as 'open' | 'closed',
-    };
-  }
   if (snap.highlights) {
     snap.highlights = snap.highlights.map((h) => ({
       ...h,
