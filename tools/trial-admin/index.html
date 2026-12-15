@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex">
+    <title>Cricket with Moosa — Trial Admin</title>
+    <style>
+      * { box-sizing: border-box; }
+      body { margin: 0; background: #f2f3f8; color: #101b3a; font: 16px/1.5 system-ui, sans-serif; }
+      header { background: #101b3a; color: #fff; }
+      .bar { max-width: 42rem; margin: auto; padding: 12px 16px; display: flex; gap: 10px; align-items: center; }
+      .bar h1 { font-size: 1.05rem; margin: 0; flex: 1; }
+      .bar h1 span { color: #c9a227; }
+      .bar a { color: #fff; font-size: .85rem; font-weight: 700; }
+      main { max-width: 42rem; margin: auto; padding: 16px 12px 48px; }
+      .card { background: #fff; border: 1px solid #d9deec; border-radius: 16px; padding: 18px 16px; }
+      label { display: block; font-weight: 700; margin-top: 8px; font-size: .92rem; }
+      input { display: block; width: 100%; font: inherit; padding: 11px 12px; margin-top: 6px; border: 1px solid #a7aec2; border-radius: 10px; text-transform: uppercase; }
+      .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+      button { font: inherit; font-weight: 700; border-radius: 10px; padding: 12px 14px; border: 1px solid transparent; cursor: pointer; flex: 1; min-width: 8rem; }
+      button:disabled { opacity: .45; cursor: default; }
+      .navybtn { background: #101b3a; color: #fff; }
+      .redbtn { background: #b3072a; color: #fff; }
+      .ghost { background: #fff; border-color: #a7aec2; color: #101b3a; }
+      .status { min-height: 1.5em; font-size: .95rem; margin-top: 14px; white-space: pre-line; }
+      .status[data-error] { color: #a40d29; }
+      .small { font-size: .85rem; color: #5a6378; }
+    </style>
+  </head>
+  <body>
+    <header><div class="bar">
+      <h1>Cricket with Moosa <span>Trial Admin</span></h1>
+      <a href="../pro-admin/">Pro Admin</a>
+    </div></header>
+    <main>
+      <div class="card">
+        <p>Phone code likh kar us phone ka 3 din ka free trial dekhen, khatam karen, ya reset karen (reset ke baad wo phone dobara trial le sakta hai).</p>
+        <form id="trial">
+          <label>Phone code <small>(app ki Pro screen par hai, masalan AB12-CD34-EF)</small>
+            <input id="phone" autocomplete="off" placeholder="AB12-CD34-EF">
+          </label>
+          <div class="row">
+            <button class="navybtn" type="submit" value="check">Trial dekhen</button>
+            <button class="redbtn" type="submit" value="end">Trial khatam karen</button>
+            <button class="ghost" type="submit" value="reset">Trial reset karen</button>
+          </div>
+        </form>
+        <p class="status" id="status">Relays se connect ho raha hai…</p>
+        <p class="small">Ye page usi ek site ka hissa hai jahan Pro Admin hai. Koi secret ya token is page mein nahi hai — trial record relays par rehta hai, paid Pro ke codes Pro Admin se hi bante hain.</p>
+      </div>
+    </main>
+    <script type="module" src="./trial.js"></script>
+  </body>
+</html>

@@ -71,6 +71,10 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
    * recordings either way — capped so a marathon match cannot grow it without
    * bound; the cap is far beyond any replay window.
    */
+  @Volatile private var recordingProblem: String? = null
+  private fun unavailable(): String = recordingProblem ?: pendingRecordFailure
+    ?: if (cleanRecorder.currentPath() == null) "Recording has not started. Check camera preview and Instant replay."
+       else "Recording started but has no finished video samples yet."
   private val pieceHistory = ArrayList<Triple<String, Long, Long>>()
   private var replaySeconds = 0
   private var replayGeneration = 0
@@ -232,6 +236,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     // (the stash only fills when empty) and the eventual warning
     // carried no reason at all.
     val message = rawMessage.ifBlank { "recording failed to start" }
+    recordingProblem = "Recording start failed: $message"
     // A single-shot start (preview/live opening) racing a recovery loop
     // is part of that recovery, not a separate verdict: the loop thread
     // clears startFailureDeferred when its own attempt returns — which
@@ -295,10 +300,15 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     }
   }
 
+  // Camera2Base.stopRecord closes our MP4, then tears down its own
+  // encoders. The posted close callback can otherwise prepare a new
+  // piece while that second step is still releasing the same resources.
+  private val recordTransition = Any()
+
   private fun startRecording() {
     if (!startInFlight.compareAndSet(false, true)) return
     try {
-      startRecordingInner()
+      synchronized(recordTransition) { startRecordingInner() }
     } finally {
       startInFlight.set(false)
     }
@@ -335,7 +345,20 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
       recordPath = path
       // Throws with the native reason if the sole recording cannot start; the
       // catch below reports that as a recording failure, honestly.
-      camera.startRecord(path, null as RecordController.Listener?)
+      try {
+        camera.startRecord(path, null as RecordController.Listener?)
+      } catch (e: Exception) {
+        // RootEncoder starts the controller before its stream encoders.
+        // If the latter throw there is no watchdog yet. Close the orphan
+        // so its running flag cannot suppress every subsequent start.
+        val reason = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+        if (cleanRecorder.currentPath() == path) {
+          recordingProblem = "Recording start failed: $reason"
+          try { camera.stopRecord() } catch (_: Exception) {}
+          if (cleanRecorder.currentPath() == path) cleanRecorder.failPiece(reason, path)
+        }
+        throw IllegalStateException(reason, e)
+      }
       // Stamp the piece where its file timeline actually begins — after the
       // recording encoder was prepared and started inside startRecord.
       // Stamping before it shifted every cut later into the file by the
@@ -385,6 +408,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
       // while every screen still said recording.
       val watchdogPath = path
       val watchdogStart = recordStart
+      var bufferReported = false
       var lastFrames = -1L
       var lastFrameChangeAt = System.currentTimeMillis()
       lateinit var watchdogTick: Runnable
@@ -397,12 +421,15 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
         // successor as "produced no video frames".
         if (cleanRecorder.currentPath() != watchdogPath) return@Runnable
         val now = System.currentTimeMillis()
+        if (!bufferReported && frames > 1L && cleanRecorder.hasVideoSamples() && cleanRecorder.isMuxerStarted() && cleanRecorder.currentPath() == watchdogPath) {
+          try { onRecord(mapOf("state" to "buffering", "path" to watchdogPath, "at" to now.toDouble()))
+            bufferReported = true
+          } catch (_: Exception) {}
+        }
         if (frames == 0L && now - watchdogStart > 8_000) {
-          // No frames at all on the main lens while an ultra-wide exists:
-          // the main lens is dead (white preview) — move to the ultra-wide
-          // first, so the recovery piece records on the working lens
-          // instead of failing piece after piece on the dead one.
-          if (facing == CameraHelper.Facing.BACK && lens == "main" && ultrawideCameraId() != null) {
+          // A working lens can still have a stalled second encoder. Only
+          // attempt a lens rescue if the tap saw no camera input at all.
+          if (!cleanRecorder.hasInput() && facing == CameraHelper.Facing.BACK && lens == "main" && ultrawideCameraId() != null) {
             lensAutoFellBack = true
             // Restore the remembered effective zoom on the rescue lens,
             // like the lens-watch fallback does: the switch alone left
@@ -413,6 +440,10 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
               switchLensInternal("ultrawide")
               applyCameraControls()
             } catch (_: Exception) {}
+          }
+          if (!cleanRecorder.hasInput() && surfaceReady && replayPlayer == null) {
+            if (adVideoFilter != null) endAdVideo()
+            try { attachOverlay() } catch (_: Exception) {}
           }
           cleanRecorder.failPiece("recording encoder produced no video frames", watchdogPath)
           return@Runnable
@@ -469,11 +500,10 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     // already-degenerate case where no thread could be had.
     try {
       Thread {
-        val openPath = cleanRecorder.currentPath()
-        if (openPath != null && openPath != intendedPath) return@Thread
-        try {
-          camera.stopRecord()
-        } catch (_: Exception) {
+        synchronized(recordTransition) {
+          val openPath = cleanRecorder.currentPath()
+          if (openPath != null && openPath != intendedPath) return@Thread
+          try { camera.stopRecord() } catch (_: Exception) {}
         }
       }.start()
     } catch (_: Exception) {
@@ -532,6 +562,9 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     // which is why only the first replay used to play.
     if (!camera.isStreaming) prepared = false
     if (!usable) {
+      val state = if (pieceFile.exists()) "Recording file is empty." else "Recording file is missing."
+      recordingProblem = listOfNotNull(state, recordingProblem).joinToString(" ")
+
       // While failure recovery is restarting a fresh piece, this empty
       // piece is not yet a lost recording to warn about: the restart loop
       // warns once, honestly, only if recording cannot resume. Warning here
@@ -542,7 +575,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
       val recovering = failed || pendingRecordFailure != null || restartAfterRecordingFailure
       // Guarded like the started emit: the restart/replay tails below
       // own what happens next, and a dispatcher throw skipped them.
-      try { onRecord(mapOf("state" to "missing", "path" to path, "at" to end.toDouble(), "recovering" to recovering)) } catch (_: Exception) {}
+      try { onRecord(mapOf("state" to "missing", "message" to recordingProblem.orEmpty(), "path" to path, "at" to end.toDouble(), "recovering" to recovering)) } catch (_: Exception) {}
     } else {
       try { onRecord(mapOf("state" to "stopped", "path" to path, "at" to end.toDouble())) } catch (_: Exception) {}
       // Integrity check off the main thread: a piece that exists but has no
@@ -563,6 +596,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
           // Out of the history too, not just reported missing: left in,
           // its span counted a moment inside it as recorded and it held
           // a cap slot a real piece needed (see the empty-piece note).
+          if (recordingProblem == null) recordingProblem = "MP4 has no readable video samples (${pieceFile.length()} bytes)."
           synchronized(pieceHistory) { pieceHistory.removeAll { it.first == path } }
         }
         if (!ok && !released) {
@@ -573,7 +607,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
             // piece's unreadable file must not warn ahead of its recovery
             // (this check used to omit the flag entirely).
             val recovering = failed || pendingRecordFailure != null || restartAfterRecordingFailure
-            try { onRecord(mapOf("state" to "missing", "path" to path, "at" to end.toDouble(), "recovering" to recovering)) } catch (_: Exception) {}
+            try { onRecord(mapOf("state" to "missing", "message" to recordingProblem.orEmpty(), "path" to path, "at" to end.toDouble(), "recovering" to recovering)) } catch (_: Exception) {}
           } } catch (_: Exception) {}
         }
       }.start() } catch (_: Exception) {}
@@ -812,7 +846,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
   private var replayHow = ""
   private var replayColour = ""
   private var replayAccent = ""
-  /** When the moment happened (ms); the replay ends just before it, so its graphic is not in it. */
+  /** When the moment happened (ms); anchor cuts to this delivery even on repeats. */
   private var replayEndAt = 0L
 
   /** JSON {id, seconds, slow, endAt, label, colour, accent} from the app: replay a moment. */
@@ -939,7 +973,10 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     // predecessor's close did not match, the successor runs on) and the
     // watchdog failed it 20 s later. No open piece = cut from history.
     val recordingPath = cleanRecorder.currentPath()
-    if (!camera.isRecording || recordingPath == null) {
+    // Recut a completed moment without interrupting the next delivery.
+    val savedMoment = replayEndAt > 0 && replayEndAt < cleanRecorder.pieceStartMs() &&
+      synchronized(pieceHistory) { ReplayTiming.holder(pieceHistory, replayEndAt) != null }
+    if (!camera.isRecording || recordingPath == null || savedMoment) {
       // Not recording right now is not "no replay": a finished piece from
       // earlier in the match still holds the moment (recording restarted,
       // live just ended, record toggled off). Cut from history, and get
@@ -947,7 +984,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
       val hasHistory = synchronized(pieceHistory) { pieceHistory.isNotEmpty() }
       if (!hasHistory) {
         // Truly impossible: nothing has been recorded yet on this screen.
-        try { onReplay(mapOf("state" to "failed", "message" to "Nothing recorded yet — give the recording a few seconds, then tap Replay.")) } catch (_: Exception) {}
+        try { onReplay(mapOf("state" to "failed", "message" to unavailable())) } catch (_: Exception) {}
         return
       }
       if (adVideoFilter != null || lastAdVideoId.isNotEmpty()) endAdVideo()
@@ -957,7 +994,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
       // so an emit throw here wedged every later replay for good.
       try { onReplay(mapOf("state" to "preparing")) } catch (_: Exception) {}
       armReplayWatchdog(replayGeneration, 20_000)
-      if (recordOn && (recordOnly || wantLive)) restartRecording(15)
+      if (!savedMoment && recordOn && (recordOnly || wantLive)) restartRecording(15)
       val generation = replayGeneration
       val secs = seconds.coerceIn(3, 30)
       noteReplayCut(secs, generation)
@@ -982,14 +1019,29 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     val stopGeneration = replayGeneration
     val stopSeconds = replaySeconds
     val stopThread = Thread {
+      // A tap during encoder warm-up used to close the first MP4 before
+      // its first keyframe. Wait off the UI thread, bounded even on a
+      // broken camera. A cancelled ask must not rotate a later piece.
+      val deadline = android.os.SystemClock.elapsedRealtime() + 2_000L
+      while (cleanRecorder.currentPath() == recordingPath &&
+        (cleanRecorder.videoFrames < 2L || System.currentTimeMillis() - cleanRecorder.pieceStartMs() < 1_000L) &&
+        android.os.SystemClock.elapsedRealtime() < deadline && stopGeneration == replayGeneration) {
+        try { Thread.sleep(50) } catch (_: InterruptedException) { break }
+      }
       // Bound to the awaited piece: if it already closed (failure, a
       // toggle stop) and a successor is recording, pieceClosed cuts
       // this replay from the awaited piece — stopping here would kill
       // the successor instead. No piece open is the same already-closed
       // case; the restart pieceClosed armed must not be torn down.
-      if (cleanRecorder.currentPath() != recordingPath) return@Thread
       try {
-        camera.stopRecord()
+        synchronized(recordTransition) {
+          if (cleanRecorder.currentPath() != recordingPath) return@Thread
+          if (stopGeneration != replayGeneration) {
+            restartAfterReplayCancel = false
+            return@Thread
+          }
+          camera.stopRecord()
+        }
       } catch (e: Exception) {
         // The piece would not close: cut from the finished pieces instead
         // of failing the replay outright. Only with no history at all is
@@ -1003,7 +1055,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
             noteReplayCut(stopSeconds, stopGeneration)
             spawnReplayCut(stopSeconds, stopGeneration, replayEndAt)
           } else {
-            endReplay("Nothing recorded yet — give the recording a few seconds, then tap Replay.")
+            endReplay(unavailable())
           }
         }
         // replaySeconds/awaitingReplayPiece stay claimed until this
@@ -1030,7 +1082,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
               noteReplayCut(stopSeconds, stopGeneration)
               spawnReplayCut(stopSeconds, stopGeneration, replayEndAt)
             } else {
-              endReplay("Nothing recorded yet — give the recording a few seconds, then tap Replay.")
+              endReplay(unavailable())
             }
           }
         }
@@ -1156,7 +1208,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
       spawnReplayCut(secs, generation, replayEndAt)
       return
     }
-    endReplay(message)
+    endReplay("Replay player failed: $message")
   }
 
   /** Stops the replay's own file-audio feed (never an ad's or a graphic
@@ -1318,40 +1370,13 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     }
   }
 
-  /** What the scorer is told when a replay cannot be made: plain words for the
-   *  recording-not-ready cases (the raw one was "Failed to instantiate extractor."). */
   private fun replayFailureMessage(e: Exception): String {
-    val raw = e.message ?: ""
-    val notReady = raw == replayNotReady ||
-      raw.contains("extractor", ignoreCase = true) ||
-      raw.contains("recording not found", ignoreCase = true) ||
-      raw.contains("no video", ignoreCase = true) ||
-      raw.contains("nothing in those moments", ignoreCase = true) ||
-      raw.contains("nothing recorded", ignoreCase = true)
-    return if (notReady) {
-      "The replay is not ready yet — give it a few seconds and tap Replay again."
-    } else {
-      raw.ifBlank { "The replay could not be made." }
-    }
+    val reason = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+    return if (reason == replayNotReady) "Replay cut failed: no playable video in the requested interval."
+      else "Replay cut failed: $reason"
   }
 
-  /**
-   * Cuts the replay window and plays it, with a fallback ladder so one bad
-   * piece/file/stage never fails the replay (FAISAL, 2026-12-14: 100%,
-   * however many times):
-   *  1. the moment's whole window, across every piece it spans;
-   *  2. the same again after a breath, waiting longer for a piece whose
-   *     muxer is still finishing;
-   *  3. only the piece holding the moment's end (pieces at different
-   *     encoder settings cannot join, but that piece holds the shot);
-   *  4. a shorter window ending at the moment;
-   *  5. the latest seconds as a plain REPLAY (the moment's own span is
-   *     unreadable/gone, but the recording itself still shows).
-   * Every attempt writes a fresh temp file and verifies it is readable
-   * before playing, so a corrupt cache file is deleted and re-cut, never
-   * handed to the player. Plain failure only when nothing recorded can
-   * be read at all.
-   */
+  /** Retry shorter cuts only around the requested play. Never substitute a later delivery. */
   private fun cutAndPlay(seconds: Int, generation: Int, endAt: Long) {
     // endAt is a snapshot taken on the main thread: this cut runs on a
     // background thread, and a Hide + fresh ask in the meantime rewrites
@@ -1384,52 +1409,36 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
       } catch (_: Exception) {
       }
       val history = synchronized(pieceHistory) { ArrayList(pieceHistory) }
-      val piece = history.lastOrNull() ?: throw IllegalStateException("no recording")
-      // A moment older than every retained piece cannot be shown honestly
-      // with its SIX/FOUR/WICKET label over different action: fall back to
-      // the latest seconds as a plain REPLAY.
+      val piece = history.lastOrNull() ?: throw IllegalStateException(unavailable())
       val earliest = history.first().second
-      // A moment that fell in a recording gap (or after recording had
-      // stopped) was not recorded: the action either side of it must not
-      // play under its SIX/WICKET label. A moment within a breath after
-      // a piece's last frame still counts — that is the restart gap
-      // between pieces, and the shot is in the piece that just closed.
-      val momentRecorded = endAt <= 0L || history.any {
-        endAt >= it.second && endAt <= it.third + 2_500
-      }
-      val staleMoment = (endAt in 1 until earliest) || !momentRecorded
-      // The window ends just before the ball was scored, wherever in the
-      // retained pieces that moment sits — a wicket taken during a sponsor
-      // ad, then replayed minutes and several pieces later, still ends at
-      // the wicket, not at the latest action. A moment scored just after
-      // the newest piece's last frame (during the restart gap) ends at
-      // that frame: the shot itself is in the piece.
-      var end = if (endAt in earliest..piece.third) endAt - 400 else piece.third
+      val target = if (endAt > 0L) endAt else piece.third
+      // Allow a small encoder tail at a live tap. Include the event itself:
+      // the clean camera feed contains no graphic to trim away.
+      val holder = ReplayTiming.holder(history, target)
+        ?: throw IllegalStateException(recordingProblem ?: "This moment falls outside the saved camera footage.")
+      var end = ReplayTiming.end(holder, target)
       var start = end - seconds * 1000L
       // A moment near the recording's start: extend forward (never past a
       // few seconds after the ball) so the clip is watchable, not a sliver
       // the player rejects.
       if (end - start < 3_000 || start < earliest) {
-        val forwardCap = if (endAt in earliest..piece.third) minOf(piece.third, endAt + 4_000) else piece.third
+        val forwardCap = minOf(holder.third, target + 3_000L)
         end = maxOf(end, minOf(forwardCap, maxOf(start, earliest) + 3_000))
         start = minOf(start, end - 1_000)
       }
-      val holder = history.lastOrNull { end > it.second && end <= it.third } ?: piece
-      // (start, end, waitMs, plainLabel)
-      val attempts = ArrayList<Triple<Pair<Long, Long>, Long, Boolean>>()
-      fun addAttempt(a: Long, b: Long, waitMs: Long, plain: Boolean) {
+      val attempts = ArrayList<Pair<Pair<Long, Long>, Long>>()
+      fun addAttempt(a: Long, b: Long, waitMs: Long) {
         if (b - a < 400) return
         if (attempts.none { it.first.first == a && it.first.second == b && it.second == waitMs }) {
-          attempts.add(Triple(Pair(a, b), waitMs, plain))
+          attempts.add(Pair(a, b) to waitMs)
         }
       }
-      addAttempt(start, end, 2_500, staleMoment)
-      addAttempt(start, end, 4_500, staleMoment)
-      addAttempt(maxOf(start, holder.second), minOf(end, holder.third), 2_500, staleMoment)
-      addAttempt(end - 5_000, end, 2_500, staleMoment)
-      addAttempt(piece.third - seconds * 1000L, piece.third, 2_500, true)
+      addAttempt(start, end, 2_500)
+      addAttempt(start, end, 4_500)
+      addAttempt(maxOf(start, holder.second), minOf(end, holder.third), 2_500)
+      addAttempt(end - 5_000, end, 2_500)
       var attemptNo = 0
-      for ((window, waitMs, plain) in attempts) {
+      for ((window, waitMs) in attempts) {
         attemptNo++
         if (generation != replayGeneration) return
         // The duplicate full-window attempt is the wait-and-retry: give a
@@ -1443,6 +1452,15 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
         }
         val overlapping = history.filter { it.third > window.first && it.second < window.second }
         val pieces = readablePieces(overlapping, waitMs)
+        if (holder !in pieces) {
+          val file = java.io.File(holder.first)
+          lastError = IllegalStateException(when {
+            !file.exists() -> "Recording file is missing."
+            file.length() == 0L -> "Recording file is empty."
+            else -> recordingProblem ?: "Android could not read the MP4 video track."
+          })
+          continue
+        }
         val parts = sourceParts(window.first, window.second, pieces)
         if (parts.isEmpty()) {
           lastError = IllegalStateException(replayNotReady)
@@ -1453,7 +1471,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
           "replay-$generation-$attemptNo-${System.nanoTime()}.mp4",
         ).absolutePath
         try {
-          Highlights.makeMany(parts, out)
+          Highlights.makeReplay(parts, out, holder.first, target - holder.second)
           // Verify before playing: a cut that produced an unreadable or
           // near-empty file is a failed attempt, not a replay.
           val outFile = java.io.File(out)
@@ -1470,15 +1488,6 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
         }
         val showCut = Runnable {
           if (generation == replayGeneration) {
-            if (plain) {
-              // The moment's own span could not be cut (or is stale); the
-              // latest seconds play under a plain REPLAY, never under its
-              // SIX/WICKET label. Applied here, on main, only while this
-              // generation still owns the showing.
-              replayLabel = "REPLAY"
-              replayHow = ""
-              replaySub = ""
-            }
             replayTempPath = out
             play(out, generation)
           } else {
@@ -1631,6 +1640,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
                   } catch (_: Exception) {
                   }
                 }
+                repaint()
                 ready.start()
                 // The replay's sound failing is told, like an ad's: a
                 // recording whose audio track exists but cannot be
@@ -1770,6 +1780,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     try { repaint() } catch (_: Exception) {}
     // Guarded like the record emits: a dispatcher throw here skipped
     // the queued ask's drain and lost it.
+    if (failure != null) try { android.util.Log.w("MoosaReplay", failure) } catch (_: Exception) {}
     try {
       if (failure == null) onReplay(mapOf("state" to "ended"))
       else onReplay(mapOf("state" to "failed", "message" to failure))
@@ -2176,6 +2187,27 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     }
   }
 
+  private fun watchAdProgress(generation: Int, player: MediaPlayer) {
+    var position = -1
+    var lastProgress = android.os.SystemClock.elapsedRealtime()
+    val check = object : Runnable {
+      override fun run() {
+        if (released || generation != adVideoGeneration || player !== adVideoPlayer) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        val next = try { player.currentPosition } catch (_: Exception) { -1 }
+        if (next > position) {
+          lastProgress = now
+          position = next
+        } else if (now - lastProgress >= 6_000) {
+          endAdVideo()
+          return
+        }
+        try { main.postDelayed(this, 2_000) } catch (_: Exception) {}
+      }
+    }
+    try { main.postDelayed(check, 2_000) } catch (_: Exception) {}
+  }
+
   private fun startAdVideo(uri: String) {
     endAdVideo(notify = false)
     val generation = adVideoGeneration
@@ -2200,6 +2232,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
                   try { existing.setSurface(surface) } finally { try { surface.release() } catch (_: Exception) {} }
                   adTexture = texture
                 } catch (_: Exception) {
+                  endAdVideo()
                 }
               }
               return@postMainOrInline
@@ -2269,6 +2302,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
                   // reel's long bound, never an arbitrary cut).
                   var adDurationMs = try { player.duration.toLong() } catch (_: Exception) { -1L }
                   if (adDurationMs <= 0) adDurationMs = Highlights.durationMs(path)
+                  watchAdProgress(generation, player)
                   armAdWatchdog(
                     generation,
                     if (adDurationMs > 0) adDurationMs + 10_000 else 900_000L,
@@ -2486,7 +2520,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
         // the camera was busy) left the index past the end, and every
         // later pinch crossing then failed without trying a lens at all.
         ultraCandidateIndex = 0
-        if (!openUltrawideCandidate()) throw Exception("no other back lens on this phone")
+        if (!openUltrawideCandidate()) openMainAtUltraZoom()
       } else {
         openMainLens()
       }
@@ -2790,6 +2824,8 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     // stream picture is discarded by the record controller, never muxed.
     camera.setRecordController(cleanOnlyRecorder)
     cleanRecorder.onPieceClosed = { path, start, end, failed ->
+      recordingProblem = cleanRecorder.lastCloseError
+      recordingProblem?.let { android.util.Log.w("MoosaReplay", "Piece closed: $it") }
       // pieceClosed owns the restart/replay tails: a post throw lost
       // them (recording dead, replay wedged). Inline only degenerate.
       try {
@@ -2868,6 +2904,13 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     }
     // A file's own sound (ad video, replay) reaches the stream through the mic path — see FileAudioFeed.
     camera.setCustomAudioEffect(fileAudio.effect)
+    // Whooshes/horn decoded into memory now, so a graphic's sound has no
+    // decoder spin-up delay when it is shown or hidden mid-live.
+    Thread({
+      fileAudio.preloadClip(context.assets, "whoosh-in.wav", WHOOSH_GAIN)
+      fileAudio.preloadClip(context.assets, "whoosh-out.wav", WHOOSH_GAIN)
+      fileAudio.preloadClip(context.assets, "horn.wav", 1f)
+    }, "clip-preload").start()
     // …but never the clean recording: while file audio replaces the mic on
     // the stream, the clean file drops those frames, so a replay/highlight
     // of action an ad covered carries neither the ad's picture nor its sound.
@@ -3063,7 +3106,12 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
 
   private fun checker(index: Int) = object : ConnectChecker {
     override fun onConnectionStarted(url: String) = emit("connecting", index, null)
-    override fun onConnectionSuccess() = emit("live", index, null)
+    override fun onConnectionSuccess() {
+      if (!released && wantLive) {
+        try { camera.requestKeyFrame() } catch (_: Exception) {}
+        emit("live", index, null)
+      }
+    }
     override fun onConnectionFailed(reason: String) {
       // Weak signal on the ground is normal: keep retrying while the scorer wants to be live.
       // Guarded like the watchdog's retry: a throw here escaped into the
@@ -3417,7 +3465,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
    *  selected, white screen, "camera could not start", recording empty).
    *  Pedro's openPhysicalCamera(id) is the right door: it keeps the logical
    *  camera open and pins its stream to that physical lens. */
-  private var physicalLensIds: Set<String> = emptySet()
+  private var physicalParents: Map<String, String> = emptyMap()
   /** A physical lens is currently pinned; returning to Main must unpin it
    *  (switchCamera(mainId) alone reopens the logical camera with the
    *  physical pin still set, so "Main" kept showing the ultra-wide). */
@@ -3464,9 +3512,10 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
           android.hardware.camera2.CameraCharacteristics.LENS_FACING_BACK
       val backIds = manager.cameraIdList.filter { isBack(it) }
       val mainId = backIds.firstOrNull()
+      val parents = mutableMapOf<String, String>()
       val physical = if (android.os.Build.VERSION.SDK_INT >= 28) {
         backIds.flatMap { id ->
-          try { manager.getCameraCharacteristics(id).physicalCameraIds.toList() } catch (_: Exception) { emptyList() }
+          try { manager.getCameraCharacteristics(id).physicalCameraIds.onEach { parents.putIfAbsent(it, id) }.toList() } catch (_: Exception) { emptyList() }
         }
       } else emptyList()
       // The main lens reference: among physical lenses the main one has the
@@ -3488,7 +3537,8 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
       if (best?.second != null && mainFocal != null && mainFocal > 0f) {
         ultraRatio = (best.second!! / mainFocal).coerceIn(0.4f, 0.85f)
       }
-      physicalLensIds = physical.toSet()
+      // Public IDs can be opened directly even with a broken main sensor.
+      physicalParents = parents.filterKeys { it !in backIds }
       ordered.map { it.first }
     } catch (_: Exception) { emptyList() }
     // Only a found list is cached: an empty one may be a transient
@@ -3512,20 +3562,21 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     while (ultraCandidateIndex < ids.size) {
       val id = ids[ultraCandidateIndex]
       try {
-        if (id in physicalLensIds) {
-          // Physical lens: pin it on the logical camera Pedro already has
-          // open (openPhysicalCamera reopens that logical camera with the
-          // pin). Direct switchCamera(physicalId) is the white screen.
-          if (!camera.isOnPreview) {
-            val mainId = mainCameraId()
-            if (mainId != null) camera.startPreview(mainId, size.first, size.second, CameraHelper.getCameraOrientation(context))
-            else camera.startPreview(CameraHelper.Facing.BACK, size.first, size.second, CameraHelper.getCameraOrientation(context))
-          }
+        val parent = physicalParents[id]
+        val device = parent ?: id
+        if (physicalPinned && (parent == null || camera.currentCameraId != device)) {
+          camera.openPhysicalCamera(null)
+          physicalPinned = false
+        }
+        if (!camera.isOnPreview) {
+          // switchCamera(id) alone only sets an ID before preview.
+          camera.startPreview(device, size.first, size.second, CameraHelper.getCameraOrientation(context))
+        } else if (camera.currentCameraId != device) {
+          camera.switchCamera(device)
+        }
+        if (parent != null) {
           camera.openPhysicalCamera(id)
           physicalPinned = true
-        } else {
-          camera.switchCamera(id)
-          physicalPinned = false
         }
         return true
       } catch (_: Exception) {
@@ -3538,15 +3589,15 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
   /** Back to the plain main lens, unpinning any physical lens first. */
   private fun openMainLens() {
     if (physicalPinned) {
-      // Empty pin + reopen of the current logical camera = its main lens.
+      // Android uses null to clear a physical camera selection.
       // The pin is only forgotten once the unpin actually happened: a
       // throw here left the camera still pinned to the ultra-wide while
       // physicalPinned read false, so the next "Main" took the plain
       // switchCamera path and reopened the logical camera with the pin
       // still set — Main kept showing the ultra-wide.
-      camera.openPhysicalCamera("")
+      camera.openPhysicalCamera(null)
       physicalPinned = false
-      return
+      if (camera.currentCameraId == mainCameraId()) return
     }
     val id = mainCameraId()
     if (id != null) camera.switchCamera(id) else camera.switchCamera()
@@ -3562,7 +3613,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
   private fun unpinPhysicalIfMain() {
     if (facing != CameraHelper.Facing.BACK || lens != "main" || !physicalPinned) return
     try {
-      camera.openPhysicalCamera("")
+      camera.openPhysicalCamera(null)
       physicalPinned = false
     } catch (_: Exception) {
     }
@@ -3582,9 +3633,8 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     openMainLens()
     lens = "main"
     lensAutoFellBack = true
-    try { camera.setOpticalZoom(ultraRatio) } catch (_: Exception) {
-      try { camera.setZoom(ultraRatio) } catch (_: Exception) {}
-    }
+    // setOpticalZoom expects a focal length in mm, not a zoom ratio.
+    backZoom = ultraRatio
     applyCameraControls()
     // Guarded like switchLensInternal: an attach throw here skipped
     // the lens/preview emits and the recording restart below, leaving
@@ -3744,7 +3794,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
       var switched = false
       try {
         if (lens == "ultrawide") {
-          if (!openUltrawideCandidate()) throw Exception("no other back lens on this phone")
+          if (!openUltrawideCandidate()) openMainAtUltraZoom()
         } else {
           openMainLens()
         }
@@ -3795,13 +3845,17 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     if (camera.isOnPreview) {
       var flipped = false
       try {
+        if (next == CameraHelper.Facing.FRONT && physicalPinned) {
+          camera.openPhysicalCamera(null)
+          physicalPinned = false
+        }
         if (facing == CameraHelper.Facing.BACK && lens == "ultrawide" && ultrawideCandidateIds().isNotEmpty()) {
           ultraCandidateIndex = 0
           if (!openUltrawideCandidate()) {
             // Flipped back to the plain back camera, not the ultra-wide:
             // claim main, or zoom maths and the persisted lens choice
             // describe a lens that is not open.
-            camera.switchCamera()
+            openMainLens()
             lens = "main"
             emitLens()
           }
@@ -3915,7 +3969,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     // truck never talks over them.
     if (laneKind == "truck" && !laneHornFired && now - laneStartedAt >= TRUCK_HORN_AT_MS) {
       laneHornFired = true
-      playStreamClip("horn.wav")
+      playStreamClip("horn.wav", 1f)
     }
     // Rotating facts exist only in the native painter's own bar, and their
     // window changes every four seconds (ScorePainter.rotFacts). With the
@@ -4137,7 +4191,9 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     val arriving = name.isNotEmpty()
     graphicOnAir = name
     if (!graphicSoundsOn) return
-    playStreamClip(if (arriving) "whoosh-in.wav" else "whoosh-out.wav")
+    // Light whoosh (FAISAL, 2026-12-15): well under the mic, and from
+    // memory so it lands with the graphic, not after it.
+    playStreamClip(if (arriving) "whoosh-in.wav" else "whoosh-out.wav", WHOOSH_GAIN)
   }
 
   /**
@@ -4146,8 +4202,23 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
    * when the clip plays out; if an ad or replay already owns the feed, the clip
    * is skipped — a one-shot sound never talks over them.
    */
-  private fun playStreamClip(asset: String) {
+  private fun playStreamClip(asset: String, gain: Float) {
     if (fileAudio.isActive) return
+    // Preloaded clips play instantly; the decode path is only a fallback
+    // for a clip that could not be preloaded.
+    val instant = try {
+      fileAudio.playClip(asset, gain, onEnded = {
+        postMainOrInline {
+          if (!released) applyMic()
+        }
+      })
+    } catch (e: Exception) {
+      false
+    }
+    if (instant) {
+      applyMic()
+      return
+    }
     val started = try {
       fileAudio.startAsset(context.assets, asset, onEnded = {
         postMainOrInline {
@@ -4448,7 +4519,11 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
       // picture — never drop it for the painter's bar, or two different
       // scoreboards swap/double during the animation (FAISAL, 2026-12-15).
       // Only a frame-owning graphic/ad/replay suppresses the lane.
-      back.paint(model, celebration, overlayBitmap, stinger, moment, showConnectionBreak, bowlerT, if (frameOwned) -1f else flipT, if (frameOwned) null else lane, bugBitmap, bugCorner, teamLogoBitmap, opponentLogoBitmap)
+      // Keep only the entry/exit wipe above a replay. This also masks
+      // app-captured graphics and sponsor bugs arriving during playback.
+      if (replayPlayer != null) {
+        back.paint(null, null, stinger = stinger, moment = moment)
+      } else back.paint(model, celebration, overlayBitmap, stinger, moment, showConnectionBreak, bowlerT, if (frameOwned) -1f else flipT, if (frameOwned) null else lane, bugBitmap, bugCorner, teamLogoBitmap, opponentLogoBitmap)
       overlayFilter.setImage(back.bitmap)
       front = 1 - front
     } catch (_: Exception) {
@@ -4548,7 +4623,10 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
       painters = arrayOf(ScorePainter(pw, ph, k), ScorePainter(pw, ph, k))
     }
     for (p in painters) p.barScale = barScale
-    prepared = video && camera.prepareAudio(128 * 1024, 44100, true)
+    val canUseMic = context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+      android.content.pm.PackageManager.PERMISSION_GRANTED
+    val audioReady = video && canUseMic && try { camera.prepareAudio(128 * 1024, 44100, true) } catch (_: Exception) { false }
+    prepared = video && (audioReady || !micOn)
     if (prepared) applyMic()
     // New painters start blank: draw the scoreboard into them again.
     if (prepared && camera.isOnPreview) repaint()
@@ -4566,7 +4644,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     if (!surfaceReady || camera.isOnPreview) return
     if (!prepare()) return
     try {
-      if (facing == CameraHelper.Facing.BACK && lens == "ultrawide" && ultrawideCandidateIds().isNotEmpty()) {
+      if (facing == CameraHelper.Facing.BACK && lens == "ultrawide") {
         // Fresh preview, fresh candidate walk (see switchLensInternal).
         ultraCandidateIndex = 0
         // Try each ultra-wide candidate through its correct door; a
@@ -4575,6 +4653,8 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
         // start" with a white preview (FAISAL 2026-12-14 23:58).
         if (!openUltrawideCandidate()) {
           lens = "main"
+          lensAutoFellBack = true
+          backZoom = ultraRatio
           // A physical candidate opens the main preview first and pins
           // second: when every pin then threw, that main preview is
           // already running, and starting it again threw "camera could
@@ -4788,7 +4868,9 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
       surfaceWasDestroyed = false
       // Screen back on while live: show the picture again without touching the stream.
       try {
+        if (adVideoFilter != null) endAdVideo()
         camera.replaceView(glView)
+        try { camera.requestKeyFrame() } catch (_: Exception) {}
         try { attachOverlay() } catch (_: Exception) {}
         // The picture reopened on a fresh GL surface: judge it like
         // every other lens open. A lens drawing white after the
@@ -4816,6 +4898,12 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
   override fun surfaceDestroyed(holder: SurfaceHolder) {
     surfaceReady = false
     surfaceWasDestroyed = true
+    // Never reuse a decoder bound to a destroyed SurfaceTexture. Keep the
+    // live transport, mic and clean camera running on the background GL view.
+    if (!released && adVideoFilter != null) {
+      lastAdVideoId = ""
+      endAdVideo()
+    }
     // Guarded like the same read below: a getter throw here escaped
     // the surface callback and skipped the whole stop-cleanly tail
     // (stopLive/stopRecording/stopPreview/prepared=false). Unknown
@@ -4824,6 +4912,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
       // Screen off or app in the background while live: keep streaming off-screen.
       try {
         camera.replaceView(context)
+        try { camera.requestKeyFrame() } catch (_: Exception) {}
         // Guarded apart from the move (the surfaceChanged return
         // already did): an attach throw after the off-screen move
         // had succeeded fell through and stopped the live it was
@@ -4906,6 +4995,8 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     const val TRUCK_LANE_MS = 5200L
     /** When the parked truck honks: the moment its roll-in ends (0.34 of the journey). */
     const val TRUCK_HORN_AT_MS = 1768L
+    /** Graphic whoosh volume: light, under the mic (FAISAL, 2026-12-15). */
+    const val WHOOSH_GAIN = 0.35f
   }
 }
 

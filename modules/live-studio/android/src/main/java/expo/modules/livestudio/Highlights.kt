@@ -434,7 +434,16 @@ object Highlights {
     throw last ?: IllegalStateException("recording not found")
   }
 
-  private fun makeManyOnce(parts: List<Pair<String, List<Pair<Long, Long>>>>, output: String): String {
+  // Match highlights can skip incompatible inputs. A live replay must
+  // contain the requested ball, even if another piece is much longer.
+  fun makeReplay(parts: List<Pair<String, List<Pair<Long, Long>>>>, output: String, path: String, atMs: Long) =
+    makeManyOnce(parts, output, path to atMs)
+
+  private fun makeManyOnce(
+    parts: List<Pair<String, List<Pair<Long, Long>>>>,
+    output: String,
+    requiredMoment: Pair<String, Long>? = null,
+  ): String {
     requireOutputNotPiece(parts, output)
     // Only files an extractor can actually open: a piece that is still being
     // finished (or never got frames) exists on disk but cannot be read, and one
@@ -505,7 +514,10 @@ object Highlights {
       fun groupFootage(rep: MediaFormat, candidates: Array<MediaFormat?>, amounts: List<Long>): Long =
         candidates.indices.sumOf { if (candidates[it]?.let { f -> compatible(rep, f) } == true) amounts[it] else 0L }
       var soleSegment: Pair<Int, Int>? = null
-      val videoSource = usable.indices.filter { videoFormats[it] != null }
+      var momentWritten = requiredMoment == null
+      val videoSource = usable.indices.filter {
+        videoFormats[it] != null && (requiredMoment == null || usable[it].first == requiredMoment.first)
+      }
         .maxWithOrNull(compareBy({ groupFootage(videoFormats[it]!!, videoFormats, footage) }, { footage[it] }))
       if (videoSource != null) {
         val f = videoFormats[videoSource]!!
@@ -953,6 +965,8 @@ object Highlights {
                 info.presentationTimeUs = pts
                 info.flags = if (isSync) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
                 muxer.writeSampleData(dst, buf, info)
+                if (isVideo && requiredMoment != null && input == requiredMoment.first &&
+                  kotlin.math.abs(t / 1000L - requiredMoment.second) <= ReplayTiming.TAIL_MS) momentWritten = true
                 lastPts[dst] = pts
                 wrote = true
                 segWrote = true
@@ -981,6 +995,7 @@ object Highlights {
       try { muxer.release() } catch (_: Exception) {}
       released = true
       require(wrote) { "nothing in those moments" }
+      require(momentWritten) { "No video sample near the requested play." }
       // Verify the joined file before handing it to a player/share sheet:
       // a corrupt join must trigger the caller's fallback/rejoin, never be
       // reused from cache as if it were the video.

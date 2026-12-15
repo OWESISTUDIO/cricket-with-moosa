@@ -124,6 +124,29 @@ class CleanRecorder {
   private val muxerLock = Any()
   private var videoTrack = -1
   private var audioTrack = -1
+  @Volatile private var writtenVideo = 0L
+  @Volatile private var submitted = 0L
+  @Volatile private var reduceLoad = false
+
+  fun hasVideoSamples() = writtenVideo >= 2L
+  fun tapSubmitted(encoder: VideoEncoder) {
+    if (activeEncoder === encoder) submitted++
+  }
+  fun hasInput() = submitted > 0L || tapFailure != null
+
+  @Volatile private var tapFailure: String? = null
+  @Volatile var lastCloseError: String? = null
+    private set
+
+  fun noteTapFailure(encoder: VideoEncoder, reason: String) {
+    if (encoder === activeEncoder) tapFailure = reason
+  }
+
+  private fun videoWritten() {
+    writtenVideo++
+    consecutiveVideoWriteFailures = 0
+    tapFailure = null
+  }
   @Volatile
   private var muxerStarted = false
   private val pendingSamples = ArrayList<Triple<Boolean, ByteArray, MediaCodec.BufferInfo>>()
@@ -180,6 +203,10 @@ class CleanRecorder {
               bi.set(0, info.size, info.presentationTimeUs, info.flags)
               pendingSamples.add(Triple(isAudio, copy, bi))
               pendingBytes += info.size
+              if (isAudio && videoTrack >= 0 && audioFormat != null) {
+                failure = startMuxerLocked()
+                if (failure != null) failurePath = activePath
+              }
               accepted = true
             } catch (e: Exception) {
               if (!isAudio && ++consecutiveVideoWriteFailures >= 30) {
@@ -194,8 +221,8 @@ class CleanRecorder {
             dup.position(info.offset); dup.limit(info.offset + info.size)
             val bi = MediaCodec.BufferInfo()
             bi.set(0, info.size, info.presentationTimeUs, info.flags)
-            m.writeSampleData(track, dup, bi)
-            if (!isAudio) consecutiveVideoWriteFailures = 0
+            m.writeSampleData(track, dup.slice(), bi)
+            if (!isAudio) videoWritten()
             accepted = true
           } catch (e: Exception) {
             if (!isAudio && ++consecutiveVideoWriteFailures >= 30) {
@@ -223,6 +250,11 @@ class CleanRecorder {
     val m = muxer ?: return null
     if (muxerStarted || videoTrack < 0) return null
     return try {
+      // A format alone does not guarantee any AAC packets (muted mic,
+      // file audio suppressed). An empty track can break MP4 finalization.
+      if (audioWanted && pendingSamples.any { it.first }) {
+        audioFormat?.let { try { audioTrack = m.addTrack(it) } catch (_: Exception) { audioTrack = -1 } }
+      }
       m.start()
       muxerStarted = true
       val pending = ArrayList(pendingSamples)
@@ -232,7 +264,7 @@ class CleanRecorder {
         if (track >= 0 && (bi.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
           try {
             m.writeSampleData(track, ByteBuffer.wrap(bytes), bi)
-            if (!isAudio) consecutiveVideoWriteFailures = 0
+            if (!isAudio) videoWritten()
           } catch (e: Exception) {
             if (!isAudio && ++consecutiveVideoWriteFailures >= 30) {
               return "recording could not be written (storage full?): ${e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName}"
@@ -572,9 +604,9 @@ class CleanRecorder {
         clearPendingLocked()
         // Audio joins only if its format is already known; never wait for
         // it beyond the grace after the video format (see above).
-        if (audioWanted) {
-          audioFormat?.let { try { audioTrack = m.addTrack(it) } catch (_: Exception) { audioTrack = -1 } }
-        }
+        submitted = 0L
+        writtenVideo = 0L
+        tapFailure = null
       }
       // Full stream quality first: this is the only local recording. It is still
       // a second hardware video encoder beside the stream encoder, which weaker
@@ -597,6 +629,12 @@ class CleanRecorder {
         // fallback for a phone that refuses a second 60 fps encoder, and
         // distinct-by-size alone silently dropped it.
         .distinctBy { it.first }
+        // Some codecs accept configure/start but produce no output with
+        // the stream encoder and sponsor decoder running simultaneously.
+        .let { rungs ->
+          if (!reduceLoad) rungs
+          else rungs.filter { it.first.first <= 960 && it.first.third <= 30 }.ifEmpty { rungs.takeLast(1) }
+        }
       // pendingBitrate is NOT cleared here: a thermal step stashed
       // since configure() belongs to this piece (see starting).
       pieceBitrate = 0
@@ -704,7 +742,17 @@ class CleanRecorder {
         if (!muxerStarted && videoTrack >= 0 && pendingSamples.isNotEmpty()) {
           failure = startMuxerLocked()
         }
-        try { if (muxerStarted) muxer?.stop() } catch (_: Exception) {}
+        try { if (muxerStarted) muxer?.stop() } catch (e: Exception) {
+          failure = "MP4 finalize failed: ${e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName}"
+        }
+        lastCloseError = when {
+          writtenVideo == 0L -> tapFailure ?: failure ?: when {
+            videoTrack < 0 -> "Encoder returned no video format or frames."
+            videoFrames == 0L -> "Encoder produced no video frames."
+            else -> "MP4 writer saved zero video samples ($videoFrames received)."
+          }
+          else -> failure
+        }
         try { muxer?.release() } catch (_: Exception) {}
         muxerStarted = false
         muxer = null
@@ -784,7 +832,13 @@ class CleanRecorder {
     val generation = pieceGeneration
     if (activePath != expectedPath) return
     if (!claimFailure(generation)) return
+    val detail = if (reason == "recording encoder produced no video frames") {
+      reduceLoad = true
+      tapFailure ?: if (submitted == 0L) "No camera frames reached the clean recording surface."
+      else "Encoder received $submitted camera frames but returned no video. Retrying at reduced resolution."
+    } else reason
     val report = Runnable {
+      val reason = detail
       val durationMs = stopPiece(expectedPath)
       // Guarded like stopPiece's own failure report: a callback throw
       // on this thread is an uncaught crash, not a recovery.
@@ -861,8 +915,7 @@ class CleanRecorder {
     synchronized(muxerLock) {
       val m = muxer
       if (m != null && audioWanted && !muxerStarted && audioTrack < 0) {
-        try { audioTrack = m.addTrack(format) } catch (_: Exception) { audioTrack = -1 }
-        if (audioTrack >= 0 && videoTrack >= 0) {
+        if (pendingSamples.any { it.first } && videoTrack >= 0) {
           // The format the grace was waiting for: start now.
           audioGrace?.let { try { main.removeCallbacks(it) } catch (_: Exception) {} }
           audioGrace = null
@@ -998,7 +1051,7 @@ class CleanRecorder {
             failure = "recording muxer could not start: ${e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName}"
           }
           if (failure == null) {
-            if (audioTrack >= 0 || !audioWanted) {
+            if (!audioWanted || (audioFormat != null && pendingSamples.any { it.first })) {
               failure = startMuxerLocked()
             } else {
               // Grace for the stream audio format (see the muxer note

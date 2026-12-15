@@ -79,7 +79,7 @@ export interface LiveStudioViewProps extends ViewProps {
    * streamed but never recorded on the phone. A 'failed' means that span has
    * no local recording for replay/highlights — the stream is unaffected.
    */
-  onRecord?: (event: { nativeEvent: { state: 'started' | 'stopped' | 'failed' | 'missing'; path: string; at: number; message?: string; recovering?: boolean } }) => void;
+  onRecord?: (event: { nativeEvent: { state: 'buffering' | 'started' | 'stopped' | 'failed' | 'missing'; path: string; at: number; message?: string; recovering?: boolean } }) => void;
   /** The camera's zoom now, its most, and which camera it is — after a pinch only
    * (never on a start/switch, so a restored or reset zoom is never recorded as the
    * operator's choice). Pinch is the only way to zoom — there is no zoom button —

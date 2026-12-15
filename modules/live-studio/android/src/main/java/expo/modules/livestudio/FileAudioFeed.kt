@@ -51,6 +51,16 @@ class FileAudioFeed {
   @Volatile
   private var decodeThread: Thread? = null
 
+  /** Bundled one-shot clips (whooshes, horn) decoded once into memory:
+   *  name+gain -> 44.1 kHz stereo PCM. Playing from here skips the
+   *  extractor/decoder spin-up that made the whoosh land late. */
+  private val clipCache = HashMap<String, ByteArray>()
+  /** Bytes of the playing clip not yet consumed by the mic path, and who
+   *  to tell when they run out. Guarded by lock. */
+  private var clipRemaining = 0L
+  private var clipOnEnded: (() -> Unit)? = null
+  private var clipGeneration = 0L
+
   private fun isCurrentWorker(): Boolean = decodeThread === Thread.currentThread()
 
   /** The effect LiveStudioView installs once with camera.setCustomAudioEffect(). */
@@ -59,6 +69,7 @@ class FileAudioFeed {
       if (!isActive) return pcmBuffer
       val out = ByteArray(pcmBuffer.size)
       var pos = 0
+      var clipEnded: (() -> Unit)? = null
       synchronized(lock) {
         while (pos < out.size) {
           val chunk = leftover ?: queue.removeFirstOrNull()?.also {
@@ -73,6 +84,20 @@ class FileAudioFeed {
           pos += take
           if (leftoverPos >= chunk.size) leftover = null
         }
+        if (clipRemaining > 0L) {
+          clipRemaining -= pos
+          if (clipRemaining <= 0L) {
+            clipRemaining = 0L
+            isActive = false
+            clipEnded = clipOnEnded
+            clipOnEnded = null
+          }
+        }
+      }
+      // The clip's last bytes are in this buffer; hand the mic back now
+      // instead of waiting for a watcher to notice the queue drained.
+      clipEnded?.let { ended ->
+        Thread({ try { ended() } catch (_: Exception) {} }, "file-audio-clip-end").start()
       }
       return out
     }
@@ -85,6 +110,108 @@ class FileAudioFeed {
 
   fun startAsset(assets: AssetManager, name: String, onEnded: (() -> Unit)? = null, onFailed: (() -> Unit)? = null): Boolean =
     launch(assets, name, null, onEnded, onFailed)
+
+  /**
+   * Decodes a bundled WAV clip into memory at [gain] (the whooshes are
+   * light: well under the mic), so playing it later is instant — no
+   * extractor, no decoder spin-up, no sound delay behind the graphic.
+   * Safe to call repeatedly; a clip that cannot be read simply is not
+   * cached and playClip falls back to the decode path.
+   */
+  fun preloadClip(assets: AssetManager, name: String, gain: Float) {
+    val key = "$name@$gain"
+    synchronized(lock) { if (clipCache.containsKey(key)) return }
+    val pcm = try {
+      assets.open(name).use { decodeWavClip(it.readBytes(), gain) }
+    } catch (_: Exception) {
+      null
+    } ?: return
+    synchronized(lock) { clipCache[key] = pcm }
+  }
+
+  /**
+   * Plays a preloaded clip into the stream at once. False when the clip
+   * was not preloaded (caller falls back to startAsset) or the feed is
+   * busy with an ad/replay — a one-shot never talks over them.
+   */
+  fun playClip(name: String, gain: Float, onEnded: (() -> Unit)? = null): Boolean {
+    synchronized(lock) {
+      if (isActive) return false
+      val pcm = clipCache["$name@$gain"] ?: return false
+      stop()
+      queue.addLast(pcm)
+      queuedBytes += pcm.size
+      clipRemaining = pcm.size.toLong()
+      clipOnEnded = onEnded
+      isActive = true
+      val generation = ++clipGeneration
+      // If nothing consumes the clip (live not running, audio path idle),
+      // hand the mic back after the clip's own length plus a grace —
+      // otherwise isActive stuck true and every later sound was skipped.
+      val clipMs = pcm.size * 1000L / (OUT_SAMPLE_RATE * 4)
+      Thread({
+        try { Thread.sleep(clipMs + 3000) } catch (_: InterruptedException) { return@Thread }
+        var ended: (() -> Unit)? = null
+        synchronized(lock) {
+          if (clipGeneration == generation && clipRemaining > 0L) {
+            clipRemaining = 0L
+            isActive = false
+            queue.clear()
+            queuedBytes = 0
+            leftover = null
+            leftoverPos = 0
+            ended = clipOnEnded
+            clipOnEnded = null
+          }
+        }
+        try { ended?.invoke() } catch (_: Exception) {}
+      }, "file-audio-clip-watchdog").start()
+      return true
+    }
+  }
+
+  /** WAV (PCM16, mono/stereo, 44.1 kHz) -> stereo PCM16 at [gain], or null. */
+  private fun decodeWavClip(bytes: ByteArray, gain: Float): ByteArray? {
+    if (bytes.size < 44) return null
+    val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+    fun tag(at: Int) = String(bytes, at, 4, Charsets.US_ASCII)
+    if (tag(0) != "RIFF" || tag(8) != "WAVE") return null
+    var channels = 0
+    var sampleRate = 0
+    var bits = 0
+    var dataAt = -1
+    var dataSize = 0
+    var at = 12
+    while (at + 8 <= bytes.size) {
+      val size = buf.getInt(at + 4)
+      if (size < 0 || at + 8 + size > bytes.size) return null
+      when (tag(at)) {
+        "fmt " -> {
+          if (buf.getShort(at + 8).toInt() != 1) return null // PCM only
+          channels = buf.getShort(at + 10).toInt()
+          sampleRate = buf.getInt(at + 12)
+          bits = buf.getShort(at + 22).toInt()
+        }
+        "data" -> {
+          dataAt = at + 8
+          dataSize = size
+        }
+      }
+      at += 8 + size + (size % 2)
+    }
+    if (dataAt < 0 || bits != 16 || sampleRate != OUT_SAMPLE_RATE || channels !in 1..2) return null
+    val frames = dataSize / (2 * channels)
+    val out = ByteArrayOutputStream(frames * 4)
+    val g = gain.coerceIn(0f, 1f)
+    for (f in 0 until frames) {
+      val base = dataAt + f * 2 * channels
+      val left = (buf.getShort(base) * g).toInt().coerceIn(-32768, 32767)
+      val right = if (channels == 2) (buf.getShort(base + 2) * g).toInt().coerceIn(-32768, 32767) else left
+      out.write(left and 0xff); out.write((left shr 8) and 0xff)
+      out.write(right and 0xff); out.write((right shr 8) and 0xff)
+    }
+    return out.toByteArray().takeIf { it.isNotEmpty() }
+  }
 
   private fun launch(assets: AssetManager?, name: String?, path: String?, onEnded: (() -> Unit)?, onFailed: (() -> Unit)?): Boolean {
     stop()
@@ -167,7 +294,7 @@ class FileAudioFeed {
           try { afd?.close() } catch (_: Exception) {}
         }
       }
-    }, "file-audio-feed")
+    }, "file-audio-feed").apply { priority = Thread.MAX_PRIORITY - 1 }
     synchronized(lock) {
       isActive = true
       decodeThread = thread
@@ -200,6 +327,8 @@ class FileAudioFeed {
       // the UI must not wait for a codec thread to finish during a replay switch.
       decodeThread = null
       isActive = false
+      clipRemaining = 0L
+      clipOnEnded = null
       queue.clear()
       queuedBytes = 0
       leftover = null

@@ -69,7 +69,7 @@ class CleanTapFilter : BaseFilterRender() {
   private var screenRender: ScreenRender? = null
   /** GL context the program/screenRender were created on. */
   private var initContext: EGLContext? = null
-  private var eglConfig: EGLConfig? = null
+  private var encoderContext: EGLContext? = null
   private var windowSurface: EGLSurface? = null
   private var boundSurface: Surface? = null
   private var boundContext: EGLContext? = null
@@ -99,7 +99,7 @@ class CleanTapFilter : BaseFilterRender() {
     // NEW context the old ids belong to the dead context and must
     // only be dropped, never deleted (the id may be reused here).
     val currentContext = try { EGL14.eglGetCurrentContext() } catch (_: Exception) { null }
-    if (initContext != null && initContext === currentContext) {
+    if (initContext != null && initContext == currentContext) {
       try { screenRender?.release() } catch (_: Exception) {}
       if (program != -1) try { GLES20.glDeleteProgram(program) } catch (_: Exception) {}
     }
@@ -188,21 +188,21 @@ class CleanTapFilter : BaseFilterRender() {
   override fun release() {
     try {
       val display = EGL14.eglGetCurrentDisplay()
-      if (display != null && display !== EGL14.EGL_NO_DISPLAY) destroyWindowSurface(display)
+      if (display != null && display != EGL14.EGL_NO_DISPLAY) destroyWindowSurface(display)
     } catch (_: Exception) {
     }
     // Same-context only, like the program below: ScreenRender.release
     // deletes ITS program id, which on a new context may name a live
     // program of that context.
     val releaseContext = try { EGL14.eglGetCurrentContext() } catch (_: Exception) { null }
-    if (initContext != null && initContext === releaseContext) {
+    if (initContext != null && initContext == releaseContext) {
       try { screenRender?.release() } catch (_: Exception) {}
     }
     screenRender = null
     // Same-context only, like GradeFilterRender.release: on a new
     // context this id may name a live program of that context.
     val currentContext = try { EGL14.eglGetCurrentContext() } catch (_: Exception) { null }
-    if (program != -1 && initContext != null && initContext === currentContext) {
+    if (program != -1 && initContext != null && initContext == currentContext) {
       try { GLES20.glDeleteProgram(program) } catch (_: Exception) {}
     }
     program = -1
@@ -219,6 +219,7 @@ class CleanTapFilter : BaseFilterRender() {
     // truly dead encoder still fails the piece honestly instead of writing
     // minutes of sound with no picture. The view restarts a fresh piece after
     // a failure, so this only bounds the gap.
+    missedEncoder?.let { rec.noteTapFailure(it, reason) }
     if (++missedFrames >= 240) {
       missedFrames = 0
       // Only the piece whose encoder missed these frames may be failed:
@@ -279,6 +280,7 @@ class CleanTapFilter : BaseFilterRender() {
         first.previousTexId = saved
       }
       if (drawIntoEncoder(surface, grades[grades.size - 1].texId, encoder.width, encoder.height)) {
+        rec.tapSubmitted(encoder)
         missedFrames = 0
       } else {
         missed(rec, "recording stopped: the recording encoder could not be drawn to")
@@ -302,46 +304,45 @@ class CleanTapFilter : BaseFilterRender() {
     }
   }
 
-  /** Draws [texId] into the encoder's input surface, on this (the stream's) GL context.
+  /** Draws [texId] into the encoder's input surface, on a shared recording context.
    *  False when the draw could not run at all (no context, no surface, no swap). */
   private fun drawIntoEncoder(surface: Surface, texId: Int, width: Int, height: Int): Boolean {
     val render = screenRender ?: return false
     val display = EGL14.eglGetCurrentDisplay()
-    if (display == null || display === EGL14.EGL_NO_DISPLAY) return false
+    if (display == null || display == EGL14.EGL_NO_DISPLAY) return false
     val context: EGLContext = EGL14.eglGetCurrentContext() ?: return false
-    if (context === EGL14.EGL_NO_CONTEXT) return false
+    if (context == EGL14.EGL_NO_CONTEXT) return false
     // A new GL context (the view was replaced going to/from the background)
     // invalidates the cached config and window surface: both belong to the
     // old context, and drawing through them fails every frame from then on.
-    if (boundContext !== context) {
+    // EGL14 can return a fresh Java wrapper for the same native handle.
+    // A preview config need not accept MediaCodec windows. Share textures
+    // with a recordable ES2 context, keeping one window for this encoder.
+    if (boundContext != context || boundSurface !== surface || windowSurface == null) {
       destroyWindowSurface(display)
-      eglConfig = null
+      val config = recordingConfig(display)
+      val attrs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
+      val shared = EGL14.eglCreateContext(display, config, context, attrs, 0)
+      check(shared != null && shared != EGL14.EGL_NO_CONTEXT) { eglFailure("create shared context") }
+      encoderContext = shared
       boundContext = context
-    }
-    if (boundSurface !== surface || windowSurface == null) {
-      destroyWindowSurface(display)
-      val config = configFor(display, context) ?: return false
-      val win = EGL14.eglCreateWindowSurface(display, config, surface, null, 0)
-      if (win == null || win === EGL14.EGL_NO_SURFACE) return false
+      val win = EGL14.eglCreateWindowSurface(display, config, surface, intArrayOf(EGL14.EGL_NONE), 0)
+      check(win != null && win != EGL14.EGL_NO_SURFACE) { eglFailure("create encoder window") }
       windowSurface = win
       boundSurface = surface
     }
     val win = windowSurface ?: return false
+    val shared = encoderContext ?: return false
+    GLES20.glFlush()
     val prevDraw = EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW)
     val prevRead = EGL14.eglGetCurrentSurface(EGL14.EGL_READ)
-    if (!EGL14.eglMakeCurrent(display, win, win, context)) {
-      // Self-heal: drop the window surface so the next frame builds a fresh
-      // one on the encoder. Caching a dead surface here is what turned a
-      // transient background/return hiccup into a dead recording.
-      destroyWindowSurface(display)
-      return false
-    }
+    check(EGL14.eglMakeCurrent(display, win, win, shared)) { eglFailure("bind encoder window") }
     try {
       render.setTexId(texId)
       render.drawEncoder(width, height, portraitFrame, 0, false, false, null)
       EGLExt.eglPresentationTimeANDROID(display, win, System.nanoTime())
       val swapped = EGL14.eglSwapBuffers(display, win)
-      if (!swapped) destroyWindowSurface(display)
+      check(swapped) { eglFailure("submit encoder frame") }
       return swapped
     } finally {
       // Guarded: a restore throw replaced the swapped result (or the
@@ -355,28 +356,31 @@ class CleanTapFilter : BaseFilterRender() {
   private fun dropWindowSurface() {
     try {
       val display = EGL14.eglGetCurrentDisplay()
-      if (display != null && display !== EGL14.EGL_NO_DISPLAY) destroyWindowSurface(display)
+      if (display != null && display != EGL14.EGL_NO_DISPLAY) destroyWindowSurface(display)
     } catch (_: Exception) {
     }
     windowSurface = null
     boundSurface = null
     boundContext = null
-    eglConfig = null
+    encoderContext = null
   }
 
-  /** The EGL config of the stream's own context, so the window surface can share it. */
-  private fun configFor(display: EGLDisplay, context: EGLContext): EGLConfig? {
-    eglConfig?.let { return it }
-    val id = IntArray(1)
-    if (!EGL14.eglQueryContext(display, context, EGL14.EGL_CONFIG_ID, id, 0)) return null
-    val attribs = intArrayOf(EGL14.EGL_CONFIG_ID, id[0], EGL14.EGL_NONE)
-    val num = IntArray(1)
-    if (!EGL14.eglChooseConfig(display, attribs, 0, null, 0, 0, num, 0) || num[0] == 0) return null
-    val configs = arrayOfNulls<EGLConfig>(num[0])
-    if (!EGL14.eglChooseConfig(display, attribs, 0, configs, 0, configs.size, num, 0)) return null
-    val config = configs[0]
-    eglConfig = config
-    return config
+  private fun eglFailure(stage: String) = "$stage (EGL 0x${EGL14.eglGetError().toString(16)})"
+
+  private fun recordingConfig(display: EGLDisplay): EGLConfig {
+    val attrs = intArrayOf(
+      EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8,
+      EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+      EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
+      0x3142, 1, // EGL_RECORDABLE_ANDROID
+      EGL14.EGL_NONE,
+    )
+    val configs = arrayOfNulls<EGLConfig>(1)
+    val count = IntArray(1)
+    check(EGL14.eglChooseConfig(display, attrs, 0, configs, 0, 1, count, 0) && count[0] > 0) {
+      eglFailure("select recording config")
+    }
+    return checkNotNull(configs[0])
   }
 
   private fun destroyWindowSurface(display: EGLDisplay) {
@@ -386,6 +390,8 @@ class CleanTapFilter : BaseFilterRender() {
       } catch (_: Exception) {
       }
     }
+    encoderContext?.let { try { EGL14.eglDestroyContext(display, it) } catch (_: Exception) {} }
+    encoderContext = null
     windowSurface = null
     boundSurface = null
   }
