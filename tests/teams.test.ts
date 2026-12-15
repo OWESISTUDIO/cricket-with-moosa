@@ -95,6 +95,21 @@ describe('mergeTeams', () => {
   });
 });
 
+it('transfers a player in one durable roster update and rejects duplicate moves', async () => {
+  const store = await loadStore();
+  await store.loadTeams();
+  const a = await store.createTeam({ name: 'Royal XI', players: ['Ali','Bilal'], captain: 'Ali' });
+  const b = await store.createTeam({ name: 'Kings', players: ['Kamran'] });
+  await store.transferPlayer(a.id,b.id,'Ali');
+  await expect(store.transferPlayer(a.id,b.id,'Ali')).rejects.toThrow();
+  vi.resetModules();
+  const fresh=await loadStore();
+  await fresh.loadTeams();
+  expect(fresh.getTeam(a.id)?.players).toEqual(['Bilal']);
+  expect(fresh.getTeam(a.id)?.captain).not.toBe('Ali');
+  expect(fresh.getTeam(b.id)?.players).toEqual(['Kamran','Ali']);
+});
+
 describe('teams store CRUD', () => {
   it('creates, lists, updates and deletes', async () => {
     const store = await loadStore();
