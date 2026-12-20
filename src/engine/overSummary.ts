@@ -49,6 +49,17 @@ export function endOfOverData(state: MatchState): EndOfOverData | null {
   const names = new Map(state.setup.teams.flatMap((t) => t.players.map((p) => [p.id, p.name] as const)));
   const runs = marks.reduce((s, b) => s + b.runs + (b.label.startsWith('Wd') ? rules.wideRuns : b.label.startsWith('Nb') ? rules.noBallRuns : 0), 0);
   const wickets = marks.filter((b) => b.kind === 'wicket' && b.dismissal !== 'retired').length;
+  // The bowler's own figures are not the over's team figures (item 24):
+  // byes and leg-byes are never charged to him and a run-out is not his
+  // wicket, while wide/no-ball penalties and runs off the bat are his —
+  // the same accounting the engine keeps on his card (replay.ts).
+  const bowlerRuns = marks.reduce(
+    (s, b) => s + (/^\d+(?:B|Lb)(?:\+W)?$/.test(b.label) ? 0 : b.runs + (b.label.startsWith('Wd') ? rules.wideRuns : b.label.startsWith('Nb') ? rules.noBallRuns : 0)),
+    0,
+  );
+  const bowlerWickets = marks.filter(
+    (b) => b.dismissal === 'bowled' || b.dismissal === 'caught' || b.dismissal === 'lbw' || b.dismissal === 'stumped' || b.dismissal === 'hitwicket',
+  ).length;
   const bowlerId = marks.find((m) => m.bowler)?.bowler;
   const batsmen = [inn.striker, inn.nonStriker]
     .filter((id): id is string => !!id)
@@ -65,7 +76,7 @@ export function endOfOverData(state: MatchState): EndOfOverData | null {
     runs,
     wickets,
     bowlerName: (names.get(bowlerId ?? '') ?? '').toUpperCase(),
-    bowlerOver: `${String(wickets)}-${String(runs)}`,
+    bowlerOver: `${String(bowlerWickets)}-${String(bowlerRuns)}`,
     batsmen,
     situation,
   };

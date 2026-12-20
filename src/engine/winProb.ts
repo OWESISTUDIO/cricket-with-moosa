@@ -45,7 +45,7 @@ export function winProbability(state: MatchState): WinProbability | null {
   const inn = state.current;
   if (inn.legalBalls === 0 || need.balls <= 0) return null;
   const size = state.setup.teams[inn.batting].players.length;
-  const maxWickets = state.setup.rules.lastManStands ? size : size - 1;
+  const maxWickets = inn.superOver ? 2 : state.setup.rules.lastManStands ? size : size - 1;
   const wicketsLeft = Math.max(0, maxWickets - inn.wickets);
   if (wicketsLeft === 0) return null;
   // The expected scoring rate for what remains: the current rate, damped by

@@ -2,7 +2,8 @@ import { runsPerOver } from '@/engine/charts';
 import { parScore } from '@/engine/dls';
 import { isThriller } from '@/engine/thriller';
 import { winProbability } from '@/engine/winProb';
-import { chase, oversText } from '@/engine/replay';
+import { partnership as standOf } from '@/engine/partnership';
+import { chase, inningsQuotaOvers, oversText, wonByText } from '@/engine/replay';
 import type { BallMark, MatchState } from '@/engine/types';
 import { sanitizeLogoUrl } from '@/team/teamLogo';
 import { designById, readableOn, type Layout, type Palette } from './themes';
@@ -19,8 +20,11 @@ export interface Chip {
   fg: string;
   border: string | null;
   /** What the ball was, so a layout can colour the ball its own way (the Pro Bug /
-   * Glass League / Grand balls are circles in fixed colours, not palette chips). */
-  kind: BallMark['kind'];
+   * Glass League / Grand balls are circles in fixed colours, not palette chips).
+   * 'empty' is a slot not yet bowled: the six circles stand from the over's
+   * first moment and fill left to right as balls are bowled (FAISAL,
+   * 2026-12-18) — every design, every renderer, same model. */
+  kind: BallMark['kind'] | 'empty';
 }
 
 export interface ScoreModel {
@@ -147,6 +151,25 @@ export function chipFor(b: BallMark, p: Palette): Chip {
   }
 }
 
+/** A this-over slot not yet bowled: an empty outlined circle, no label. */
+export function emptyChip(p: Palette): Chip {
+  return { label: '', bg: 'transparent', fg: 'transparent', border: p.muted, kind: 'empty' };
+}
+
+/**
+ * This over's circles, left to right: the balls bowled so far in order,
+ * then one empty circle for every legal ball still to come — so six
+ * circles stand before the first ball and fill one by one (FAISAL,
+ * 2026-12-18). Extras are deliveries too: a wide takes its own circle
+ * and the remaining legal balls keep theirs, so the row only grows past
+ * six when extras stretch the over, never reorders.
+ */
+export function thisOverChips(balls: readonly BallMark[], p: Palette, ballsPerOver: number): Chip[] {
+  const legal = balls.filter((b) => b.legal).length;
+  const remaining = Math.max(0, ballsPerOver - legal);
+  return [...balls.map((b) => chipFor(b, p)), ...Array.from({ length: remaining }, () => emptyChip(p))];
+}
+
 export function scoreModel(state: MatchState, designId: string, teamColours: [string, string], venue?: string | null): ScoreModel {
   const d = designById(designId);
   const p = d.palette;
@@ -175,12 +198,17 @@ export function scoreModel(state: MatchState, designId: string, teamColours: [st
   // The other side's own innings, once they have batted (the full-width designs show it
   // where the first innings says YET TO BAT). It is never the current innings: the current
   // one belongs to the batting side.
-  const oppInn = state.innings.find((i) => i.batting === (inn.batting === 0 ? 1 : 0));
+  // Innings come in pairs (the match, then each Super Over): the opponent
+  // score is the other half of THIS pair. The first innings of a pair has
+  // none yet — showing the main match's score during a Super Over, or the
+  // last Super Over's during the next, would be a different contest's score.
+  const innIdx = state.innings.indexOf(inn);
+  const oppInn = innIdx % 2 === 1 ? state.innings[innIdx - 1] : undefined;
   // The rates as single facts (the strip carries the same numbers as text): the Pro Bug's
   // chips and the Grand's rates line read them directly. Nothing before the first legal
   // ball, and nothing once the match has a result (the result line takes over).
   const bpo = state.setup.rules.ballsPerOver;
-  const lastWicket = inn.fallOfWickets[inn.fallOfWickets.length - 1];
+  const stand = standOf(inn);
   const live = !r && inn.legalBalls > 0;
 
   return {
@@ -197,9 +225,9 @@ export function scoreModel(state: MatchState, designId: string, teamColours: [st
     title: state.setup.title,
     venue: venue ?? null,
     crr: live ? rate(inn.runs, inn.legalBalls, bpo) : null,
-    partnership: live ? `${String(inn.runs - (lastWicket?.runs ?? 0))} (${String(inn.legalBalls - (lastWicket?.balls ?? 0))})` : null,
+    partnership: live ? `${String(stand.runs)} (${String(stand.balls)})` : null,
     score: `${String(inn.runs)}-${String(inn.wickets)}`,
-    overs: `${oversText(inn.legalBalls, state.setup.rules.ballsPerOver)} / ${String(state.setup.overs)}`,
+    overs: `${oversText(inn.legalBalls, state.setup.rules.ballsPerOver)} / ${String(inningsQuotaOvers(state, inn))}`,
     batters: [inn.striker, inn.nonStriker]
       .filter((id): id is string => !!id)
       .map((id, i) => ({ name: names.get(id) ?? '', runs: card(id)?.runs ?? 0, balls: card(id)?.balls ?? 0, onStrike: i === 0 && id === inn.striker })),
@@ -212,8 +240,8 @@ export function scoreModel(state: MatchState, designId: string, teamColours: [st
     milestone: milestoneFor(state),
     duck: duckFor(state),
     target: state.target,
-    powerplay: !r && !inn.closed && inn.legalBalls < (state.setup.overs >= 40 ? 10 : 6) * bpo,
-    chips: recent.map((b) => chipFor(b, p)),
+    powerplay: !r && !inn.closed && !inn.superOver && inn.legalBalls < (state.setup.overs >= 40 ? 10 : 6) * bpo,
+    chips: thisOverChips(recent, p, bpoEarly),
     strip,
     thriller: isThriller(state),
     freeHit: !!inn.freeHit && !state.result,
@@ -222,7 +250,7 @@ export function scoreModel(state: MatchState, designId: string, teamColours: [st
     bugStrip: bugStripFor(state, strip),
     banner: r
       ? r.kind === 'won'
-        ? `${state.setup.teams[r.winner].name} won by ${String(r.margin)} ${r.by === 'runs' ? (r.margin === 1 ? 'run' : 'runs') : r.margin === 1 ? 'wicket' : 'wickets'}`
+        ? wonByText(state)
         : r.kind === 'tie'
           ? 'Match tied'
           : 'No result'
@@ -236,6 +264,26 @@ export function scoreModel(state: MatchState, designId: string, teamColours: [st
 
 const rate = (runs: number, balls: number, bpo: number) => (balls > 0 ? (runs * bpo) / balls : 0).toFixed(2);
 
+/**
+ * The last delivery's measured speed, km/h, or null when it was not measured.
+ * One source for the strip, the rotating facts and the TV bug line, so the
+ * three can never disagree about whether a speed exists.
+ */
+export function lastBallSpeedKmh(state: MatchState): number | null {
+  const inn = state.current;
+  const lastBall = inn.thisOver[inn.thisOver.length - 1] ?? inn.overs[inn.overs.length - 1]?.at(-1);
+  if (lastBall) return lastBall.speedKmh ?? null;
+  // Innings break (issue 25): the current innings is the empty chase,
+  // so reading it alone made the last ball of the innings just ended
+  // lose its speed the moment the innings closed. Until the chase's
+  // first delivery, the freshest measured ball is still that one.
+  // Once a chase ball exists (lastBall above) the old speed is gone.
+  const prev = state.innings[state.innings.length - 2];
+  if (!prev) return null;
+  const prevLast = prev.thisOver[prev.thisOver.length - 1] ?? prev.overs[prev.overs.length - 1]?.at(-1);
+  return prevLast?.speedKmh ?? null;
+}
+
 /** CRR, and in a chase the target, what is needed and the required rate; the partnership. */
 export function stripFor(state: MatchState): StripItem[] {
   const inn = state.current;
@@ -244,11 +292,17 @@ export function stripFor(state: MatchState): StripItem[] {
   if (r) {
     const text =
       r.kind === 'won'
-        ? `${state.setup.teams[r.winner].name.toUpperCase()} WON BY ${String(r.margin)} ${r.by === 'runs' ? 'RUNS' : 'WICKETS'}`
+        ? `${state.setup.teams[r.winner].name.toUpperCase()} WON BY ${String(r.margin)} ${r.by === 'runs' ? 'RUNS' : 'WICKETS'}${r.superOver ? ' (SUPER OVER)' : ''}`
         : r.kind === 'tie'
           ? 'MATCH TIED'
           : 'NO RESULT';
-    return [{ text, hot: true }];
+    // The match-winning/last ball keeps its measured speed beside the
+    // result (issue 25) — it used to vanish the moment the result
+    // replaced the strip.
+    const resultSpeed = lastBallSpeedKmh(state);
+    return resultSpeed
+      ? [{ text, hot: true }, { text: `LAST BALL ${String(resultSpeed)} KM/H (EST)`, hot: false }]
+      : [{ text, hot: true }];
   }
   const out: StripItem[] = [];
   if (inn.freeHit) out.push({ text: 'FREE HIT', hot: true });
@@ -257,15 +311,19 @@ export function stripFor(state: MatchState): StripItem[] {
     out.push({ text: `NEED ${String(need.runs)} OFF ${String(need.balls)}`, hot: !inn.freeHit });
     out.push({ text: `TARGET ${String(state.target)}`, hot: false });
   }
+  // Last ball's measured speed (ballSpeed.ts) — always an estimate. It sits
+  // ahead of the rates: it is the freshest fact on the bar, and the designs
+  // that draw only the first strip item (or first two) must reach it before
+  // the next ball replaces it. It was last-but-one here and, worse, absent
+  // from rotatingFacts — every renderer prefers facts over the strip once a
+  // legal ball is bowled, so a measured speed never showed on any design
+  // (FAISAL, 2026-12-18).
+  const speed = lastBallSpeedKmh(state);
+  if (speed) out.push({ text: `LAST BALL ${String(speed)} KM/H (EST)`, hot: false });
   if (inn.legalBalls > 0) out.push({ text: `CRR ${rate(inn.runs, inn.legalBalls, bpo)}`, hot: false });
   if (need && need.balls > 0) out.push({ text: `RRR ${rate(need.runs, need.balls, bpo)}`, hot: false });
-  // Last ball's timed speed, when the scorer marked it (ballSpeed.ts) — always an estimate.
-  const lastBall = inn.thisOver[inn.thisOver.length - 1] ?? inn.overs[inn.overs.length - 1]?.at(-1);
-  if (lastBall?.speedKmh) out.push({ text: `LAST BALL ${String(lastBall.speedKmh)} KM/H (EST)`, hot: false });
-  const last = inn.fallOfWickets[inn.fallOfWickets.length - 1];
-  const pRuns = inn.runs - (last?.runs ?? 0);
-  const pBalls = inn.legalBalls - (last?.balls ?? 0);
-  if (inn.legalBalls > 0) out.push({ text: `P'SHIP ${String(pRuns)} (${String(pBalls)})`, hot: false });
+  const stand = standOf(inn);
+  if (inn.legalBalls > 0) out.push({ text: `P'SHIP ${String(stand.runs)} (${String(stand.balls)})`, hot: false });
   return out;
 }
 
@@ -277,14 +335,17 @@ export function stripFor(state: MatchState): StripItem[] {
  * say yet (no ball bowled in the first innings).
  */
 export function bugStripFor(state: MatchState, strip: StripItem[]): string | null {
-  if (state.result) return strip[0]?.text ?? null;
+  // Result plus the last ball's speed when measured (issue 25).
+  if (state.result) return strip.length ? strip.map((s) => s.text).join(' · ') : null;
   if (state.current.freeHit) return 'FREE HIT';
   // A thriller chase keeps this line's pinned format (the TV-bug design fixes
   // it, and a test holds it): the thriller shows in the bar's red frame and
   // its urgent THRILLER fact instead.
   const need = chase(state);
   if (need && state.target !== null) {
-    return `TARGET: ${String(state.target)} | NEED ${String(need.runs)} OFF ${String(need.balls)} BALLS (RRR ${need.rate.toFixed(2)})`;
+    const speed = lastBallSpeedKmh(state);
+    const line = `TARGET: ${String(state.target)} | NEED ${String(need.runs)} OFF ${String(need.balls)} BALLS (RRR ${need.rate.toFixed(2)})`;
+    return speed ? `${line} · LAST BALL ${String(speed)} KM/H (EST)` : line;
   }
   return strip.length ? strip.map((s) => s.text).join(' · ') : null;
 }
@@ -305,12 +366,29 @@ const markRuns = (b: BallMark, rules: MatchState['setup']['rules']) =>
 export function rotatingFacts(state: MatchState, venue?: string | null): RotFact[] {
   const inn = state.current;
   const bpo = state.setup.rules.ballsPerOver;
-  if (state.result) return [];
+  if (state.result) {
+    // Nothing rotates once the result is in — except the last ball's
+    // measured speed, which must not vanish with the result (issue
+    // 25); the result line itself rides the strip/banner.
+    const resultSpeed = lastBallSpeedKmh(state);
+    return resultSpeed
+      ? [{ key: 'speed', label: 'LAST BALL', value: `${String(resultSpeed)} KM/H (EST)`, text: `LAST BALL ${String(resultSpeed)} KM/H (EST)`, urgent: false }]
+      : [];
+  }
   const names = new Map(state.setup.teams.flatMap((t) => t.players.map((x) => [x.id, x.name] as const)));
   const nameOf = (id: string | null | undefined) => (id ? (names.get(id) ?? '') : '').toUpperCase();
   const out: RotFact[] = [];
   const push = (key: string, label: string, value: string, urgent = false) =>
     out.push({ key, label, value, text: `${label} ${value}`, urgent });
+
+  // The last ball's measured speed leads the rotation: it is only true until
+  // the next delivery, so it cannot queue behind the toss/rates/story facts.
+  // Not urgent — urgent pins the native/canvas fact window (and would outrank
+  // a free hit or a fresh wicket); leading the list puts it in the first
+  // rotation windows on every renderer instead. Without this fact the speed
+  // lived only in the strip, which no renderer draws once facts exist.
+  const speed = lastBallSpeedKmh(state);
+  if (speed) push('speed', 'LAST BALL', `${String(speed)} KM/H (EST)`);
 
   // The toss, while the first innings is young (its first four overs).
   const toss = state.setup.toss;
@@ -342,11 +420,12 @@ export function rotatingFacts(state: MatchState, venue?: string | null): RotFact
   const wp = winProbability(state);
   if (wp) push('winprob', 'WIN PROB (EST)', `${state.setup.teams[inn.batting].short.toUpperCase()} ${String(wp.batting)}%`);
   const lastWicket = inn.fallOfWickets[inn.fallOfWickets.length - 1];
-  if (live) push('pship', "P'SHIP", `${String(inn.runs - (lastWicket?.runs ?? 0))} (${String(inn.legalBalls - (lastWicket?.balls ?? 0))})`);
+  const stand = standOf(inn);
+  if (live) push('pship', "P'SHIP", `${String(stand.runs)} (${String(stand.balls)})`);
 
   // Projected score: the current rate over the balls that remain. Only once the innings
   // has a shape (three overs) and only while balls remain.
-  const ballsLeft = state.setup.overs * bpo - inn.legalBalls;
+  const ballsLeft = inningsQuotaOvers(state, inn) * bpo - inn.legalBalls;
   if (live && !inn.closed && inn.legalBalls >= 3 * bpo && ballsLeft > 0) {
     push('proj', 'PROJ', String(inn.runs + Math.round((inn.runs / inn.legalBalls) * ballsLeft)));
   }
@@ -410,7 +489,7 @@ export function momentFor(state: MatchState, p: Palette): Moment | null {
     const names = new Map(state.setup.teams.flatMap((t) => t.players.map((x) => [x.id, x.name] as const)));
     const card = inn.batters.find((c) => c.player === b.batter);
     const name = (names.get(b.batter ?? '') ?? '').toUpperCase();
-    const gained = b.kind === 'run' || b.kind === 'four' || b.kind === 'six' ? b.runs : 0;
+    const gained = b.batRuns ?? (b.kind === 'run' || b.kind === 'four' || b.kind === 'six' ? b.runs : 0);
     if (card && gained > 0) {
       for (const [mark, label] of [[100, 'HUNDRED'], [50, 'FIFTY']] as const) {
         if (card.runs >= mark && card.runs - gained < mark) {
@@ -438,6 +517,38 @@ export function momentFor(state: MatchState, p: Palette): Moment | null {
   return null;
 }
 
+/**
+ * The replay card for the last ball — EVERY ball (FAISAL, 2026-12-18:
+ * "har ball ka replay dekh saken, sirf boundaries aur wickets ka nahi").
+ * A 4/6/wicket/milestone keeps its moment card and animation; an ordinary
+ * ball (dot, single, wide…) gets a plain card naming what happened, so the
+ * Replay button and the "Show replay?" prompt always target the latest
+ * delivery instead of an older boundary. Null only when no ball exists.
+ */
+export function replayCardFor(state: MatchState, p: Palette): Moment | null {
+  const moment = momentFor(state, p);
+  if (moment) return moment;
+  const b = lastBall(state);
+  if (!b) return null;
+  const names = new Map(state.setup.teams.flatMap((t) => t.players.map((x) => [x.id, x.name] as const)));
+  const name = (names.get(b.batter ?? '') ?? '').toUpperCase();
+  const label =
+    b.kind === 'dot'
+      ? 'DOT BALL'
+      : b.kind === 'run'
+        ? `${String(b.runs)} ${b.runs === 1 ? 'RUN' : 'RUNS'}`
+        : b.kind === 'extra'
+          ? b.label.startsWith('Wd')
+            ? 'WIDE'
+            : b.label.startsWith('Nb')
+              ? 'NO BALL'
+              : b.label.includes('Lb')
+                ? 'LEG BYE'
+                : 'BYE'
+          : 'REPLAY';
+  return { label, colour: p.accent, sub: name, accent: p.panel };
+}
+
 /** The event the last ball made, for the score zone's flip (see ScoreModel.event). */
 export function eventFor(state: MatchState, p: Palette): ScoreModel['event'] {
   const b = lastBall(state);
@@ -462,7 +573,7 @@ export function milestoneFor(state: MatchState): { runs: number; name: string } 
     if (!b) continue;
     const card = inn.batters.find((c) => c.player === b.batter);
     if (!card) return null;
-    const gained = b.kind === 'run' || b.kind === 'four' || b.kind === 'six' ? b.runs : 0;
+    const gained = b.batRuns ?? (b.kind === 'run' || b.kind === 'four' || b.kind === 'six' ? b.runs : 0);
     if (gained <= 0) return null;
     const names = new Map(state.setup.teams.flatMap((t) => t.players.map((x) => [x.id, x.name] as const)));
     for (const mark of [200, 150, 100, 50]) {

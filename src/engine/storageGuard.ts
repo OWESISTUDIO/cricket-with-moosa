@@ -42,3 +42,27 @@ export function recordingTimeText(minutes: number): string {
   const m = minutes % 60;
   return m === 0 ? `about ${String(h)} h` : `about ${String(h)} h ${String(m)} min`;
 }
+
+/**
+ * Issue 39: warning alone let the disk fill mid-match, and then the
+ * recording (and every replay/highlights cut after it) failed where
+ * it stood. Recording now stops itself while a reserve is still
+ * free — the live stream keeps going, the pieces already written
+ * stay whole — and only resumes once real headroom is back
+ * (hysteresis, so it does not flap on the boundary). An unreadable
+ * free-space figure never stops a recording.
+ */
+export const STORAGE_STOP_RESERVE_BYTES = 250_000_000;
+export const STORAGE_RESUME_BYTES = 800_000_000;
+
+export function storageAction(
+  freeBytes: number | null | undefined,
+  quality: 720 | 1080,
+  stopped: boolean,
+): 'record' | 'stop' {
+  if (freeBytes == null || !Number.isFinite(freeBytes)) return 'record';
+  // At least ~3 minutes of recording as reserve, whichever is bigger.
+  const reserve = Math.max(STORAGE_STOP_RESERVE_BYTES, recordingBytesPerHour(quality) / 20);
+  if (stopped) return freeBytes >= Math.max(STORAGE_RESUME_BYTES, reserve * 2) ? 'record' : 'stop';
+  return freeBytes <= reserve ? 'stop' : 'record';
+}

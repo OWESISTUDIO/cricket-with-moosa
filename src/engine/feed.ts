@@ -1,4 +1,4 @@
-import { oversText, replay } from './replay';
+import { inningsQuotaOvers, oversText, replay } from './replay';
 import type { BallMark, MatchEvent, MatchSetup, MatchState, PlayerId } from './types';
 
 export type Lang = 'ur' | 'en';
@@ -98,7 +98,7 @@ export function feed(setup: MatchSetup, events: readonly MatchEvent[], lang: Lan
         let note: string | null = null;
         if (st.target !== null && ballInn === inn && !st.result) {
           const need = st.target - inn.runs;
-          const left = setup.overs * bpo - inn.legalBalls;
+          const left = inningsQuotaOvers(st, inn) * bpo - inn.legalBalls;
           if (need > 0 && (need <= 30 || left <= 18)) note = ur ? `Ab ${String(left)} balls par ${String(need)} chahiye` : `Need ${String(need)} off ${String(left)}`;
         }
         out.push({
@@ -211,8 +211,8 @@ export function feed(setup: MatchSetup, events: readonly MatchEvent[], lang: Lan
         text:
           r.kind === 'won'
             ? ur
-              ? `${setup.teams[r.winner].name} ${String(r.margin)} ${r.by === 'runs' ? 'run' : 'wicket'} se jeet gaye!`
-              : `${setup.teams[r.winner].name} win by ${String(r.margin)} ${r.by === 'runs' ? 'runs' : 'wickets'}!`
+              ? `${setup.teams[r.winner].name} ${String(r.margin)} ${r.by === 'runs' ? 'run' : 'wicket'} se jeet gaye${r.superOver ? ' (Super Over)' : ''}!`
+              : `${setup.teams[r.winner].name} win by ${String(r.margin)} ${r.by === 'runs' ? 'runs' : 'wickets'}${r.superOver ? ' (Super Over)' : ''}!`
             : r.kind === 'tie'
               ? ur
                 ? 'Match tie ho gaya!'

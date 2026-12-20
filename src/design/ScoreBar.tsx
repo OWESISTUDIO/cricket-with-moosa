@@ -132,18 +132,12 @@ export function ScoreBar({
       <Pills m={m} narrow={narrow} />
     ) : m.layout === 'ticker' ? (
       <Ticker m={m} narrow={narrow} />
-    ) : m.layout === 'corner' ? (
-      <Corner m={m} />
     ) : m.layout === 'angled' ? (
       <Angled m={m} narrow={narrow} />
     ) : m.layout === 'glass' ? (
       <Glass m={m} narrow={narrow} />
     ) : m.layout === 'split' ? (
       <Split m={m} narrow={narrow} />
-    ) : m.layout === 'stack' ? (
-      <Stack m={m} />
-    ) : m.layout === 'minimal' ? (
-      <Minimal m={m} />
     ) : m.layout === 'tab' ? (
       <Tab m={m} narrow={narrow} />
     ) : m.layout === 'ribbon' ? (
@@ -154,8 +148,6 @@ export function ScoreBar({
       <Blocks m={m} />
     ) : m.layout === 'badge' ? (
       <Badge m={m} narrow={narrow} />
-    ) : m.layout === 'bug' ? (
-      <Bug m={m} />
     ) : m.layout === 'lowerthird' ? (
       <LowerThird m={m} narrow={narrow} />
     ) : m.layout === 'gradient' ? (
@@ -181,16 +173,10 @@ export function ScoreBar({
       <GlassStack m={m} narrow={narrow} />
     ) : m.layout === 'metalshield' ? (
       <MetalShield m={m} narrow={narrow} />
-    ) : m.layout === 'clay' ? (
-      <Clay m={m} narrow={narrow} />
-    ) : m.layout === 'anglesteps' ? (
-      <AngleSteps m={m} narrow={narrow} />
     ) : m.layout === 'waves' ? (
       <Waves m={m} narrow={narrow} />
     ) : m.layout === 'versus' ? (
       <Versus m={m} narrow={narrow} />
-    ) : m.layout === 'cardstack' ? (
-      <CardStack m={m} narrow={narrow} />
     ) : m.layout === 'equation' ? (
       <Equation m={m} narrow={narrow} />
     ) : m.layout === 'proud' ? (
@@ -211,14 +197,8 @@ export function ScoreBar({
       <Bento m={m} narrow={narrow} />
     ) : m.layout === 'y2k' ? (
       <Y2k m={m} narrow={narrow} />
-    ) : m.layout === 'retrofuture' ? (
-      <RetroFuture m={m} narrow={narrow} />
-    ) : m.layout === 'swiss' ? (
-      <Swiss m={m} narrow={narrow} />
     ) : m.layout === 'memphis' ? (
       <Memphis m={m} narrow={narrow} />
-    ) : m.layout === 'cyberpunk' ? (
-      <Cyberpunk m={m} narrow={narrow} />
     ) : m.layout === 'flat3d' ? (
       <Flat3d m={m} narrow={narrow} />
     ) : m.layout === 'isometric' ? (
@@ -291,12 +271,7 @@ export function ScoreBar({
                 // Content-width boards shrink-wrap so the measured box IS
                 // the board (the lane parks on it, not beside it); the bug
                 // stays centred. Full-width designs stretch as before.
-                alignSelf:
-                  m.layout === 'bug'
-                    ? 'center'
-                    : ['corner', 'stack', 'minimal', 'probug', 'blocks'].includes(m.layout)
-                      ? 'flex-start'
-                      : 'stretch',
+                alignSelf: ['probug', 'blocks'].includes(m.layout) ? 'flex-start' : 'stretch',
                 maxWidth: '100%',
               }}
               onLayout={(e) => {
@@ -338,7 +313,7 @@ const useFlip = () => useContext(FlipCtx);
 /** Every layout flips its own score zone (all-designs audit,
  * 2026-12-14) — no layout gets a panel over the whole bar, which
  * hid the logo. Exported for the audit test. */
-export const ZONE_FLIP = new Set(['pills', 'ticker', 'angled', 'corner', 'glass', 'split', 'stack', 'minimal', 'tab', 'ribbon', 'neonline', 'blocks', 'badge', 'bug', 'lowerthird', 'gradient', 'bar', 'tvbug', 'probug', 'glassleague', 'grand', 'psl', 'depth3d', 'glassstack', 'metalshield', 'clay', 'anglesteps', 'waves', 'versus', 'cardstack', 'equation', 'proud', 'neumorph', 'glassmorph', 'skeuo', 'brutal', 'slim', 'maximal', 'bento', 'y2k', 'retrofuture', 'swiss', 'memphis', 'cyberpunk', 'flat3d', 'isometric', 'liquid', 'organic', 'holographic', 'metallic3d', 'hud', 'material', 'artdeco', 'vaporwave', 'synthwave', 'neobrutal', 'glassneon', 'editorial', 'retrobroadcast', 'modernbroadcast', 'led', 'arrow']);
+export const ZONE_FLIP = new Set(['pills', 'ticker', 'angled', 'glass', 'split', 'tab', 'ribbon', 'neonline', 'blocks', 'badge', 'lowerthird', 'gradient', 'bar', 'tvbug', 'probug', 'glassleague', 'grand', 'psl', 'depth3d', 'glassstack', 'metalshield', 'waves', 'versus', 'equation', 'proud', 'neumorph', 'glassmorph', 'skeuo', 'brutal', 'slim', 'maximal', 'bento', 'y2k', 'memphis', 'flat3d', 'isometric', 'liquid', 'organic', 'holographic', 'metallic3d', 'hud', 'material', 'artdeco', 'vaporwave', 'synthwave', 'neobrutal', 'glassneon', 'editorial', 'retrobroadcast', 'modernbroadcast', 'led', 'arrow']);
 
 
 /**
@@ -690,7 +665,7 @@ const upper = (s: string) => s.toUpperCase();
 
 /** Layouts that carry the rates themselves, or keep to one line. The TV bug draws its own
  * orange line under the centre block, so the generic strip would repeat it. */
-const NO_STRIP = new Set(['ticker', 'corner', 'stack', 'minimal', 'bug', 'badge', 'blocks', 'tvbug', 'probug', 'glassleague', 'grand', 'psl', 'depth3d', 'glassstack', 'metalshield', 'clay', 'anglesteps', 'waves', 'versus', 'cardstack', 'equation', 'proud', 'neumorph', 'glassmorph', 'skeuo', 'brutal', 'slim', 'maximal', 'bento', 'y2k', 'retrofuture', 'swiss', 'memphis', 'cyberpunk', 'flat3d', 'isometric', 'liquid', 'organic', 'holographic', 'metallic3d', 'hud', 'material', 'artdeco', 'vaporwave', 'synthwave', 'neobrutal', 'glassneon', 'editorial', 'retrobroadcast', 'modernbroadcast', 'led', 'arrow']);
+const NO_STRIP = new Set(['ticker', 'badge', 'blocks', 'tvbug', 'probug', 'glassleague', 'grand', 'psl', 'depth3d', 'glassstack', 'metalshield', 'waves', 'versus', 'equation', 'proud', 'neumorph', 'glassmorph', 'skeuo', 'brutal', 'slim', 'maximal', 'bento', 'y2k', 'memphis', 'flat3d', 'isometric', 'liquid', 'organic', 'holographic', 'metallic3d', 'hud', 'material', 'artdeco', 'vaporwave', 'synthwave', 'neobrutal', 'glassneon', 'editorial', 'retrobroadcast', 'modernbroadcast', 'led', 'arrow']);
 
 function Chips({ chips, size = 26 }: { chips: Chip[]; size?: number }) {
   // One row, always: balls shrink (and the gap tightens) as wides/no-balls
@@ -702,7 +677,7 @@ function Chips({ chips, size = 26 }: { chips: Chip[]; size?: number }) {
   return (
     <View style={{ flexDirection: 'row', flexWrap: 'nowrap', gap, justifyContent: 'flex-end' }}>
       {chips.map((c, i) => {
-        const latest = i === chips.length - 1;
+        const latest = c.kind !== 'empty' && chips.slice(i + 1).every((x) => x.kind === 'empty');
         const s = latest ? eff + 2 : eff;
         return (
           <View
@@ -919,8 +894,10 @@ const slash = (s: string) => s.replace('-', '/');
 function Balls({ m, size = 20, glass = false }: { m: ScoreModel; size?: number; glass?: boolean }) {
   const p = m.palette;
   const bgFor = (c: Chip) =>
-    c.kind === 'four'
-      ? p.four
+    c.kind === 'empty'
+      ? 'transparent'
+      : c.kind === 'four'
+        ? p.four
       : c.kind === 'six'
         ? p.six
         : c.kind === 'wicket'
@@ -948,8 +925,8 @@ function Balls({ m, size = 20, glass = false }: { m: ScoreModel; size?: number; 
               backgroundColor: bg,
               alignItems: 'center',
               justifyContent: 'center',
-              borderWidth: i === m.chips.length - 1 ? 2 : 0,
-              borderColor: 'rgba(255,255,255,0.55)',
+              borderWidth: c.kind === 'empty' ? 1.5 : m.chips.slice(i + 1).every((x) => x.kind === 'empty') ? 2 : 0,
+              borderColor: c.kind === 'empty' ? 'rgba(255,255,255,0.45)' : 'rgba(255,255,255,0.55)',
             }}
           >
             <Text style={{ color: c.kind === 'extra' ? readableOn(p.accent) : '#FFFFFF', fontSize: effSize * 0.48, fontWeight: '900', ...cond }}>{c.label}</Text>
@@ -1915,429 +1892,11 @@ function MetalShield({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
   );
 }
 
-/** A clay badge: a thick disc of the team's colour pressed INTO the slab — a
- * soft socket shade sits behind it, the face is lit from above and a gloss
- * pool is caught at its top, so it reads as moulded clay seated in the bar
- * rather than a badge pasted on it. The logo rides the face; without one the
- * initials do. */
-function ClayDisc({ logo, colour, short, size }: { logo: string | null; colour: string; short: string; size: number }) {
-  const c = broadcastColour(colour);
-  return (
-    <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
-      <View pointerEvents="none" style={{ position: 'absolute', top: -5, left: -5, right: -5, bottom: -5, borderRadius: (size + 10) / 2, backgroundColor: 'rgba(0,0,0,0.20)' }} />
-      <LinearGradient
-        colors={[shadeHex(c, 0.24), c, shadeHex(c, -0.1)]}
-        start={{ x: 0, y: 0 }}
-        end={{ x: 0, y: 1 }}
-        style={{ width: size, height: size, borderRadius: size / 2, alignItems: 'center', justifyContent: 'center', overflow: 'hidden', ...shadow }}
-      >
-        {logo ? (
-          <TeamLogo logo={logo} colour={colour} short={short} size={Math.round(size * 0.74)} />
-        ) : (
-          <Text style={{ color: readableOn(c), fontWeight: '900', fontSize: size * 0.3, ...cond }}>{upper(short)}</Text>
-        )}
-        <View pointerEvents="none" style={{ position: 'absolute', top: size * 0.07, left: size * 0.2, width: size * 0.6, height: size * 0.26, borderRadius: size / 2, backgroundColor: 'rgba(255,255,255,0.30)' }} />
-      </LinearGradient>
-    </View>
-  );
-}
 
-/**
- * The popped-out clay score panel: a raised lump in the batting team's full
- * colour standing proud of the slab on its own soft shadow. On a four / six /
- * wicket the panel fills with the event colour and the word rides the flip
- * inside it; the clay shading — the bright band along the top, the soft shade
- * along the foot — stays over the flip, so the panel stays clay. The score is
- * the biggest type in the 3D set: FAISAL asked for this design's text big.
- */
-function ClayScorePanel({ m, style, big = true }: { m: ScoreModel; style?: StyleProp<ViewStyle>; big?: boolean }) {
-  const flip = useFlip();
-  const tc = broadcastColour(m.team.colour);
-  const overs = m.overs.split(' / ')[0] ?? m.overs;
-  const ink = flip ? readableOn(flip.colour) : readableOn(tc);
-  return (
-    <View style={[{ borderRadius: 26, ...shadowDeep }, style]}>
-      <LinearGradient
-        colors={flip ? [shadeHex(flip.colour, 0.14), flip.colour, shadeHex(flip.colour, -0.08)] : [shadeHex(tc, 0.13), tc, shadeHex(tc, -0.09)]}
-        start={{ x: 0, y: 0 }}
-        end={{ x: 0, y: 1 }}
-        style={{ flex: 1, borderRadius: 26, overflow: 'hidden' }}
-      >
-        {flip ? (
-          <FlipMotion style={{ flex: 1, justifyContent: 'center', paddingHorizontal: 20 }}>
-            <Text style={{ color: ink, fontWeight: '900', fontStyle: 'italic', fontSize: big ? 42 : 33, letterSpacing: 2, ...cond }} numberOfLines={1}>
-              {flip.label}
-            </Text>
-          </FlipMotion>
-        ) : (
-          <View style={{ flex: 1, justifyContent: 'center', paddingHorizontal: 20, gap: 2 }}>
-            <Text style={{ color: ink, fontSize: 12.5, fontWeight: '900', letterSpacing: 2, opacity: 0.88, ...cond }} numberOfLines={1}>
-              {upper(m.team.name)}
-            </Text>
-            <View style={{ flexDirection: 'row', alignItems: 'baseline' }}>
-              <Text style={{ color: ink, fontSize: big ? 47 : 38, fontWeight: '900', lineHeight: big ? 50 : 41, ...cond, ...TABULAR }}>{slash(m.score)}</Text>
-              <Text style={{ color: ink, fontSize: big ? 15.5 : 13, fontWeight: '800', opacity: 0.85, ...cond, ...TABULAR }}> {overs} ov</Text>
-            </View>
-          </View>
-        )}
-        <View pointerEvents="none" style={{ position: 'absolute', top: 5, left: 16, right: 16, height: 11, borderRadius: 999, backgroundColor: 'rgba(255,255,255,0.30)' }} />
-        <LinearGradient colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.20)']} start={{ x: 0, y: 0 }} end={{ x: 0, y: 1 }} style={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: 16 }} pointerEvents="none" />
-      </LinearGradient>
-    </View>
-  );
-}
 
-/** A clay capsule: a plump pill of pastel clay in a team's colour — gradient
- * face stepping down the colour's light side, a bright band caught along the
- * top, its own soft shadow. It grows with its content; nothing inside it is
- * ever cut. */
-function ClayCapsule({ colour, style, children }: { colour: string; style?: StyleProp<ViewStyle>; children?: ReactNode }) {
-  const c = broadcastColour(colour);
-  return (
-    <View style={[{ borderRadius: 999, ...shadow }, style]}>
-      <LinearGradient
-        colors={[shadeHex(c, 0.4), shadeHex(c, 0.29), shadeHex(c, 0.19)]}
-        start={{ x: 0, y: 0 }}
-        end={{ x: 0, y: 1 }}
-        style={{ borderRadius: 999, paddingHorizontal: 17, paddingVertical: 9, overflow: 'hidden' }}
-      >
-        {children}
-        <View pointerEvents="none" style={{ position: 'absolute', top: 3, left: 16, right: 16, height: 5, borderRadius: 999, backgroundColor: 'rgba(255,255,255,0.40)' }} />
-      </LinearGradient>
-    </View>
-  );
-}
 
-/**
- * Clay: a claymorphism bar — the replacement for the Prism FAISAL rejected
- * (2026-12-09), built to his word: a clay scoreboard with the text big. The
- * bar is one chunky, generously rounded clay slab in the batting team's
- * colour softened a pastel step, lit by a bright inner highlight along its
- * top edge and a soft deep shade along its foot. The team badges are thick
- * clay discs pressed into the slab's ends; the score rides a popped-out clay
- * panel in the full team colour at the left (the flip zone — the clay
- * shading stays over the flip); the facts ride the slab's face in big type;
- * the fielding side closes the right end. The batters and the bowler hang
- * below on clay capsules tucked under the slab, the facts' overflow and the
- * chase banner on small clay tablets beneath. No sharp corner anywhere, and
- * the type is a clear step up from the other 3D designs throughout. The
- * native painter and the web canvas draw the same construction.
- */
-function Clay({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
-  const p = m.palette;
-  const tc = broadcastColour(m.team.colour);
-  const oc = broadcastColour(m.opponentColour);
-  const slabInk = readableOn(shadeHex(tc, 0.27));
-  const batInk = readableOn(shadeHex(tc, 0.28));
-  const bowlInk = readableOn(shadeHex(oc, 0.28));
-  const win = useFactWindow(m.facts, 2);
-  const win1 = useFactWindow(m.facts, 1);
-  const oppState = m.opponentScore ? `${m.opponentScore} (${m.opponentOvers ?? ''})` : 'YET TO BAT';
-  const batterCapsules = m.batters.map((b) => (
-    <ClayCapsule key={b.name} colour={m.team.colour}>
-      <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8 }}>
-        <Text style={{ color: batInk, fontSize: 17, fontWeight: b.onStrike ? '900' : '800', letterSpacing: 0.5, ...cond }} numberOfLines={1}>
-          {upper(b.name)}
-          {b.onStrike ? <Text style={{ color: shadeHex(tc, -0.3) }}> *</Text> : null}
-        </Text>
-        <Text style={{ color: batInk, fontSize: 19, fontWeight: '900', ...cond, ...TABULAR }}>{b.runs}</Text>
-        <Text style={{ color: batInk, fontSize: 12.5, fontWeight: '700', opacity: 0.62, ...cond, ...TABULAR }}>({b.balls})</Text>
-      </View>
-    </ClayCapsule>
-  ));
-  const bowlerCapsule = (
-    <ClayCapsule colour={m.opponentColour}>
-      <View style={{ gap: 3 }}>
-        <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 10 }}>
-          <Text style={{ color: bowlInk, fontSize: 10, fontWeight: '800', letterSpacing: 1.8, opacity: 0.7, ...cond }}>BOWLING</Text>
-          <BowlerAnim m={m} style={{ flexDirection: 'row', alignItems: 'baseline', gap: 10 }}>
-            <Text style={{ color: bowlInk, fontSize: 17, fontWeight: '900', letterSpacing: 0.5, ...cond }} numberOfLines={1}>
-              {upper(m.bowler?.name ?? m.opponentName)}
-            </Text>
-            {m.bowler ? (
-              <Text style={{ color: bowlInk, fontSize: 16, fontWeight: '900', ...cond, ...TABULAR }}>{m.bowler.figures}</Text>
-            ) : null}
-          </BowlerAnim>
-        </View>
-        <Balls m={m} size={20} />
-      </View>
-    </ClayCapsule>
-  );
-  const tablets = m.banner || (!m.facts.length && m.strip.length) ? (
-    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 9, paddingLeft: 16 }}>
-      {!m.facts.length && m.strip.length ? (
-        <View style={{ flexDirection: 'row', gap: 7, flexWrap: 'wrap' }}>
-          {m.strip.slice(0, 2).map((s) => (
-            <View key={s.text} style={{ backgroundColor: p.panel, borderRadius: 12, paddingHorizontal: 11, paddingVertical: 5, borderTopWidth: 2, borderTopColor: 'rgba(255,255,255,0.25)', ...shadow }}>
-              <FactText text={s.text} light="#E9E2FA" size={13} />
-            </View>
-          ))}
-        </View>
-      ) : null}
-      <View style={{ flex: 1 }} />
-      {m.banner ? (
-        <View style={{ backgroundColor: p.accent, borderRadius: 12, paddingHorizontal: 11, paddingVertical: 5, borderTopWidth: 2, borderTopColor: 'rgba(255,255,255,0.40)', ...shadow }}>
-          <Text style={{ color: readableOn(p.accent), fontSize: 12.5, fontWeight: '900', letterSpacing: 0.6, ...cond }}>{upper(m.banner)}</Text>
-        </View>
-      ) : null}
-    </View>
-  ) : null;
-  if (narrow) {
-    return (
-      <View style={{ paddingTop: 14, paddingHorizontal: 2 }}>
-        <View style={{ position: 'relative' }}>
-          <LinearGradient colors={[shadeHex(tc, 0.37), shadeHex(tc, 0.28), shadeHex(tc, 0.18)]} start={{ x: 0, y: 0 }} end={{ x: 0, y: 1 }} style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, borderRadius: 28, ...shadowDeep, overflow: 'hidden' }}>
-            <View pointerEvents="none" style={{ position: 'absolute', top: 4, left: 18, right: 18, height: 11, borderRadius: 999, backgroundColor: 'rgba(255,255,255,0.32)' }} />
-            <LinearGradient colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.17)']} start={{ x: 0, y: 0 }} end={{ x: 0, y: 1 }} style={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: 16 }} pointerEvents="none" />
-          </LinearGradient>
-          <View style={{ padding: 14, gap: 12 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-              <ClayDisc logo={m.team.logo} colour={m.team.colour} short={m.team.short} size={64} />
-              <ClayScorePanel m={m} big={false} style={{ flex: 1, height: 108 }} />
-            </View>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-              <View style={{ flex: 1, gap: 3 }}>
-                {m.title ? (
-                  <Text style={{ color: slabInk, fontSize: 10.5, fontWeight: '900', letterSpacing: 1.8, opacity: 0.8, ...cond }} numberOfLines={1}>
-                    {upper(m.title)}
-                  </Text>
-                ) : null}
-                {m.facts.length ? (
-                  <FactFade cycle={win1.cycle}>
-                    <Text style={{ color: slabInk, fontSize: 14.5, fontWeight: '800', ...cond, ...TABULAR }} numberOfLines={1}>
-                      {win1.items[0]?.text}
-                    </Text>
-                  </FactFade>
-                ) : (
-                  <Text style={{ color: slabInk, fontSize: 13.5, fontWeight: '800', ...cond, ...TABULAR }} numberOfLines={1}>
-                    {m.strip[0]?.text ?? ''}
-                  </Text>
-                )}
-              </View>
-              <View style={{ alignItems: 'flex-end', gap: 2 }}>
-                <Text style={{ color: slabInk, fontSize: 14, fontWeight: '900', letterSpacing: 0.5, ...cond }} numberOfLines={1}>
-                  {upper(m.opponentName)}
-                </Text>
-                <Text style={{ color: slabInk, fontSize: 11.5, fontWeight: '700', opacity: 0.78, ...cond, ...TABULAR }}>{oppState}</Text>
-              </View>
-              <ClayDisc logo={m.opponentLogo} colour={m.opponentColour} short={m.opponent} size={52} />
-            </View>
-          </View>
-        </View>
-        <View style={{ gap: 9, marginTop: -8, paddingLeft: 12 }}>
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 9 }}>{batterCapsules}</View>
-          <View style={{ alignSelf: 'flex-start' }}>{bowlerCapsule}</View>
-        </View>
-        {tablets}
-      </View>
-    );
-  }
-  return (
-    <View style={{ paddingTop: 16, paddingHorizontal: 2 }}>
-      <View style={{ position: 'relative', height: 150 }}>
-        <LinearGradient colors={[shadeHex(tc, 0.37), shadeHex(tc, 0.28), shadeHex(tc, 0.18)]} start={{ x: 0, y: 0 }} end={{ x: 0, y: 1 }} style={{ position: 'absolute', top: 23, bottom: 23, left: 0, right: 0, borderRadius: 30, ...shadowDeep, overflow: 'hidden' }}>
-          <View pointerEvents="none" style={{ position: 'absolute', top: 4, left: 20, right: 20, height: 12, borderRadius: 999, backgroundColor: 'rgba(255,255,255,0.32)' }} />
-          <LinearGradient colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.17)']} start={{ x: 0, y: 0 }} end={{ x: 0, y: 1 }} style={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: 18 }} pointerEvents="none" />
-        </LinearGradient>
-        <View style={{ flexDirection: 'row', alignItems: 'center', height: '100%', paddingHorizontal: 16 }}>
-          <ClayDisc logo={m.team.logo} colour={m.team.colour} short={m.team.short} size={106} />
-          <ClayScorePanel m={m} style={{ width: 302, height: 134, marginLeft: 16 }} />
-          <View style={{ flex: 1, marginLeft: 20, gap: 4 }}>
-            {m.title ? (
-              <Text style={{ color: slabInk, fontSize: 11.5, fontWeight: '900', letterSpacing: 2, opacity: 0.8, ...cond }} numberOfLines={1}>
-                {upper(m.title)}
-              </Text>
-            ) : null}
-            {m.facts.length ? (
-              <FactFade cycle={win.cycle}>
-                <View style={{ gap: 3 }}>
-                  {win.items.map((f) => (
-                    <Text key={f.key} style={{ color: slabInk, fontSize: 16.5, fontWeight: '800', ...cond, ...TABULAR }} numberOfLines={1}>
-                      {f.text}
-                    </Text>
-                  ))}
-                </View>
-              </FactFade>
-            ) : (
-              <Text style={{ color: slabInk, fontSize: 15, fontWeight: '800', ...cond, ...TABULAR }} numberOfLines={1}>
-                {m.strip[0]?.text ?? ''}
-              </Text>
-            )}
-          </View>
-          <View style={{ alignItems: 'flex-end', gap: 3, marginRight: 16, maxWidth: 200 }}>
-            <Text style={{ color: slabInk, fontSize: 15.5, fontWeight: '900', letterSpacing: 0.5, textAlign: 'right', ...cond }} numberOfLines={1}>
-              {upper(m.opponentName)}
-            </Text>
-            <Text style={{ color: slabInk, fontSize: 12.5, fontWeight: '700', opacity: 0.78, ...cond, ...TABULAR }}>{oppState}</Text>
-          </View>
-          <ClayDisc logo={m.opponentLogo} colour={m.opponentColour} short={m.opponent} size={84} />
-        </View>
-      </View>
-      <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 10, marginTop: -14, paddingLeft: 148, paddingRight: 4 }}>
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, flex: 1 }}>{batterCapsules}</View>
-        {bowlerCapsule}
-      </View>
-      {tablets}
-    </View>
-  );
-}
 
-/** One slanted segment of the Angle Steps bar: a gradient parallelogram (the slant
- * is the background's, the content stands straight, as in the Angled design) with
- * its own shadow and a lit top edge. The parallelogram spans exactly its own box:
- * with the row's gap, every joint is the same small clean gap at every height —
- * FAISAL's pencil marks (2026-12-09) showed the old ±9 overhang riding each
- * segment over its neighbour by ~12px at every joint. */
-function StepSeg({ stops, style, children, pad = 16 }: { stops: [string, string, string]; style?: StyleProp<ViewStyle>; children?: ReactNode; pad?: number }) {
-  return (
-    <View style={[{ position: 'relative' }, style]}>
-      <LinearGradient
-        colors={stops}
-        start={{ x: 0, y: 0 }}
-        end={{ x: 0, y: 1 }}
-        style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, transform: [{ skewX: '-12deg' }], ...shadow }}
-      />
-      <View pointerEvents="none" style={{ position: 'absolute', top: 0, left: 2, right: 2, height: 2, backgroundColor: 'rgba(255,255,255,0.25)' }} />
-      <View style={{ flex: 1, justifyContent: 'center', paddingHorizontal: pad }}>{children}</View>
-    </View>
-  );
-}
 
-/**
- * Angle Steps: four slanted segments laid over a receding back plate, each
- * segment stepped a little lower than the one before it and throwing its own
- * shadow onto the next — panels stacked in depth, in the sport-broadcast
- * slant. FAISAL (2026-12-09) had the staircase tightened into a close cascade:
- * the first step down is small (4), the rest smaller still (2, 2). His pencil
- * marks on the demo then fixed the joints: no segment rides over its neighbour
- * — each butts against the next with the same small clean gap — and the back
- * plate shifts right so it peeps out at the right end as it does at the start.
- * The native painter and the web canvas carry the same geometry. The badge block leads in the team's colour; the score
- * segment is the lightest step and the flip zone; the rates ride as chips
- * underneath.
- */
-function AngleSteps({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
-  const p = m.palette;
-  const flip = useFlip();
-  const win = useFactWindow(m.facts, 3);
-  const overs = m.overs.split(' / ')[0] ?? m.overs;
-  const scoreStops: [string, string, string] = flip
-    ? [shadeHex(flip.colour, 0.1), flip.colour, shadeHex(flip.colour, -0.07)]
-    : [shadeHex(p.panel, 0.12), p.panel, shadeHex(p.panel, -0.05)];
-  const scoreContent = flip ? (
-    <FlipMotion style={{ justifyContent: 'center' }}>
-      <Text style={{ color: readableOn(flip.colour), fontWeight: '900', fontStyle: 'italic', fontSize: 27, letterSpacing: 2, ...cond }} numberOfLines={1}>
-        {flip.label}
-      </Text>
-    </FlipMotion>
-  ) : (
-    <>
-      <Text style={{ color: p.muted, fontSize: 10, fontWeight: '800', letterSpacing: 1.8, ...cond }} numberOfLines={1}>
-        {upper(m.team.name)}
-      </Text>
-      <View style={{ flexDirection: 'row', alignItems: 'baseline' }}>
-        <Text style={{ color: p.text, fontSize: 30, fontWeight: '900', lineHeight: 33, ...cond, ...TABULAR }}>{slash(m.score)}</Text>
-        <Text style={{ color: p.muted, fontSize: 12, fontWeight: '700', ...cond, ...TABULAR }}> {overs} ov</Text>
-      </View>
-    </>
-  );
-  const batters = (size: number) => (
-    <>
-      {m.batters.map((b) => (
-        <View key={b.name} style={{ flexDirection: 'row', alignItems: 'baseline', gap: 7 }}>
-          <Text style={{ color: b.onStrike ? '#FFFFFF' : '#C7D2E4', fontSize: size, fontWeight: b.onStrike ? '800' : '700', letterSpacing: 0.5, flexShrink: 1, ...cond }} numberOfLines={1}>
-            {upper(b.name)}
-            {b.onStrike ? <Text style={{ color: p.accent }}> *</Text> : null}
-          </Text>
-          <Text style={{ color: '#FFFFFF', fontSize: size + 0.5, fontWeight: '900', marginLeft: 'auto', ...cond, ...TABULAR }}>{b.runs}</Text>
-          <Text style={{ color: '#93A6C4', fontSize: size - 3, fontWeight: '600', ...cond, ...TABULAR }}>({b.balls})</Text>
-        </View>
-      ))}
-    </>
-  );
-  const bowlerBlock = (w?: number) => (
-    <View style={{ width: w, gap: 2 }}>
-      <Text style={{ color: p.muted, fontSize: 8, fontWeight: '700', letterSpacing: 1.8, ...cond }}>BOWLING</Text>
-      <BowlerAnim m={m} style={{ flexDirection: 'row', alignItems: 'baseline', gap: 10 }}>
-        <Text style={{ color: '#FFFFFF', fontSize: 13.5, fontWeight: '800', letterSpacing: 0.5, flexShrink: 1, ...cond }} numberOfLines={1}>
-          {upper(m.bowler?.name ?? m.opponentName)}
-        </Text>
-        {m.bowler ? (
-          <Text style={{ color: p.accent, fontSize: 12.5, fontWeight: '900', marginLeft: 'auto', ...cond, ...TABULAR }}>{m.bowler.figures}</Text>
-        ) : null}
-      </BowlerAnim>
-      <View style={{ marginTop: 3 }}>
-        <Balls m={m} size={18} glass />
-      </View>
-    </View>
-  );
-  const factRow = m.facts.length || m.strip.length || m.banner ? (
-    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 9, paddingLeft: 16 }}>
-      {m.facts.length || m.strip.length ? (
-        <FactFade cycle={m.facts.length ? win.cycle : 'strip'} style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
-          {(m.facts.length ? win.items.map((f) => f.text) : m.strip.slice(0, 3).map((s) => s.text)).map((t) => (
-            <View key={t} style={{ backgroundColor: p.panel, borderRadius: 4, paddingHorizontal: 8, paddingVertical: 3 }}>
-              <FactText text={t} />
-            </View>
-          ))}
-        </FactFade>
-      ) : null}
-      <View style={{ flex: 1 }} />
-      <SideChips m={m} />
-    </View>
-  ) : null;
-  if (narrow) {
-    return (
-      <View style={{ paddingTop: 10, paddingHorizontal: 2 }}>
-        <View style={{ flexDirection: 'row', gap: 6, height: 84 }}>
-          <StepSeg stops={[shadeHex(m.team.colour, 0.13), m.team.colour, shadeHex(m.team.colour, -0.06)]} style={{ width: 92 }} pad={8}>
-            <View style={{ alignItems: 'center', gap: 3 }}>
-              <TeamLogo logo={m.team.logo} colour={m.team.colour} short={m.team.short} size={38} />
-              <Text style={{ color: m.team.text, fontSize: 11.5, fontWeight: '900', letterSpacing: 1, ...cond }}>{upper(m.team.short)}</Text>
-            </View>
-          </StepSeg>
-          <StepSeg stops={scoreStops} style={{ flex: 1, marginTop: 4 }} pad={12}>
-            {scoreContent}
-          </StepSeg>
-        </View>
-        <View style={{ flexDirection: 'row', gap: 6, height: 84, marginTop: 6 }}>
-          <StepSeg stops={[shadeHex(p.bg, 0.1), p.bg, shadeHex(p.bg, -0.05)]} style={{ flex: 1.2 }} pad={12}>
-            <View style={{ gap: 4 }}>{batters(13)}</View>
-          </StepSeg>
-          <StepSeg stops={[shadeHex(p.panel, 0.08), p.panel, shadeHex(p.panel, -0.05)]} style={{ flex: 1, marginTop: 2 }} pad={12}>
-            {bowlerBlock()}
-          </StepSeg>
-        </View>
-        {factRow}
-      </View>
-    );
-  }
-  return (
-    <View style={{ paddingTop: 12, paddingHorizontal: 2 }}>
-      <View style={{ position: 'relative' }}>
-        <View style={{ position: 'absolute', left: 30, top: 0, right: 16, height: 88, backgroundColor: shadeHex(p.bg, -0.04), borderRadius: 6, transform: [{ skewX: '-12deg' }], opacity: 0.85 }} />
-        <View style={{ flexDirection: 'row', gap: 6, paddingTop: 6, height: 112 }}>
-          <StepSeg stops={[shadeHex(m.team.colour, 0.13), m.team.colour, shadeHex(m.team.colour, -0.06)]} style={{ width: 106, height: 88 }} pad={10}>
-            <View style={{ alignItems: 'center', gap: 3 }}>
-              <TeamLogo logo={m.team.logo} colour={m.team.colour} short={m.team.short} size={42} />
-              <Text style={{ color: m.team.text, fontSize: 12.5, fontWeight: '900', letterSpacing: 1, ...cond }}>{upper(m.team.short)}</Text>
-            </View>
-          </StepSeg>
-          <StepSeg stops={scoreStops} style={{ flex: 1.05, height: 88, marginTop: 4 }} pad={16}>
-            {scoreContent}
-          </StepSeg>
-          <StepSeg stops={[shadeHex(p.bg, 0.1), p.bg, shadeHex(p.bg, -0.05)]} style={{ flex: 1.3, height: 88, marginTop: 6 }} pad={16}>
-            <View style={{ gap: 5 }}>{batters(13.5)}</View>
-          </StepSeg>
-          <StepSeg stops={[shadeHex(p.panel, 0.08), p.panel, shadeHex(p.panel, -0.05)]} style={{ width: 240, height: 88, marginTop: 8 }} pad={16}>
-            {bowlerBlock()}
-          </StepSeg>
-        </View>
-      </View>
-      {factRow}
-    </View>
-  );
-}
 
 /* ---------------------------------------------------------------------------------------------
  * Designs 31–35 (2026-12-09, from FAISAL's reference photos). Team colours drive
@@ -2558,87 +2117,6 @@ function Versus({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
   );
 }
 
-/**
- * Card Stack, FAISAL's layout: one long card on top with the teams, the big
- * score and the total overs; below it two cards for the two players; on the
- * right one long card with the bowler's name and figures; below that This
- * Over; below everything a centre dark strip with RUN RATE. The cards sit in
- * the batting side's colour; the strip stays dark. The top card's score is
- * the flip zone.
- */
-function CardStack({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
-  const flip = useFlip();
-  const overs = m.overs.split(' / ')[0] ?? m.overs;
-  const total = m.overs.split(' / ')[1] ?? '';
-  const bat = broadcastColour(m.team.colour);
-  const ink = readableOn(bat);
-  const sub = 'rgba(255,255,255,0.65)';
-  const card = { backgroundColor: bat, borderRadius: 8, ...shadow } as const;
-  const batterCard = (b: ScoreModel['batters'][number]) => (
-    <View key={b.name} style={[{ flex: 1, paddingHorizontal: 14, paddingVertical: 8, justifyContent: 'center', gap: 1 }, card]}>
-      <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 7 }}>
-        <Text style={{ color: ink, fontSize: 13.5, fontWeight: b.onStrike ? '800' : '600', letterSpacing: 0.5, flexShrink: 1, ...cond }} numberOfLines={1}>
-          {upper(b.name)}
-          {b.onStrike ? <Text style={{ color: m.palette.accent }}> *</Text> : null}
-        </Text>
-        <Text style={{ color: ink, fontSize: 16, fontWeight: '900', marginLeft: 'auto', ...cond, ...TABULAR }}>{b.runs}</Text>
-        <Text style={{ color: sub, fontSize: 11.5, fontWeight: '600', ...cond, ...TABULAR }}>({b.balls})</Text>
-      </View>
-      <Text style={{ color: sub, fontSize: 9, fontWeight: '700', letterSpacing: 1.8, ...cond }}>{b.onStrike ? 'ON STRIKE' : 'BATTER'}</Text>
-    </View>
-  );
-  return (
-    <View style={{ gap: 6 }}>
-      <View style={[{ height: narrow ? 54 : 58, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16 }, card]}>
-        <Text style={{ color: ink, fontSize: 14, fontWeight: '900', letterSpacing: 0.8, ...cond }} numberOfLines={1}>
-          {upper(m.team.short)} v {upper(m.opponent)}
-        </Text>
-        <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
-          {flip ? (
-            <FlipMotion>
-              <Text style={{ color: readableOn(flip.colour), fontWeight: '900', fontStyle: 'italic', fontSize: 28, letterSpacing: 3, ...cond }} numberOfLines={1}>
-                {flip.label}
-              </Text>
-            </FlipMotion>
-          ) : (
-            <Text style={{ color: ink, fontSize: 30, fontWeight: '900', lineHeight: 33, ...cond, ...TABULAR }}>{slash(m.score)}</Text>
-          )}
-        </View>
-        <Text style={{ color: ink, fontSize: 17, fontWeight: '900', ...cond, ...TABULAR }}>
-          {overs}
-          <Text style={{ color: sub, fontSize: 12, fontWeight: '700' }}> / {total}</Text>
-        </Text>
-      </View>
-      <View style={{ flexDirection: 'row', gap: 6, height: narrow ? 58 : 62 }}>
-        {m.batters.map((b) => batterCard(b))}
-        <View style={[{ flex: 1.25, paddingHorizontal: 14, paddingVertical: 8, justifyContent: 'center', gap: 1 }, card]}>
-          <Text style={{ color: sub, fontSize: 8.5, fontWeight: '700', letterSpacing: 2, ...cond }}>BOWLING</Text>
-          <BowlerAnim m={m} style={{ flexDirection: 'row', alignItems: 'baseline', gap: 9 }}>
-            <Text style={{ color: ink, fontSize: 14, fontWeight: '800', letterSpacing: 0.5, flexShrink: 1, ...cond }} numberOfLines={1}>
-              {upper(m.bowler?.name ?? m.opponentName)}
-            </Text>
-            {m.bowler ? (
-              <Text style={{ color: m.palette.accent, fontSize: 13.5, fontWeight: '900', marginLeft: 'auto', ...cond, ...TABULAR }}>{m.bowler.figures}</Text>
-            ) : null}
-          </BowlerAnim>
-        </View>
-      </View>
-      <View style={{ flexDirection: 'row', gap: 6 }}>
-        <View style={{ flex: 1 }} />
-        <View style={{ flex: 1 }} />
-        <View style={[{ flex: 1.25, paddingHorizontal: 14, paddingVertical: 7, justifyContent: 'center', gap: 4 }, card]}>
-          <Text style={{ color: sub, fontSize: 8.5, fontWeight: '700', letterSpacing: 2, ...cond }}>THIS OVER</Text>
-          <PslOverBoxes m={m} size={18} />
-        </View>
-      </View>
-      <View style={{ alignSelf: 'center', backgroundColor: m.palette.bg, borderRadius: 999, paddingHorizontal: 20, paddingVertical: 6, ...shadow }}>
-        <Text style={{ color: m.palette.muted, fontSize: 11, fontWeight: '800', letterSpacing: 1.8, ...cond }}>
-          RUN RATE <Text style={{ color: '#FFFFFF', fontSize: 13.5 }}>{m.crr ?? '—'}</Text>
-        </Text>
-      </View>
-    </View>
-  );
-}
 
 /**
  * Equation: the first batter plain, the striker in a dark pill, a dark centre
@@ -2714,9 +2192,14 @@ function Equation({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
           <Text style={{ color: m.palette.accent, fontSize: 13.5, fontWeight: '900', marginLeft: 'auto', ...cond, ...TABULAR }}>{m.bowler.figures}</Text>
         ) : null}
       </BowlerAnim>
-      <Text style={{ color: sub, fontSize: 11, fontWeight: '700', letterSpacing: 1.2, ...cond }} numberOfLines={1}>
-        {upper(m.venue ?? m.title ?? '')}
-      </Text>
+      {narrow ? null : (
+        <Text style={{ color: sub, fontSize: 11, fontWeight: '700', letterSpacing: 1.2, ...cond }} numberOfLines={1}>
+          {upper(m.venue ?? m.title ?? '')}
+        </Text>
+      )}
+      {/* This over's six circles, like every other design (FAISAL, 2026-12-18):
+          Equation was the one layout with no balls at all. */}
+      <Balls m={m} size={narrow ? 15 : 16} />
     </View>
   );
   if (narrow) {
@@ -2754,46 +2237,65 @@ function Equation({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
 }
 
 /**
- * One end's badge, Proud style: a block TALLER than the bar it closes,
- * standing proud of it above and below, in the team's own colour — the
- * gallery logo large on a white plate, the short name beneath; with no logo,
- * the short name stands big where the logo would be. Placed absolutely over
- * the bar row, like the PSL shield.
+ * One end's crest, PSL / Proud style (FAISAL, 2026-12-20: the old tall
+ * rectangular name/logo cards at both ends looked wrong — "ajeeb hain").
+ * Now a round medallion standing proud of the bar: a team-colour ring with
+ * a lit edge, a white inner disc carrying the gallery logo large, or —
+ * with no logo — the short name ONCE, big, in the team colour. The name
+ * is never repeated under itself.
  */
-function ProudBadge({ logo, colour, short, width, side }: { logo: string | null; colour: string; short: string; width: number; side: 'left' | 'right' }) {
-  const ink = readableOn(colour);
+function CrestBadge({ logo, colour, short, width, side, top }: { logo: string | null; colour: string; short: string; width: number; side: 'left' | 'right'; top: number }) {
   const [failed, setFailed] = useState(false);
   const source = logo && !failed ? logoImageSource(logo) : undefined;
+  const inner = Math.round(width * 0.78);
   return (
     <View
       style={{
         position: 'absolute',
-        top: -10,
-        bottom: -10,
+        top,
         ...(side === 'left' ? { left: 0 } : { right: 0 }),
         width,
+        height: width,
+        borderRadius: width / 2,
         zIndex: 3,
-        backgroundColor: colour,
-        borderRadius: 11,
-        borderWidth: 1.5,
-        borderColor: 'rgba(255,255,255,0.4)',
         alignItems: 'center',
         justifyContent: 'center',
-        paddingVertical: 4,
-        gap: 1,
         ...shadow,
       }}
     >
-      {source ? (
-        <Image source={source} onError={() => setFailed(true)} style={{ width: width * 0.72, height: width * 0.72, borderRadius: 8, backgroundColor: '#FFFFFF' }} contentFit="contain" />
-      ) : (
-        <Text style={{ color: ink, fontSize: width * 0.3, fontWeight: '900', ...cond }}>{upper(short)}</Text>
-      )}
-      <Text style={{ color: ink, fontSize: 10.5, fontWeight: '800', letterSpacing: 0.8, ...cond }} numberOfLines={1}>
-        {upper(short)}
-      </Text>
+      <LinearGradient
+        colors={[shadeHex(colour, 0.16), colour, shadeHex(colour, -0.14)]}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 0, y: 1 }}
+        style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, borderRadius: width / 2, borderWidth: 2.5, borderColor: 'rgba(255,255,255,0.9)' }}
+      />
+      <View
+        style={{
+          width: inner,
+          height: inner,
+          borderRadius: inner / 2,
+          backgroundColor: '#FFFFFF',
+          borderWidth: 1.5,
+          borderColor: shadeHex(colour, -0.2),
+          alignItems: 'center',
+          justifyContent: 'center',
+          overflow: 'hidden',
+        }}
+      >
+        {source ? (
+          <Image source={source} onError={() => setFailed(true)} style={{ width: inner * 0.92, height: inner * 0.92 }} contentFit="contain" />
+        ) : (
+          <Text style={{ color: shadeHex(colour, -0.08), fontSize: width * 0.3, fontWeight: '900', letterSpacing: 0.5, ...cond }} numberOfLines={1}>
+            {upper(short)}
+          </Text>
+        )}
+      </View>
     </View>
   );
+}
+
+function ProudBadge({ logo, colour, short, width, side }: { logo: string | null; colour: string; short: string; width: number; side: 'left' | 'right' }) {
+  return <CrestBadge logo={logo} colour={colour} short={short} width={width} side={side} top={width >= 96 ? -4 : 0} />;
 }
 
 /**
@@ -2877,12 +2379,12 @@ function Proud({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
     return (
       <View style={{ paddingTop: 12 }}>
         <View style={{ position: 'relative' }}>
-          <View style={{ position: 'relative', zIndex: 1, flexDirection: 'row', height: 84, borderRadius: 8, overflow: 'hidden', paddingLeft: 92, paddingRight: 92, ...shadow }}>
+          <View style={{ position: 'relative', zIndex: 1, flexDirection: 'row', height: 84, borderRadius: 8, overflow: 'hidden', paddingLeft: 88, paddingRight: 88, ...shadow }}>
             {plate}
             {targetBlock}
           </View>
-          <ProudBadge logo={m.team.logo} colour={m.team.colour} short={m.team.short} width={84} side="left" />
-          <ProudBadge logo={m.opponentLogo} colour={m.opponentColour} short={m.opponent} width={84} side="right" />
+          <ProudBadge logo={m.team.logo} colour={m.team.colour} short={m.team.short} width={88} side="left" />
+          <ProudBadge logo={m.opponentLogo} colour={m.opponentColour} short={m.opponent} width={88} side="right" />
         </View>
         <View style={{ flexDirection: 'row', height: 62, marginTop: 6, borderRadius: 8, overflow: 'hidden', ...shadow }}>
           {batters}
@@ -2900,8 +2402,8 @@ function Proud({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
           {targetBlock}
           {bowlerBlock}
         </View>
-        <ProudBadge logo={m.team.logo} colour={m.team.colour} short={m.team.short} width={88} side="left" />
-        <ProudBadge logo={m.opponentLogo} colour={m.opponentColour} short={m.opponent} width={88} side="right" />
+        <ProudBadge logo={m.team.logo} colour={m.team.colour} short={m.team.short} width={96} side="left" />
+        <ProudBadge logo={m.opponentLogo} colour={m.opponentColour} short={m.opponent} width={96} side="right" />
       </View>
     </View>
   );
@@ -2946,17 +2448,21 @@ const PSL_GOLD = '#FFC93C';
  */
 function PslOverBoxes({ m, size = 19 }: { m: ScoreModel; size?: number }) {
   const p = m.palette;
-  const chips = m.chips.length > 8 ? m.chips.slice(-8) : m.chips;
+  const chips = m.chips;
   const slots = Math.max(6, chips.length);
-  const s = chips.length > 6 ? size - 3 : size;
+  // Every ball gets its box: past the designed eight the boxes (and gap)
+  // shrink to the eight-box span instead of dropping the first balls.
+  const gap = chips.length > 8 ? 2 : 4.5;
+  const s =
+    chips.length > 8 ? (8 * (size - 3) + 7 * 4.5 - (chips.length - 1) * gap) / chips.length : chips.length > 6 ? size - 3 : size;
   return (
-    <View style={{ flexDirection: 'row', gap: 4.5 }}>
+    <View style={{ flexDirection: 'row', gap }}>
       {Array.from({ length: slots }, (_, i) => {
         const c = chips[i];
         if (!c) {
           return <View key={i} style={{ width: s, height: s, borderRadius: 5, borderWidth: 1.5, borderColor: 'rgba(255,255,255,0.5)' }} />;
         }
-        const bg = c.kind === 'four' ? p.four : c.kind === 'six' ? p.six : c.kind === 'wicket' ? p.wicket : c.kind === 'extra' ? p.accent : 'rgba(255,255,255,0.15)';
+        const bg = c.kind === 'empty' ? 'transparent' : c.kind === 'four' ? p.four : c.kind === 'six' ? p.six : c.kind === 'wicket' ? p.wicket : c.kind === 'extra' ? p.accent : 'rgba(255,255,255,0.15)';
         return (
           <View
             key={i}
@@ -2979,50 +2485,11 @@ function PslBallIcon({ size = 15 }: { size?: number }) {
   );
 }
 
-/**
- * One end's badge, PSL style: a shield block TALLER than the bar it closes,
- * standing proud of it above and below, in the team's own colour — the gallery
- * logo large on a white plate, the short name beneath; with no logo, the short
- * name stands big where the logo would be. It is placed absolutely over the
- * bar row, so its height comes from top/bottom: it always spans the row plus
- * its protrusion, and the truck lane above the bar clears its top.
- */
-function PslBadge({ logo, colour, short, width, up, down, side }: { logo: string | null; colour: string; short: string; width: number; up: number; down: number; side: 'left' | 'right' }) {
-  const ink = readableOn(colour);
-  const [failed, setFailed] = useState(false);
-  const source = logo && !failed ? logoImageSource(logo) : undefined;
-  return (
-    <View
-      style={{
-        position: 'absolute',
-        top: -up,
-        bottom: -down,
-        ...(side === 'left' ? { left: 0 } : { right: 0 }),
-        width,
-        zIndex: 3,
-        backgroundColor: colour,
-        borderRadius: 11,
-        borderWidth: 1.5,
-        borderColor: 'rgba(255,255,255,0.4)',
-        alignItems: 'center',
-        justifyContent: 'center',
-        paddingVertical: 4,
-        gap: 1,
-        ...shadow,
-      }}
-    >
-      {/* The crest tab riding the shield's top edge. */}
-      <View style={{ position: 'absolute', top: -4, width: width * 0.42, height: 8, borderTopLeftRadius: 5, borderTopRightRadius: 5, backgroundColor: shadeHex(colour, -0.14), borderWidth: 1, borderColor: 'rgba(255,255,255,0.35)' }} />
-      {source ? (
-        <Image source={source} onError={() => setFailed(true)} style={{ width: width * 0.76, height: width * 0.76, borderRadius: 8, backgroundColor: '#FFFFFF' }} contentFit="contain" />
-      ) : (
-        <Text style={{ color: ink, fontSize: width * 0.32, fontWeight: '900', ...cond }}>{upper(short)}</Text>
-      )}
-      <Text style={{ color: ink, fontSize: 10.5, fontWeight: '800', letterSpacing: 0.8, ...cond }} numberOfLines={1}>
-        {upper(short)}
-      </Text>
-    </View>
-  );
+function PslBadge({ logo, colour, short, width, side }: { logo: string | null; colour: string; short: string; width: number; side: 'left' | 'right' }) {
+  // Centred on the main bar (68 tall wide, 54 narrow), standing proud of it
+  // above and below — a medallion, not a full-height card.
+  const barH = width > 60 ? 68 : 54;
+  return <CrestBadge logo={logo} colour={colour} short={short} width={width} side={side} top={(barH - width) / 2} />;
 }
 
 /**
@@ -3055,7 +2522,6 @@ function PslBar({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
 
   const badgeW = narrow ? 54 : 92;
   const badgeUp = narrow ? 10 : 14;
-  const badgeDown = narrow ? 12 : 19;
   const spacerW = narrow ? 40 : 70;
 
   const barStops: [string, string, string] = flip ? [shadeHex(col, -0.18), shadeHex(col, -0.3), shadeHex(col, -0.36)] : [shadeHex(col, 0.13), col, shadeHex(col, -0.06)];
@@ -3088,7 +2554,7 @@ function PslBar({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
   );
 
   const pills = m.batters.length ? (
-    <View style={{ flexDirection: 'row', gap: 7, marginTop: -7, marginLeft: narrow ? 0 : 8, paddingHorizontal: 3, zIndex: 2 }}>
+    <View style={{ flexDirection: 'row', gap: 7, marginTop: -7, marginLeft: narrow ? 18 : spacerW + 34, paddingHorizontal: 3, zIndex: 2 }}>
       {m.batters.map((b) => (
         <View
           key={b.name}
@@ -3158,8 +2624,8 @@ function PslBar({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
 
   const badges = (
     <>
-      <PslBadge logo={m.team.logo} colour={col} short={m.team.short} width={badgeW} up={badgeUp} down={badgeDown} side="left" />
-      <PslBadge logo={m.opponentLogo} colour={broadcastColour(m.opponentColour)} short={m.opponent} width={badgeW} up={badgeUp} down={badgeDown} side="right" />
+      <PslBadge logo={m.team.logo} colour={col} short={m.team.short} width={badgeW} side="left" />
+      <PslBadge logo={m.opponentLogo} colour={broadcastColour(m.opponentColour)} short={m.opponent} width={badgeW} side="right" />
     </>
   );
 
@@ -3294,50 +2760,6 @@ function Ticker({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
   );
 }
 
-/** Compact corner box: everything in a small card that leaves the picture clear. */
-function Corner({ m }: { m: ScoreModel }) {
-  const p = m.palette;
-  const win = useFactWindow(m.facts, 2);
-  return (
-    <View style={{ width: 300, maxWidth: '100%', borderRadius: 14, overflow: 'hidden', backgroundColor: p.bg, ...shadowDeep }}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: m.team.colour, paddingHorizontal: 12, paddingVertical: 6, borderBottomWidth: 2, borderBottomColor: 'rgba(0,0,0,0.18)' }}>
-        {m.team.logo ? <View style={{ marginRight: 8 }}><TeamLogo logo={m.team.logo} colour={m.team.colour} short={m.team.short} size={26} /></View> : null}
-        <Text style={{ color: m.team.text, fontWeight: '900', fontSize: 14, letterSpacing: 1, flex: 1, fontFamily: CONDENSED }}>
-          {upper(m.team.short)} v {upper(m.opponent)}
-        </Text>
-        <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: m.team.text, opacity: 0.85 }} />
-      </View>
-      <View style={{ paddingHorizontal: 12, paddingTop: 6, paddingBottom: 8, gap: 4 }}>
-        <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8 }}>
-          <FlipScore m={m} size={30} color={p.text} />
-          <Text style={[{ color: p.muted, fontWeight: '700', fontSize: 13, fontFamily: CONDENSED }, TABULAR]}>{m.overs} OV</Text>
-        </View>
-        <Batters m={m} size={14.5} />
-        {m.bowler ? (
-          <BowlerAnim m={m}>
-            <Text style={{ color: p.muted, fontWeight: '700', fontSize: 12, fontFamily: CONDENSED }} numberOfLines={1}>
-              {upper(m.bowler.name)} <Text style={{ color: p.accent }}>{m.bowler.figures}</Text>
-            </Text>
-          </BowlerAnim>
-        ) : null}
-        <View style={{ alignItems: 'flex-start', marginTop: 2 }}>
-          <Chips chips={m.chips} size={20} />
-        </View>
-      </View>
-      {m.facts.length || m.strip.length ? (
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, backgroundColor: p.panel, paddingHorizontal: 12, paddingVertical: 5 }}>
-          <FactFade cycle={m.facts.length ? win.cycle : 'strip'} style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
-            {(m.facts.length ? win.items.map((f) => ({ text: f.text, hot: f.key === 'need' || !!f.urgent })) : m.strip).map((s) => (
-              <Text key={s.text} style={{ color: s.hot ? p.accent : p.text, fontWeight: '800', fontSize: 11, letterSpacing: 0.8, fontFamily: CONDENSED }}>
-                {s.text}
-              </Text>
-            ))}
-          </FactFade>
-        </View>
-      ) : null}
-    </View>
-  );
-}
 
 /** Sport: slanted segments with gaps, a team-colour stripe and heavy italic figures. */
 function Angled({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
@@ -3474,63 +2896,7 @@ function Split({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
   );
 }
 
-/** Stack: an upright card in the corner, one fact per line, the picture left clear. */
-function Stack({ m }: { m: ScoreModel }) {
-  const p = m.palette;
-  const win = useFactWindow(m.facts, 1);
-  return (
-    <View style={{ width: 320, maxWidth: '100%', backgroundColor: p.bg, borderRadius: 16, overflow: 'hidden', borderLeftWidth: 6, borderLeftColor: m.team.colour, ...shadow }}>
-      <View style={{ paddingHorizontal: 14, paddingTop: 10, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-        {m.team.logo ? <TeamLogo logo={m.team.logo} colour={m.team.colour} short={m.team.short} size={34} /> : null}
-        <Text style={{ ...cond, color: p.muted, fontWeight: '800', fontSize: 13, letterSpacing: 2 }}>{upper(m.team.short)}</Text>
-        <FlipScore m={m} size={38} color={p.text} />
-        <Text style={[{ ...cond, color: p.accent, fontWeight: '800', fontSize: 14 }, TABULAR]}>{m.overs}</Text>
-      </View>
-      <View style={{ paddingHorizontal: 14, paddingVertical: 8, gap: 3, backgroundColor: p.panel, marginTop: 6 }}>
-        <Batters m={m} size={15.5} />
-      </View>
-      <View style={{ paddingHorizontal: 14, paddingVertical: 8, gap: 6 }}>
-        <BowlerLine m={m} />
-        <View style={{ alignItems: 'flex-start' }}>
-          <Chips chips={m.chips} size={20} />
-        </View>
-        {m.facts.length ? (
-          <FactFade cycle={win.cycle}>
-            <Text style={{ ...cond, color: win.items[0]?.urgent || win.items[0]?.key === 'need' ? p.accent : p.muted, fontWeight: '700', fontSize: 11, letterSpacing: 1 }} numberOfLines={1}>
-              {win.items[0]?.text}
-            </Text>
-          </FactFade>
-        ) : m.strip.length ? (
-          <Text style={{ ...cond, color: p.muted, fontWeight: '700', fontSize: 11, letterSpacing: 1 }} numberOfLines={1}>
-            {m.strip.map((s) => s.text).join('  ·  ')}
-          </Text>
-        ) : null}
-      </View>
-    </View>
-  );
-}
 
-/** Minimal: one quiet line on a soft shade; the video stays the hero. */
-function Minimal({ m }: { m: ScoreModel }) {
-  const p = m.palette;
-  const striker = m.batters.find((b) => b.onStrike);
-  return (
-    <View style={{ alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 14, backgroundColor: p.bg, borderRadius: 999, paddingHorizontal: 18, paddingVertical: 11, overflow: 'hidden', ...shadowDeep }}>
-      <View pointerEvents="none" style={{ position: 'absolute', top: 0, left: 18, right: 18, height: 1.5, backgroundColor: 'rgba(255,255,255,0.35)' }} />
-      <View pointerEvents="none" style={{ position: 'absolute', bottom: 0, left: 18, right: 18, height: 2, backgroundColor: 'rgba(0,0,0,0.18)' }} />
-      {m.team.logo ? <TeamLogo logo={m.team.logo} colour={m.team.colour} short={m.team.short} size={32} /> : <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: m.team.colour }} />}
-      <Text style={[{ ...cond, color: p.text, fontWeight: '900', fontSize: 27 }, TABULAR]}>{upper(m.team.short)}</Text>
-      <FlipScore m={m} size={27} color={p.text} />
-      <Text style={{ ...cond, color: p.muted, fontWeight: '700', fontSize: 15 }}>({m.overs.split(' ')[0]})</Text>
-      {striker ? (
-        <Text style={{ ...cond, color: p.text, fontWeight: '700', fontSize: 17 }}>
-          {upper(striker.name)} {striker.runs}*
-        </Text>
-      ) : null}
-      <Chips chips={m.chips.slice(-3)} size={20} />
-    </View>
-  );
-}
 
 /** Tab: a slim full-width strip with the score standing up from it like a folder tab. */
 function Tab({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
@@ -3667,37 +3033,6 @@ function Badge({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
   );
 }
 
-/** Score bug: a small centred bug, team v team with the score between, rates underneath. */
-function Bug({ m }: { m: ScoreModel }) {
-  const p = m.palette;
-  return (
-    <View style={{ alignSelf: 'center', alignItems: 'center', ...shadow }}>
-      <View style={{ flexDirection: 'row', alignItems: 'stretch', borderRadius: 10, overflow: 'hidden', borderTopWidth: 1.5, borderTopColor: 'rgba(255,255,255,0.28)' }}>
-        <View style={{ backgroundColor: m.team.colour, paddingHorizontal: 14, justifyContent: 'center', flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-          {m.team.logo ? <TeamLogo logo={m.team.logo} colour={m.team.colour} short={m.team.short} size={30} /> : null}
-          <Text style={{ ...cond, color: m.team.text, fontWeight: '900', fontSize: 18, letterSpacing: 1 }}>{upper(m.team.short)}</Text>
-        </View>
-        <View style={{ backgroundColor: p.bg, paddingHorizontal: 16, paddingVertical: 4, alignItems: 'center' }}>
-          <FlipScore m={m} size={30} color={p.text} align="center" />
-          <Text style={[{ ...cond, color: p.accent, fontWeight: '800', fontSize: 11 }, TABULAR]}>{m.overs} OV</Text>
-        </View>
-        <View style={{ backgroundColor: p.panel, paddingHorizontal: 14, justifyContent: 'center', flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-          {m.opponentLogo ? <TeamLogo logo={m.opponentLogo} colour={m.opponentColour} short={m.opponent} size={26} /> : null}
-          <Text style={{ ...cond, color: p.muted, fontWeight: '800', fontSize: 16, letterSpacing: 1 }}>v {upper(m.opponent)}</Text>
-        </View>
-      </View>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: p.bg, borderBottomLeftRadius: 8, borderBottomRightRadius: 8, paddingHorizontal: 12, paddingVertical: 5, opacity: 0.95 }}>
-        {m.batters.map((b) => (
-          <Text key={b.name} style={{ ...cond, color: p.text, fontWeight: b.onStrike ? '800' : '500', fontSize: 13.5 }}>
-            {upper(b.name)} {b.runs}
-            {b.onStrike ? '*' : ''}
-          </Text>
-        ))}
-        <Chips chips={m.chips.slice(-4)} size={18} />
-      </View>
-    </View>
-  );
-}
 
 /** Lower third: a light plate with a dark tag on top and a red edge, like a news strap. */
 function LowerThird({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
@@ -3749,7 +3084,7 @@ function Gradient({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
   );
 }
 
-/** Round team badge at the end of the TV bug: short code over BATTING / BOWLING. */
+
 function BugBadge({ colour, short, label }: { colour: string; short: string; label: string }) {
   return (
     <View style={{ width: 92, alignItems: 'center', justifyContent: 'center' }}>
@@ -5476,161 +4811,8 @@ function Liquid({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
   );
 }
 
-/** The Cyberpunk score block: the score in glowing white-cyan numerals
- * on gunmetal, a pink under-rule. On a moment the block fills with the
- * event colour and the word rides the flip. */
-function CyberScore({ m, style, big = true }: { m: ScoreModel; style?: StyleProp<ViewStyle>; big?: boolean }) {
-  const flip = useFlip();
-  const overs = m.overs.split(' / ')[0] ?? m.overs;
-  return (
-    <View style={[{ backgroundColor: flip ? flip.colour : '#16161F', justifyContent: 'center', paddingHorizontal: 16, borderLeftWidth: 2, borderLeftColor: '#00F0FF', overflow: 'hidden' }, style]}>
-      {flip ? (
-        <FlipMotion style={{ flex: 1, justifyContent: 'center' }}>
-          <Text style={{ color: readableOn(flip.colour), fontWeight: '900', fontStyle: 'italic', fontSize: big ? 38 : 31, letterSpacing: 1, ...cond }} numberOfLines={1}>
-            {flip.label}
-          </Text>
-        </FlipMotion>
-      ) : (
-        <>
-          <Text style={{ color: '#00F0FF', fontSize: 11, fontWeight: '900', letterSpacing: 2.4, ...cond }} numberOfLines={1}>
-            {upper(m.team.name)}
-          </Text>
-          <View style={{ flexDirection: 'row', alignItems: 'baseline' }}>
-            <Text style={{ color: '#FFFFFF', fontSize: big ? 44 : 37, fontWeight: '900', lineHeight: big ? 47 : 40, textShadowColor: 'rgba(0,240,255,0.75)', textShadowOffset: { width: 0, height: 0 }, textShadowRadius: 13, ...cond, ...TABULAR }}>{slash(m.score)}</Text>
-            <Text style={{ color: '#FF2E88', fontSize: 13.5, fontWeight: '800', ...cond, ...TABULAR }}> {overs} OV</Text>
-          </View>
-          <View style={{ height: 2.5, backgroundColor: '#FF2E88', marginTop: 4, shadowColor: '#FF2E88', shadowOpacity: 0.9, shadowRadius: 6, shadowOffset: { width: 0, height: 0 } }} />
-        </>
-      )}
-    </View>
-  );
-}
 
-/** The Cyberpunk fact block: a neon-framed cell carrying the rotating
- * fact — label cyan, value glowing white. In a chase it pins the
- * equation in pink. Fallbacks keep it full. */
-function CyberFact({ m, style }: { m: ScoreModel; style?: StyleProp<ViewStyle> }) {
-  const win1 = useFactWindow(m.facts, 1);
-  const f = win1.items[0];
-  const rrr = m.facts.find((x) => x.key === 'rrr');
-  const stripText = m.strip[0]?.text;
-  const chase = m.target != null && m.banner;
-  const big = chase
-    ? { label: `TARGET ${String(m.target)}`, value: upper(m.banner ?? ''), sub: rrr ? `RRR ${rrr.value}` : null, cycle: `chase:${m.banner}` }
-    : f
-      ? { label: upper(f.label), value: upper(f.value), sub: null as string | null, cycle: win1.cycle }
-      : stripText
-        ? { label: 'LIVE', value: upper(stripText), sub: null as string | null, cycle: 'strip' }
-        : { label: 'MATCH', value: `${upper(m.team.short)} v ${upper(m.opponent)}`, sub: null as string | null, cycle: 'fixture' };
-  const len = big.value.length;
-  const vsize = len <= 3 ? 36 : len <= 6 ? 31 : len <= 12 ? 26 : len <= 20 ? 21 : 17.5;
-  return (
-    <View style={[{ backgroundColor: '#101018', justifyContent: 'center', paddingHorizontal: 16, borderWidth: 1, borderColor: chase ? 'rgba(255,46,136,0.55)' : 'rgba(0,240,255,0.4)' }, style]}>
-      <FactFade cycle={big.cycle}>
-        <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 10 }}>
-          <Text style={{ color: chase ? '#FF2E88' : '#00F0FF', fontSize: 10.5, fontWeight: '900', letterSpacing: 2.2, ...cond }} numberOfLines={1}>
-            {big.label}
-          </Text>
-          {big.sub ? (
-            <Text style={{ color: '#FF2E88', fontSize: 10.5, fontWeight: '800', letterSpacing: 1.2, ...cond }} numberOfLines={1}>
-              {big.sub}
-            </Text>
-          ) : null}
-        </View>
-        <Text style={{ color: '#FFFFFF', fontSize: vsize, fontWeight: '900', lineHeight: Math.round(vsize * 1.1), textShadowColor: chase ? 'rgba(255,46,136,0.65)' : 'rgba(0,240,255,0.6)', textShadowOffset: { width: 0, height: 0 }, textShadowRadius: 11, ...cond, ...TABULAR }} numberOfLines={1}>
-          {big.value}
-        </Text>
-      </FactFade>
-    </View>
-  );
-}
 
-/**
- * Cyberpunk (30-design batch, 2026-12-09): a dark gunmetal bar lit by
- * neon — cyan borders and glowing numerals, pink under-rules and chase
- * lighting, angular plates at the ends in the teams' colours ringed
- * with neon. The native painter and the web canvas match.
- */
-function Cyberpunk({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
-  const p = m.palette;
-  const tc = broadcastColour(m.team.colour);
-  const oc = broadcastColour(m.opponentColour);
-  const oppState = m.opponentScore ? `${m.opponentScore} (${m.opponentOvers ?? ''})` : 'YET TO BAT';
-  const plate = (logo: string | null, colour: string, short: string, size: number, neon: string) => (
-    <View style={{ width: size + 22, height: size + 22, backgroundColor: colour, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: neon, transform: [{ skewX: '-10deg' }] }}>
-      <View style={{ transform: [{ skewX: '10deg' }] }}>
-        <TeamLogo logo={logo} colour={colour} short={short} size={size} />
-      </View>
-    </View>
-  );
-  const batterRows = (
-    <View style={{ gap: 5 }}>
-      {m.batters.map((b) => (
-        <View key={b.name} style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8 }}>
-          <Text style={{ color: '#FFFFFF', fontSize: 15.5, fontWeight: b.onStrike ? '900' : '600', flexShrink: 1, ...cond }} numberOfLines={1}>
-            {upper(b.name)}
-            {b.onStrike ? <Text style={{ color: '#00F0FF' }}> *</Text> : null}
-          </Text>
-          <Text style={{ color: '#FFFFFF', fontSize: 16.5, fontWeight: '900', marginLeft: 'auto', ...cond, ...TABULAR }}>{b.runs}</Text>
-          <Text style={{ color: p.muted, fontSize: 12, fontWeight: '600', ...cond, ...TABULAR }}>({b.balls})</Text>
-        </View>
-      ))}
-    </View>
-  );
-  const bowlerInner = (
-    <View style={{ gap: 4 }}>
-      <Text style={{ color: '#FF2E88', fontSize: 8.5, fontWeight: '900', letterSpacing: 2.2, ...cond }}>BOWLING</Text>
-      <BowlerAnim m={m} style={{ flexDirection: 'row', alignItems: 'baseline', gap: 9 }}>
-        <Text style={{ color: '#FFFFFF', fontSize: 15.5, fontWeight: '800', flex: 1, minWidth: 0, ...cond }} numberOfLines={1}>
-          {upper(m.bowler?.name ?? m.opponentName)}
-        </Text>
-        {m.bowler ? (
-          <Text style={{ color: '#00F0FF', fontSize: 14.5, fontWeight: '900', marginLeft: 'auto', ...cond, ...TABULAR }}>{m.bowler.figures}</Text>
-        ) : null}
-      </BowlerAnim>
-      <Chips chips={m.chips} size={18} />
-    </View>
-  );
-  if (narrow) {
-    return (
-      <View style={{ paddingTop: 14, paddingHorizontal: 2 }}>
-        <View style={{ backgroundColor: p.bg, borderRadius: 8, borderWidth: 1.5, borderColor: 'rgba(0,240,255,0.5)', padding: 11, gap: 10, shadowColor: '#00F0FF', shadowOpacity: 0.35, shadowRadius: 16, shadowOffset: { width: 0, height: 6 }, elevation: 8 }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 11 }}>
-            {plate(m.team.logo, tc, m.team.short, 42, '#00F0FF')}
-            <CyberScore m={m} big={false} style={{ flex: 1, height: 74 }} />
-          </View>
-          <CyberFact m={m} style={{ height: 58 }} />
-          {batterRows}
-          {bowlerInner}
-        </View>
-      </View>
-    );
-  }
-  return (
-    <View style={{ paddingTop: 14, paddingHorizontal: 2 }}>
-      <View style={{ backgroundColor: p.bg, borderRadius: 8, borderWidth: 1.5, borderColor: 'rgba(0,240,255,0.5)', padding: 12, shadowColor: '#00F0FF', shadowOpacity: 0.35, shadowRadius: 18, shadowOffset: { width: 0, height: 7 }, elevation: 9 }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-          {plate(m.team.logo, tc, m.team.short, 56, '#00F0FF')}
-          <CyberScore m={m} style={{ flex: 1.05, height: 88 }} />
-          <CyberFact m={m} style={{ flex: 1, height: 88 }} />
-          <View style={{ width: 172, gap: 2, paddingHorizontal: 6 }}>
-            <Text style={{ color: '#FFFFFF', fontSize: 14, fontWeight: '900', letterSpacing: 0.6, ...cond }} numberOfLines={1}>
-              {upper(m.opponentName)}
-            </Text>
-            <Text style={{ color: p.muted, fontSize: 11.5, fontWeight: '700', ...cond, ...TABULAR }}>{oppState}</Text>
-          </View>
-          {plate(m.opponentLogo, oc, m.opponent, 56, '#FF2E88')}
-        </View>
-        <View style={{ height: 1, backgroundColor: 'rgba(0,240,255,0.30)', marginVertical: 10 }} />
-        <View style={{ flexDirection: 'row', gap: 14 }}>
-          <View style={{ flex: 1.35, justifyContent: 'center' }}>{batterRows}</View>
-          <View style={{ width: 1, backgroundColor: 'rgba(255,46,136,0.35)' }} />
-          <View style={{ flex: 1, justifyContent: 'center' }}>{bowlerInner}</View>
-        </View>
-      </View>
-    </View>
-  );
-}
 
 /** A Memphis block: a bold colour block with a black edge and a HARD
  * offset shadow — the shadow is a solid black twin shifted down-right,
@@ -5835,173 +5017,8 @@ function Memphis({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
   );
 }
 
-/** The Swiss score block: black grotesque type on white, a red rule under
- * the score. On a moment the block fills with the event colour and the
- * word rides the flip. */
-function SwissScore({ m, style, big = true }: { m: ScoreModel; style?: StyleProp<ViewStyle>; big?: boolean }) {
-  const flip = useFlip();
-  const overs = m.overs.split(' / ')[0] ?? m.overs;
-  return (
-    <View style={[{ backgroundColor: flip ? flip.colour : '#FFFFFF', justifyContent: 'center', paddingHorizontal: 16 }, style]}>
-      {flip ? (
-        <FlipMotion style={{ flex: 1, justifyContent: 'center' }}>
-          <Text style={{ color: readableOn(flip.colour), fontWeight: '900', fontSize: big ? 38 : 31, letterSpacing: 1, ...cond }} numberOfLines={1}>
-            {flip.label}
-          </Text>
-        </FlipMotion>
-      ) : (
-        <>
-          <Text style={{ color: '#111111', fontSize: 11.5, fontWeight: '800', letterSpacing: 2.2, ...cond }} numberOfLines={1}>
-            {upper(m.team.name)}
-          </Text>
-          <View style={{ flexDirection: 'row', alignItems: 'baseline' }}>
-            <Text style={{ color: '#111111', fontSize: big ? 44 : 37, fontWeight: '900', lineHeight: big ? 47 : 40, ...cond, ...TABULAR }}>{slash(m.score)}</Text>
-            <Text style={{ color: '#5A5A5A', fontSize: 13.5, fontWeight: '700', ...cond, ...TABULAR }}> {overs} OV</Text>
-          </View>
-          <View style={{ height: 4, backgroundColor: '#E30613', marginTop: 5 }} />
-        </>
-      )}
-    </View>
-  );
-}
 
-/** The Swiss fact block: a red tracked label over the fact value in big
- * black type. In a chase it pins the equation (TARGET label, the banner
- * as the value, RRR as the sub). Fallbacks keep it full in every state. */
-function SwissFact({ m, style }: { m: ScoreModel; style?: StyleProp<ViewStyle> }) {
-  const win1 = useFactWindow(m.facts, 1);
-  const f = win1.items[0];
-  const rrr = m.facts.find((x) => x.key === 'rrr');
-  const stripText = m.strip[0]?.text;
-  const big =
-    m.target != null && m.banner
-      ? { label: `TARGET ${String(m.target)}`, value: upper(m.banner), sub: rrr ? `RRR ${rrr.value}` : null, cycle: `chase:${m.banner}` }
-      : f
-        ? { label: upper(f.label), value: upper(f.value), sub: null as string | null, cycle: win1.cycle }
-        : stripText
-          ? { label: 'LIVE', value: upper(stripText), sub: null as string | null, cycle: 'strip' }
-          : { label: 'MATCH', value: `${upper(m.team.short)} v ${upper(m.opponent)}`, sub: null as string | null, cycle: 'fixture' };
-  const len = big.value.length;
-  const vsize = len <= 3 ? 36 : len <= 6 ? 31 : len <= 12 ? 26 : len <= 20 ? 21 : 17.5;
-  return (
-    <View style={[{ justifyContent: 'center', paddingHorizontal: 16 }, style]}>
-      <FactFade cycle={big.cycle}>
-        <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 10 }}>
-          <Text style={{ color: '#E30613', fontSize: 10.5, fontWeight: '900', letterSpacing: 2.2, ...cond }} numberOfLines={1}>
-            {big.label}
-          </Text>
-          {big.sub ? (
-            <Text style={{ color: '#E30613', fontSize: 10.5, fontWeight: '800', letterSpacing: 1.4, ...cond }} numberOfLines={1}>
-              {big.sub}
-            </Text>
-          ) : null}
-          {m.title ? (
-            <Text style={{ color: '#5A5A5A', fontSize: 10.5, fontWeight: '700', letterSpacing: 1.8, ...cond }} numberOfLines={1}>
-              {upper(m.title)}
-            </Text>
-          ) : null}
-        </View>
-        <Text style={{ color: '#111111', fontSize: vsize, fontWeight: '900', lineHeight: Math.round(vsize * 1.1), ...cond, ...TABULAR }} numberOfLines={1}>
-          {big.value}
-        </Text>
-      </FactFade>
-    </View>
-  );
-}
 
-/**
- * Swiss Style (30-design batch, 2026-12-09): a precise grid — a white slab
- * raised on a grey backing plate, hairline rules dividing badge, score,
- * fact and fielding blocks over a batters/bowler row, black grotesque
- * type throughout and red only where it means something. The native
- * painter and the web canvas match.
- */
-function Swiss({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
-  const p = m.palette;
-  const hair = 'rgba(17,17,17,0.16)';
-  const oppState = m.opponentScore ? `${m.opponentScore} (${m.opponentOvers ?? ''})` : 'YET TO BAT';
-  const badgeFrame = (logo: string | null, colour: string, short: string, size: number) => (
-    <View style={{ width: size + 10, height: size + 10, borderWidth: 1, borderColor: hair, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFFFFF' }}>
-      <TeamLogo logo={logo} colour={colour} short={short} size={size} />
-    </View>
-  );
-  const batterRows = (
-    <View style={{ gap: 5 }}>
-      {m.batters.map((b) => (
-        <View key={b.name} style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8 }}>
-          <Text style={{ color: p.text, fontSize: 15.5, fontWeight: b.onStrike ? '900' : '600', flexShrink: 1, ...cond }} numberOfLines={1}>
-            {upper(b.name)}
-            {b.onStrike ? <Text style={{ color: p.accent }}> *</Text> : null}
-          </Text>
-          <Text style={{ color: p.text, fontSize: 16.5, fontWeight: '900', marginLeft: 'auto', ...cond, ...TABULAR }}>{b.runs}</Text>
-          <Text style={{ color: p.muted, fontSize: 12, fontWeight: '600', ...cond, ...TABULAR }}>({b.balls})</Text>
-        </View>
-      ))}
-    </View>
-  );
-  const bowlerInner = (
-    <View style={{ gap: 4 }}>
-      <Text style={{ color: p.accent, fontSize: 8.5, fontWeight: '900', letterSpacing: 2.2, ...cond }}>BOWLING</Text>
-      <BowlerAnim m={m} style={{ flexDirection: 'row', alignItems: 'baseline', gap: 9 }}>
-        <Text style={{ color: p.text, fontSize: 15.5, fontWeight: '800', flexShrink: 1, ...cond }} numberOfLines={1}>
-          {upper(m.bowler?.name ?? m.opponentName)}
-        </Text>
-        {m.bowler ? (
-          <Text style={{ color: p.text, fontSize: 14.5, fontWeight: '900', marginLeft: 'auto', ...cond, ...TABULAR }}>{m.bowler.figures}</Text>
-        ) : null}
-      </BowlerAnim>
-      <Chips chips={m.chips} size={18} />
-    </View>
-  );
-  if (narrow) {
-    return (
-      <View style={{ paddingTop: 14, paddingHorizontal: 2 }}>
-        <View pointerEvents="none" style={{ position: 'absolute', top: 21, left: 9, right: -3, bottom: -6, backgroundColor: '#D8D8D2' }} />
-        <View style={{ backgroundColor: '#FFFFFF', borderRadius: 3, padding: 11, gap: 10, ...shadowDeep }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 11 }}>
-            {badgeFrame(m.team.logo, m.team.colour, m.team.short, 44)}
-            <SwissScore m={m} big={false} style={{ flex: 1, height: 76 }} />
-          </View>
-          <View style={{ height: 1, backgroundColor: hair }} />
-          <SwissFact m={m} style={{ height: 54 }} />
-          <View style={{ height: 1, backgroundColor: hair }} />
-          {batterRows}
-          {bowlerInner}
-        </View>
-      </View>
-    );
-  }
-  return (
-    <View style={{ paddingTop: 14, paddingHorizontal: 2 }}>
-      <View pointerEvents="none" style={{ position: 'absolute', top: 21, left: 9, right: -3, bottom: -6, backgroundColor: '#D8D8D2' }} />
-      <View style={{ backgroundColor: '#FFFFFF', borderRadius: 3, padding: 12, ...shadowDeep }}>
-        <View style={{ flexDirection: 'row', alignItems: 'stretch' }}>
-          <View style={{ justifyContent: 'center', paddingRight: 14 }}>{badgeFrame(m.team.logo, m.team.colour, m.team.short, 54)}</View>
-          <View style={{ width: 1, backgroundColor: hair }} />
-          <SwissScore m={m} style={{ flex: 1.1, height: 88 }} />
-          <View style={{ width: 1, backgroundColor: hair }} />
-          <SwissFact m={m} style={{ flex: 1, height: 88 }} />
-          <View style={{ width: 1, backgroundColor: hair }} />
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingLeft: 14 }}>
-            <View style={{ gap: 2 }}>
-              <Text style={{ color: p.text, fontSize: 13, fontWeight: '900', letterSpacing: 0.6, textAlign: 'right', ...cond }} numberOfLines={1}>
-                {upper(m.opponentName)}
-              </Text>
-              <Text style={{ color: p.muted, fontSize: 11.5, fontWeight: '700', textAlign: 'right', ...cond, ...TABULAR }}>{oppState}</Text>
-            </View>
-            {badgeFrame(m.opponentLogo, m.opponentColour, m.opponent, 44)}
-          </View>
-        </View>
-        <View style={{ height: 1, backgroundColor: hair, marginVertical: 10 }} />
-        <View style={{ flexDirection: 'row', alignItems: 'stretch' }}>
-          <View style={{ flex: 1.35, justifyContent: 'center', paddingRight: 14 }}>{batterRows}</View>
-          <View style={{ width: 1, backgroundColor: hair }} />
-          <View style={{ flex: 1, justifyContent: 'center', paddingLeft: 14 }}>{bowlerInner}</View>
-        </View>
-      </View>
-    </View>
-  );
-}
 
 function BentoTile({ bg, style, children }: { bg: string; style?: StyleProp<ViewStyle>; children?: ReactNode }) {
   return (
@@ -6354,143 +5371,8 @@ function Y2k({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
   );
 }
 
-/** A retro-future badge: the logo inside a double ring — cream outside,
- * teal inside — like the badges on a vintage-future broadcast console. */
-function RetroDisc({ logo, colour, short, size }: { logo: string | null; colour: string; short: string; size: number }) {
-  return (
-    <View style={{ width: size, height: size, borderRadius: size / 2, borderWidth: 2.5, borderColor: '#FFF6E5', alignItems: 'center', justifyContent: 'center' }}>
-      <View style={{ width: size - 7, height: size - 7, borderRadius: (size - 7) / 2, borderWidth: 2, borderColor: '#1B4A47', alignItems: 'center', justifyContent: 'center', backgroundColor: colour }}>
-        <TeamLogo logo={logo} colour={colour} short={short} size={size - 13} />
-      </View>
-    </View>
-  );
-}
 
-/** The retro-future score zone: the team name in cream, the score glowing
- * amber like old digital lettering. On a moment the zone swaps to the
- * event colour and the word rides the flip inside it. */
-function RetroScore({ m, style, big = true }: { m: ScoreModel; style?: StyleProp<ViewStyle>; big?: boolean }) {
-  const flip = useFlip();
-  const overs = m.overs.split(' / ')[0] ?? m.overs;
-  return (
-    <View style={[{ borderRadius: 14, overflow: 'hidden', backgroundColor: flip ? flip.colour : 'transparent' }, style]}>
-      {flip ? (
-        <FlipMotion style={{ flex: 1, justifyContent: 'center', paddingHorizontal: 8 }}>
-          <Text style={{ color: readableOn(flip.colour), fontWeight: '900', fontStyle: 'italic', fontSize: big ? 34 : 28, letterSpacing: 1, ...cond }} numberOfLines={1}>
-            {flip.label}
-          </Text>
-        </FlipMotion>
-      ) : (
-        <View style={{ flex: 1, justifyContent: 'center', paddingHorizontal: 8 }}>
-          <Text style={{ color: '#FFF6E5', fontSize: 11.5, fontWeight: '800', letterSpacing: 2.2, ...cond }} numberOfLines={1}>
-            {upper(m.team.name)}
-          </Text>
-          <View style={{ flexDirection: 'row', alignItems: 'baseline' }}>
-            <Text style={{ color: '#FFB347', fontSize: big ? 40 : 33, fontWeight: '900', lineHeight: big ? 43 : 36, letterSpacing: 1.5, textShadowColor: 'rgba(255,179,71,0.5)', textShadowOffset: { width: 0, height: 0 }, textShadowRadius: 7, ...cond, ...TABULAR }}>{slash(m.score)}</Text>
-            <Text style={{ color: '#FFF6E5', fontSize: 13, fontWeight: '700', ...cond, ...TABULAR }}> {overs} OV</Text>
-          </View>
-        </View>
-      )}
-    </View>
-  );
-}
 
-/**
- * Retrofuturism (30-design batch, 2026-12-09): a deep-teal capsule with
- * cream pinstripes and double-ringed badges — vintage-future broadcast
- * furniture — the score in glowing amber digital lettering, the facts
- * read out in a dark digital window, and a curved strip underneath for
- * the players. The native painter and the web canvas match.
- */
-function RetroFuture({ m, narrow }: { m: ScoreModel; narrow: boolean }) {
-  const p = m.palette;
-  const win1 = useFactWindow(m.facts, 1);
-  const oppState = m.opponentScore ? `${m.opponentScore} (${m.opponentOvers ?? ''})` : 'YET TO BAT';
-  const factWindow = (flex: boolean) => (
-    <View style={{ backgroundColor: '#0A2422', borderRadius: 10, paddingHorizontal: 13, paddingVertical: 7, ...(flex ? { flex: 1 } : {}) }}>
-      {m.facts.length ? (
-        <FactFade cycle={win1.cycle}>
-          <Text style={{ color: '#FFB347', fontSize: 15.5, fontWeight: '800', letterSpacing: 1, ...cond, ...TABULAR }} numberOfLines={1}>
-            {win1.items[0]?.text}
-          </Text>
-        </FactFade>
-      ) : (
-        <Text style={{ color: '#FFB347', fontSize: 14, fontWeight: '800', letterSpacing: 1, ...cond, ...TABULAR }} numberOfLines={1}>
-          {m.strip[0]?.text ?? ''}
-        </Text>
-      )}
-    </View>
-  );
-  const battersLine = (
-    <Text style={{ ...cond, ...TABULAR }} numberOfLines={1}>
-      {m.batters.map((b, i) => (
-        <Text key={b.name}>
-          {i > 0 ? <Text style={{ color: p.muted }}>  ·  </Text> : null}
-          <Text style={{ color: b.onStrike ? p.text : p.muted, fontSize: 14.5, fontWeight: b.onStrike ? '800' : '600' }}>
-            {b.name}
-            {b.onStrike ? ' *' : ''}
-          </Text>
-          <Text style={{ color: p.text, fontSize: 15.5, fontWeight: '900' }}> {b.runs}</Text>
-          <Text style={{ color: p.muted, fontSize: 12.5, fontWeight: '600' }}> ({b.balls})</Text>
-        </Text>
-      ))}
-    </Text>
-  );
-  const bowlerLine = (
-    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-      <BowlerAnim m={m}>
-        <Text style={{ ...cond, ...TABULAR }} numberOfLines={1}>
-          <Text style={{ color: p.text, fontSize: 14.5, fontWeight: '800' }}>{m.bowler?.name ?? m.opponentName}</Text>
-          {m.bowler ? <Text style={{ color: p.accent, fontSize: 15, fontWeight: '900' }}>  {m.bowler.figures}</Text> : null}
-        </Text>
-      </BowlerAnim>
-      <Chips chips={m.chips} size={17} />
-    </View>
-  );
-  if (narrow) {
-    return (
-      <View style={{ paddingTop: 12, paddingHorizontal: 2, gap: 8 }}>
-        <LinearGradient colors={[p.panel, p.bg]} start={{ x: 0, y: 0 }} end={{ x: 0, y: 1 }} style={{ borderRadius: 26, paddingHorizontal: 14, paddingVertical: 11, gap: 8, borderTopWidth: 1.5, borderBottomWidth: 1.5, borderColor: 'rgba(255,246,229,0.5)' }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 11 }}>
-            <RetroDisc logo={m.team.logo} colour={m.team.colour} short={m.team.short} size={56} />
-            <RetroScore m={m} big={false} style={{ flex: 1, height: 62 }} />
-            <RetroDisc logo={m.opponentLogo} colour={m.opponentColour} short={m.opponent} size={44} />
-          </View>
-          {factWindow(false)}
-          <Text style={{ color: p.muted, fontSize: 11.5, fontWeight: '700', ...cond, ...TABULAR }}>
-            {upper(m.opponentName)} · {oppState}
-          </Text>
-        </LinearGradient>
-        <View style={{ backgroundColor: p.panel, borderRadius: 24, paddingHorizontal: 16, paddingVertical: 9, gap: 5 }}>
-          {battersLine}
-          {bowlerLine}
-        </View>
-      </View>
-    );
-  }
-  return (
-    <View style={{ paddingTop: 14, paddingHorizontal: 2 }}>
-      <LinearGradient colors={[p.panel, p.bg]} start={{ x: 0, y: 0 }} end={{ x: 0, y: 1 }} style={{ borderRadius: 46, height: 92, paddingHorizontal: 18, flexDirection: 'row', alignItems: 'center', gap: 14, borderTopWidth: 1.5, borderBottomWidth: 1.5, borderColor: 'rgba(255,246,229,0.5)', shadowColor: '#000', shadowOpacity: 0.4, shadowRadius: 13, shadowOffset: { width: 0, height: 7 }, elevation: 8 }}>
-        <RetroDisc logo={m.team.logo} colour={m.team.colour} short={m.team.short} size={64} />
-        <RetroScore m={m} style={{ width: 252, height: 70 }} />
-        {factWindow(true)}
-        <View style={{ width: 150 }}>
-          <Text style={{ color: p.text, fontSize: 14.5, fontWeight: '800', ...cond }} numberOfLines={1}>
-            {upper(m.opponentName)}
-          </Text>
-          <Text style={{ color: p.muted, fontSize: 12, fontWeight: '700', ...cond, ...TABULAR }} numberOfLines={1}>
-            {oppState}
-          </Text>
-        </View>
-        <RetroDisc logo={m.opponentLogo} colour={m.opponentColour} short={m.opponent} size={50} />
-      </LinearGradient>
-      <View style={{ backgroundColor: p.panel, borderRadius: 30, marginTop: 8, paddingHorizontal: 22, height: 54, flexDirection: 'row', alignItems: 'center', gap: 16 }}>
-        <View style={{ flex: 1 }}>{battersLine}</View>
-        {bowlerLine}
-      </View>
-    </View>
-  );
-}
 
 /** An organic cell: a sculpted pebble of leaf-green — big soft rounding,
  * a warm light caught along its top, a deep soft shadow under it. */

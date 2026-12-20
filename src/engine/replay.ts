@@ -111,20 +111,33 @@ function computeNeeds(setup: MatchSetup, inn: Working): InningsState['needs'] {
 function markFor(e: BallEvent, legal: boolean): BallMark {
   const runs = e.runs;
   const w = e.wicket ? '+W' : '';
+  const fromBat = e.extra === undefined || (e.extra === 'noball' && (e.noBallRunsFrom ?? 'bat') === 'bat');
+  const batRuns = fromBat ? runs : 0;
   if (e.extra === 'wide') {
-    return { label: `Wd${runs ? `+${String(runs)}` : ''}${w}`, legal, runs, kind: e.wicket ? 'wicket' : 'extra' };
+    return { label: `Wd${runs ? `+${String(runs)}` : ''}${w}`, legal, runs, batRuns, kind: e.wicket ? 'wicket' : 'extra' };
   }
   if (e.extra === 'noball') {
-    return { label: `Nb${runs ? `+${String(runs)}` : ''}${w}`, legal, runs, kind: e.wicket ? 'wicket' : 'extra' };
+    // A boundary off the bat on a no-ball is still a FOUR/SIX (issue 14):
+    // kind four/six is what the flip, truck, moment, voice and highlights
+    // all key on. The label keeps Nb+ so the over still reads honestly.
+    // No-ball byes stay 'extra' — the bat never touched it.
+    const kind = e.wicket
+      ? 'wicket'
+      : e.boundary && fromBat && runs === 6
+        ? 'six'
+        : e.boundary && fromBat && runs === 4
+          ? 'four'
+          : 'extra';
+    return { label: `Nb${runs ? `+${String(runs)}` : ''}${w}`, legal, runs, batRuns, kind };
   }
   if (e.extra === 'bye' || e.extra === 'legbye') {
     const tag = e.extra === 'bye' ? 'B' : 'Lb';
-    return { label: `${String(runs)}${tag}${w}`, legal, runs, kind: e.wicket ? 'wicket' : 'extra' };
+    return { label: `${String(runs)}${tag}${w}`, legal, runs, batRuns, kind: e.wicket ? 'wicket' : 'extra' };
   }
-  if (e.wicket) return { label: runs ? `${String(runs)}+W` : 'W', legal, runs, kind: 'wicket' };
-  if (e.boundary && runs === 6) return { label: '6', legal, runs, kind: 'six' };
-  if (e.boundary && runs === 4) return { label: '4', legal, runs, kind: 'four' };
-  return { label: runs === 0 ? '•' : String(runs), legal, runs, kind: runs === 0 ? 'dot' : 'run' };
+  if (e.wicket) return { label: runs ? `${String(runs)}+W` : 'W', legal, runs, batRuns, kind: 'wicket' };
+  if (e.boundary && runs === 6) return { label: '6', legal, runs, batRuns, kind: 'six' };
+  if (e.boundary && runs === 4) return { label: '4', legal, runs, batRuns, kind: 'four' };
+  return { label: runs === 0 ? '•' : String(runs), legal, runs, batRuns, kind: runs === 0 ? 'dot' : 'run' };
 }
 
 /**
@@ -444,11 +457,34 @@ export function runRate(runs: number, legalBalls: number, ballsPerOver = 6): num
   return legalBalls === 0 ? 0 : (runs * ballsPerOver) / legalBalls;
 }
 
+/**
+ * The overs THIS innings is played over — never blindly setup.overs: a Super
+ * Over innings is one over whatever the match's size, and a rain cut lowers
+ * setup.overs for the chase alone while the first innings keeps the
+ * allocation it was played under. Every need/RRR/overs/projected figure
+ * reads its quota from here, so they cannot disagree.
+ */
+export function inningsQuotaOvers(state: MatchState, inn: InningsState = state.current): number {
+  if (inn.superOver) return 1;
+  if (inn === state.innings[0]) return state.setup.dls?.innings1Overs ?? state.setup.overs;
+  return state.setup.overs;
+}
+
+/** "Team B won by 10 runs (Super Over)" — a Super Over win is never a plain
+ * win (types.ts). Null unless the result is a win. The one place the label
+ * is written; scoreboard, scorecard and cards all read it from here. */
+export function wonByText(state: MatchState): string | null {
+  const r = state.result;
+  if (r?.kind !== 'won') return null;
+  const unit = r.by === 'runs' ? (r.margin === 1 ? 'run' : 'runs') : r.margin === 1 ? 'wicket' : 'wickets';
+  return `${state.setup.teams[r.winner].name} won by ${String(r.margin)} ${unit}${r.superOver ? ' (Super Over)' : ''}`;
+}
+
 /** What the chasing side needs: runs, balls left, and the required rate. */
 export function chase(state: MatchState): { runs: number; balls: number; rate: number } | null {
   if (state.target === null || state.result) return null;
   const inn = state.current;
-  const balls = state.setup.overs * state.setup.rules.ballsPerOver - inn.legalBalls;
+  const balls = inningsQuotaOvers(state, inn) * state.setup.rules.ballsPerOver - inn.legalBalls;
   const runs = Math.max(0, state.target - inn.runs);
   return { runs, balls, rate: balls > 0 ? (runs * state.setup.rules.ballsPerOver) / balls : 0 };
 }

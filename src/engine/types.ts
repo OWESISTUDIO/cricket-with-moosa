@@ -149,6 +149,12 @@ export interface BallMark {
   legal: boolean;
   runs: number;
   kind: 'dot' | 'run' | 'four' | 'six' | 'wicket' | 'extra';
+  /**
+   * Runs credited to the striker on this ball (0 for wides/byes/leg-byes,
+   * including no-ball byes). Milestone/moment maths reads this, so a
+   * no-ball four crossing fifty still sends the truck (issue 14).
+   */
+  batRuns?: number;
   /** Who faced and who bowled — for commentary and highlights. */
   batter?: PlayerId;
   bowler?: PlayerId;

@@ -1,3 +1,4 @@
+import { inningsQuotaOvers } from './replay';
 import type { MatchState } from './types';
 
 /**
@@ -21,11 +22,12 @@ export function isThriller(state: MatchState): boolean {
   const inn = state.current;
   if (inn.closed) return false;
   const bpo = state.setup.rules.ballsPerOver;
-  const ballsLeft = state.setup.overs * bpo - inn.legalBalls;
+  const ballsLeft = inningsQuotaOvers(state, inn) * bpo - inn.legalBalls;
   if (ballsLeft < 1 || ballsLeft > 2 * bpo) return false;
   const runsNeeded = state.target - inn.runs;
   if (runsNeeded < 2) return false;
-  if (inn.wickets >= state.setup.teams[inn.batting].players.length - 1) return false;
+  const maxWickets = inn.superOver ? 2 : state.setup.teams[inn.batting].players.length - 1;
+  if (inn.wickets >= maxWickets) return false;
   const rrr = (runsNeeded / ballsLeft) * bpo;
   return rrr >= 9;
 }

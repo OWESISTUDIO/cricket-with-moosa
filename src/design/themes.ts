@@ -25,18 +25,14 @@ export type Layout =
   | 'bar'
   | 'pills'
   | 'ticker'
-  | 'corner'
   | 'angled'
   | 'glass'
   | 'split'
-  | 'stack'
-  | 'minimal'
   | 'tab'
   | 'ribbon'
   | 'neonline'
   | 'blocks'
   | 'badge'
-  | 'bug'
   | 'lowerthird'
   | 'gradient'
   | 'tvbug'
@@ -47,11 +43,8 @@ export type Layout =
   | 'depth3d'
   | 'glassstack'
   | 'metalshield'
-  | 'clay'
-  | 'anglesteps'
   | 'waves'
   | 'versus'
-  | 'cardstack'
   | 'equation'
   | 'proud'
   | 'neumorph'
@@ -62,10 +55,7 @@ export type Layout =
   | 'maximal'
   | 'bento'
   | 'y2k'
-  | 'retrofuture'
-  | 'swiss'
   | 'memphis'
-  | 'cyberpunk'
   | 'flat3d'
   | 'isometric'
   | 'liquid'
@@ -135,13 +125,6 @@ export const DESIGNS: Design[] = [
     palette: { bg: '#2B1330', panel: '#43204A', text: '#FFF5F2', muted: '#D7AFC4', accent: '#FF8A4C', four: '#4FC3F7', six: '#FFD54F', wicket: '#FF5370' },
   },
   {
-    id: 'clean-white',
-    name: 'Corner',
-    shape: 'soft',
-    layout: 'corner',
-    palette: { bg: '#FFFFFF', panel: '#EEF1F5', text: '#14181F', muted: '#5D6675', accent: '#0A66C2', four: '#0A66C2', six: '#7B3FE4', wicket: '#D93025' },
-  },
-  {
     id: 'night-neon',
     name: 'Neon Pills',
     shape: 'pill',
@@ -168,20 +151,6 @@ export const DESIGNS: Design[] = [
     shape: 'sharp',
     layout: 'split',
     palette: { bg: '#111318', panel: '#1E2128', text: '#FFFFFF', muted: '#A3A9B6', accent: '#FFC93C', four: '#2F80ED', six: '#9B51E0', wicket: '#EB5757' },
-  },
-  {
-    id: 'stack',
-    name: 'Stack',
-    shape: 'soft',
-    layout: 'stack',
-    palette: { bg: '#0B1F3A', panel: '#13305A', text: '#FFFFFF', muted: '#9DB4D6', accent: '#FFD166', four: '#4CC9F0', six: '#F72585', wicket: '#EF476F' },
-  },
-  {
-    id: 'minimal',
-    name: 'Minimal',
-    shape: 'pill',
-    layout: 'minimal',
-    palette: { bg: 'rgba(0,0,0,0.55)', panel: 'rgba(255,255,255,0.12)', text: '#FFFFFF', muted: '#D0D0D0', accent: '#FFFFFF', four: '#3D8BFD', six: '#B76BFF', wicket: '#FF5C5C' },
   },
   {
     id: 'tab',
@@ -217,13 +186,6 @@ export const DESIGNS: Design[] = [
     shape: 'pill',
     layout: 'badge',
     palette: { bg: '#0E1B33', panel: '#182A4D', text: '#FFFFFF', muted: '#A4B5D6', accent: '#FFC93C', four: '#4C9AFF', six: '#B58CFF', wicket: '#FF6B6B' },
-  },
-  {
-    id: 'bug',
-    name: 'Score Bug',
-    shape: 'soft',
-    layout: 'bug',
-    palette: { bg: '#121212', panel: '#1F1F1F', text: '#FFFFFF', muted: '#A0A0A0', accent: '#2EE07A', four: '#2D9CDB', six: '#BB6BD9', wicket: '#EB5757' },
   },
   {
     id: 'lowerthird',
@@ -333,34 +295,6 @@ export const DESIGNS: Design[] = [
     palette: { bg: '#2E3440', panel: '#1C212B', text: '#FFFFFF', muted: '#B9C2D0', accent: '#FFC93C', four: '#2563A8', six: '#7E3FD8', wicket: '#D7263D' },
   },
   {
-    // Clay (3D set, 2026-12-09 — built in place of the Prism FAISAL rejected,
-    // which itself replaced the Hover Card): a claymorphism bar. The slab is
-    // a chunky, generously rounded lump of clay in the batting team's colour
-    // softened a pastel step — a bright inner highlight along its top edge, a
-    // soft deep shade along its foot. The team badges are thick clay discs
-    // pressed INTO the slab's ends; the score rides a popped-out clay panel
-    // in the full team colour (the flip zone); the batters and bowler hang
-    // below on clay capsules and the facts on small clay tablets. The type
-    // is a clear step bigger than the other 3D designs — FAISAL's explicit
-    // demand for this one. The palette below only backs the picker thumbnail
-    // and the shared chips; the bar itself is team-coloured in the renderers.
-    id: 'clay',
-    name: 'Clay',
-    shape: 'soft',
-    layout: 'clay',
-    palette: { bg: '#2B2140', panel: '#3E2F5C', text: '#FFFFFF', muted: '#C9BCE6', accent: '#FFC93C', four: '#2563A8', six: '#7E3FD8', wicket: '#D7263D' },
-  },
-  {
-    // Angle Steps (3D set, 2026-12-09): slanted segments on a receding back plate,
-    // each segment stepped a few pixels lower than the one before it and throwing
-    // its own shadow, so the bar reads as panels laid over one another in depth.
-    id: 'angle-steps',
-    name: 'Angle Steps',
-    shape: 'sharp',
-    layout: 'anglesteps',
-    palette: { bg: '#0E2233', panel: '#17334A', text: '#FFFFFF', muted: '#9CC9DE', accent: '#4DE8C2', four: '#4CC9F0', six: '#F72585', wicket: '#EF476F' },
-  },
-  {
     // Waves (2026-12-09, from FAISAL's reference photo): batters on the
     // batting side's colour left, a white centre plate with the team and the
     // big score, overs and run rate, the bowler on the bowling side's colour
@@ -383,19 +317,6 @@ export const DESIGNS: Design[] = [
     shape: 'sharp',
     layout: 'versus',
     palette: { bg: '#0B0D10', panel: '#1E2128', text: '#FFFFFF', muted: '#A3A9B6', accent: '#FFC93C', four: '#2F80ED', six: '#7E3FD8', wicket: '#EB5757' },
-  },
-  {
-    // Card Stack (2026-12-09, from FAISAL's reference photo, his layout):
-    // one long card on top with the teams, the big score and the total overs;
-    // below it two cards for the two players; on the right one long card with
-    // the bowler's name and figures; below that This Over; below everything a
-    // centre dark strip with RUN RATE. The cards sit in the batting side's
-    // colour; the middle strip stays dark.
-    id: 'card-stack',
-    name: 'Card Stack',
-    shape: 'soft',
-    layout: 'cardstack',
-    palette: { bg: '#10182E', panel: '#1E2A45', text: '#FFFFFF', muted: '#9FB0C9', accent: '#FFC93C', four: '#2563A8', six: '#7E3FD8', wicket: '#D7263D' },
   },
   {
     // Equation (2026-12-09, from FAISAL's reference photo): the first batter
@@ -515,30 +436,6 @@ export const DESIGNS: Design[] = [
     palette: { bg: '#10131F', panel: '#1B2138', text: '#FFFFFF', muted: '#B9C2DC', accent: '#7DF9FF', four: '#3D8BFD', six: '#FF71CE', wicket: '#FF3860' },
   },
   {
-    // Retrofuturism (30-design batch, 2026-12-09): a deep-teal capsule
-    // with cream pinstripes and double-ringed badges; the score glows
-    // amber like the digital lettering of a vintage-future broadcast,
-    // the facts read out in a dark digital window.
-    id: 'retrofuturism',
-    name: 'Retrofuturism',
-    shape: 'pill',
-    layout: 'retrofuture',
-    palette: { bg: '#123332', panel: '#1B4A47', text: '#FFF6E5', muted: '#A8C8BE', accent: '#FFB347', four: '#3D8BFD', six: '#B76BFF', wicket: '#FF6B5B' },
-  },
-  {
-    // Swiss Style (30-design batch, 2026-12-09): International Typographic
-    // Style — a precise grid of white panels raised on a grey backing
-    // plate, black grotesque type, hairline rules, and one red accent:
-    // the rule under the score and the small tracked labels. Shallow but
-    // real dimension (FAISAL's no-flat rule): the slab sits on the offset
-    // backing plate with a deep shadow.
-    id: 'swiss',
-    name: 'Swiss Style',
-    shape: 'sharp',
-    layout: 'swiss',
-    palette: { bg: '#FFFFFF', panel: '#F1F1ED', text: '#111111', muted: '#5A5A5A', accent: '#E30613', four: '#2563A8', six: '#7E3FD8', wicket: '#D7263D' },
-  },
-  {
     // Memphis Design (30-design batch, 2026-12-09): the 80s Memphis Group
     // look — a warm cream stage scattered with confetti geometry (dots,
     // squiggles, triangles, crosses), the play in bold 3D blocks with
@@ -549,17 +446,6 @@ export const DESIGNS: Design[] = [
     shape: 'soft',
     layout: 'memphis',
     palette: { bg: '#FFF3E0', panel: '#FFFFFF', text: '#1D1D1B', muted: '#6B6259', accent: '#FF5964', four: '#2563A8', six: '#7E3FD8', wicket: '#D7263D' },
-  },
-  {
-    // Cyberpunk (30-design batch, 2026-12-09): a dark gunmetal bar with
-    // clipped corners, neon cyan and pink lighting — glowing score
-    // numerals, illuminated borders, angular hazard notches. Team
-    // colours ride the badge rings and the score glow.
-    id: 'cyberpunk',
-    name: 'Cyberpunk',
-    shape: 'sharp',
-    layout: 'cyberpunk',
-    palette: { bg: '#0B0B12', panel: '#16161F', text: '#FFFFFF', muted: '#9BA3B4', accent: '#00F0FF', four: '#3D8BFD', six: '#FF2E88', wicket: '#FF3860' },
   },
   {
     // Flat Design 3D (30-design batch, 2026-12-09): flat-design colour
@@ -799,7 +685,11 @@ export function designById(id: string | undefined): Design {
 /** The two halves of a design id. */
 export function designParts(id: string | undefined): { style: string; theme: string | null } {
   const [style, theme] = (id ?? '').split('|');
-  return { style: style || (DESIGNS[0]?.id ?? 'broadcast'), theme: theme || null };
+  // A match saved on a design FAISAL removed (2026-12-20: Corner, Stack,
+  // Score Bug, Minimal, Clay, Angle Steps, Card Stack, Retrofuturism,
+  // Swiss, Cyberpunk) falls back to Broadcast — never a broken picker.
+  const known = style != null && DESIGNS.some((d) => d.id === style);
+  return { style: known ? style : (DESIGNS[0]?.id ?? 'broadcast'), theme: theme || null };
 }
 
 export const joinDesign = (style: string, theme: string | null): string => (theme ? `${style}|${theme}` : style);

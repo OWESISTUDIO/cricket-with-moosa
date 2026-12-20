@@ -1,5 +1,6 @@
 import { canonicalText, nameKeyOf } from '../live/inputLimits';
 import { playerOfTheMatch } from './potm';
+import { inningsQuotaOvers } from './replay';
 import { playerStats } from './stats';
 import type { MatchState } from './types';
 
@@ -354,8 +355,10 @@ export function pointsTable(t: Tournament, matchOf: (matchId: string) => MatchSt
     }
     if (r.kind === 'abandoned') continue;
     const bpo = st.setup.rules.ballsPerOver;
-    const quota = st.setup.overs * bpo;
     for (const inn of st.innings) {
+      // A Super Over decides the match but never counts toward net run rate.
+      if (inn.superOver) continue;
+      const quota = inningsQuotaOvers(st, inn) * bpo;
       const batting = pair[inn.batting];
       const bowling = pair[inn.batting === 0 ? 1 : 0];
       const size = st.setup.teams[inn.batting].players.length;

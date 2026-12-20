@@ -75,9 +75,15 @@ export function parScore(state: MatchState): number | null {
   if (!first || !inn || inn.legalBalls === 0) return null;
   const bpo = state.setup.rules.ballsPerOver;
   const oversLeft = state.setup.overs - inn.legalBalls / bpo;
-  const total = resourcePct(state.setup.overs, 0, state.setup.overs);
-  const remaining = resourcePct(oversLeft, inn.wickets, state.setup.overs);
+  // Resource is measured against the FIRST innings' allocation, and the
+  // chase's total is what the cut left it (team2Resource) — not 100. Reading
+  // the cut overs as a whole innings made a level chase look far behind:
+  // 160 cut to a 10-over chase (target 81), 40/0 off 5 overs is level, but
+  // the old maths called par 80.
+  const fullOvers = state.setup.dls?.innings1Overs ?? state.setup.overs;
+  const total = state.setup.dls?.team2Resource ?? 100;
+  const remaining = resourcePct(oversLeft, inn.wickets, fullOvers);
   if (total <= 0) return null;
-  const used = Math.min(1, Math.max(0, (total - remaining) / total));
-  return Math.floor(first.runs * used);
+  const used = Math.min(total, Math.max(0, total - remaining));
+  return Math.floor((first.runs * used) / 100);
 }
