@@ -208,7 +208,7 @@
           <h3>Prices aur payment details</h3>
           <p class="small">Ye customers ko app mein dikhta hai. Badal kar neeche Publish dabao — naya setup saare phones tak chala jayega.</p>
           <label>1 month ki price
-            <input id="ed-price-m" placeholder="Rs 3,000">
+            <input id="ed-price-m" placeholder="Rs 3,500">
           </label>
           <label>1 year ki price
             <input id="ed-price-y" placeholder="Rs 20,000">
@@ -252,7 +252,7 @@
         v: 1,
         issued: 0,
         plans: [
-          { days: 30, price: 'Rs 3,000', label: '1 month' },
+          { days: 30, price: 'Rs 3,500', label: '1 month' },
           { days: 365, price: 'Rs 20,000', label: '1 year' },
         ],
         pay: {},
@@ -651,6 +651,7 @@
           this.lastHeard = 0;
           this.packetId = 1;
           this.subscriptions = new Set();
+          this.subAcked = new Set(); // topics the broker SUBACKed (issue 45)
           this.pending = new Map();
           this.open();
         }
@@ -717,6 +718,13 @@
             const topicLength = ((body[0] ?? 0) << 8) | (body[1] ?? 0);
             const topic = dec.decode(body.subarray(2, 2 + topicLength));
             this.onMessage?.(topic, dec.decode(body.subarray(2 + topicLength)));
+          } else if (type === 9) {
+            // SUBACK: the broker accepted our subscription, so any retained
+            // live config is on its way (or there is none). Issue 45: publish
+            // stays blocked until BOTH brokers SUBACK + a quiet grace, or a
+            // verified live config has actually loaded.
+            for (const topic of this.subscriptions) this.subAcked.add(topic);
+            this.onStatus?.();
           }
         }
         drop(socket) {
@@ -728,6 +736,7 @@
         lost() {
           const was = this.connected;
           this.connected = false;
+          this.subAcked.clear();
           clearInterval(this.ping);
           clearTimeout(this.connectTimer);
           if (was) this.onStatus?.();
@@ -759,6 +768,58 @@
       /* ================= signed Pro config (same wire format as src/pro/config.ts) ================= */
       let latest = null;          // newest verified live config, or null (app defaults apply)
       let editorDirty = false;
+      // Issue 45: "no config loaded YET" must never read as "no config
+      // exists" — an early publish used to overwrite live prices, payment
+      // details and the paused list with defaults/empty. Publish/pause
+      // unlock only when a verified live config loaded, or BOTH relays
+      // SUBACKed and stayed quiet for the grace (then there truly is no
+      // retained config and this is the first publish).
+      let noneConfirmedAt = 0;
+      const LIVE_GRACE_MS = 4000;
+      function liveConfigReady() {
+        if (latest) return true;
+        return noneConfirmedAt > 0 && Date.now() >= noneConfirmedAt;
+      }
+      function noteRelayState() {
+        if (latest || noneConfirmedAt) { refreshPublishButtons(); return; }
+        const acked = clients.length > 0 && clients.every((c) => c.isConnected && c.subAcked.has(PRO_CONFIG_TOPIC));
+        if (acked) {
+          noneConfirmedAt = Date.now() + LIVE_GRACE_MS;
+          setTimeout(() => {
+            if (!latest) { renderLive(); if (!editorDirty) prefillEditor(); }
+            refreshPublishButtons();
+          }, LIVE_GRACE_MS + 50);
+        }
+        refreshPublishButtons();
+      }
+      function refreshPublishButtons() {
+        const ready = liveConfigReady();
+        for (const id of ['btn-publish', 'btn-pause', 'btn-resume']) {
+          const el = $(id);
+          if (el && !el.dataset.busy) el.disabled = !ready;
+        }
+        if (!ready) {
+          $('relay-status').textContent = 'Live settings abhi load ho rahi hain — prices/payment/paused list mehfooz rakhne ke liye Publish tab khulega jab live config aa jaye (ya dono relays confirm kar dein ke koi config hai hi nahi).';
+        }
+      }
+      // Editor typed into before the live config arrived: keep what was
+      // typed, fill the rest from live, and UNION the paused lists so a
+      // pause is never silently dropped (issue 45).
+      function mergeEditorWithLive() {
+        const cfg = baseConfig();
+        const month = cfg.plans.find((p) => p.days === 30);
+        const year = cfg.plans.find((p) => p.days === 365);
+        if (!$('ed-price-m').value.trim() && month) $('ed-price-m').value = month.price;
+        if (!$('ed-price-y').value.trim() && year) $('ed-price-y').value = year.price;
+        const pay = cfg.pay ?? {};
+        if (!$('ed-pay-name').value.trim()) $('ed-pay-name').value = pay.name ?? '';
+        if (!$('ed-jazz').value.trim()) $('ed-jazz').value = pay.jazzcash ?? '';
+        if (!$('ed-easy').value.trim()) $('ed-easy').value = pay.easypaisa ?? '';
+        if (!$('ed-wa').value.trim()) $('ed-wa').value = pay.whatsapp ?? '';
+        if (!$('ed-note').value.trim()) $('ed-note').value = cfg.note ?? '';
+        editRevoked = [...new Set([...(Array.isArray(cfg.revoked) ? cfg.revoked : []), ...editRevoked])].sort();
+        renderRevokedEditor();
+      }
       let editRevoked = [];
       let pendingWire = null;
       let pendingResolve = null;
@@ -779,7 +840,8 @@
           if (!latest || cfg.issued > latest.issued) {
             latest = cfg;
             renderLive();
-            if (!editorDirty) prefillEditor();
+            if (!editorDirty) prefillEditor(); else mergeEditorWithLive();
+            refreshPublishButtons();
           }
           if (pendingWire && wire === pendingWire && pendingResolve) {
             const done = pendingResolve;
@@ -795,21 +857,29 @@
         state.mqttStarted = true;
         clients = BROKERS.map((url) => new MqttClient(url, {
           onStatus: () => {
-            $('relay-status').textContent = anyConnected()
-              ? '✓ Relays se connected — live settings neeche hain.'
-              : 'Relays se connect ho raha hai…';
+            if (liveConfigReady()) {
+              $('relay-status').textContent = anyConnected()
+                ? '✓ Relays se connected — live settings neeche hain.'
+                : 'Relays se connect ho raha hai…';
+            }
+            noteRelayState();
           },
           onMessage: (_topic, payload) => void handleWire(payload),
         }));
         for (const client of clients) client.subscribe(PRO_CONFIG_TOPIC);
         renderLive();
-        prefillEditor();
+        // No default prefill yet (issue 45): empty editor until live config
+        // (or confirmed-none) fills it, so defaults can never be published
+        // over live prices/payment by an early tap.
+        refreshPublishButtons();
       }
 
       function renderLive() {
         const view = $('live-view');
         if (!latest) {
-          view.innerHTML = '<p><b>Live config:</b> abhi koi nahi mili — app mein default prices chal rahe hain (1 month Rs 3,000 · 1 year Rs 20,000), koi phone paused nahi hai.</p>';
+          view.innerHTML = liveConfigReady()
+            ? '<p><b>Live config:</b> dono relays ne confirm kiya, abhi koi config publish nahi hui — app mein default prices chal rahe hain (1 month Rs 3,500 · 1 year Rs 20,000), koi phone paused nahi hai. Pehli publish neeche se hogi.</p>'
+            : '<p class="small">Live settings load ho rahi hain…</p>';
           return;
         }
         const plans = latest.plans.map((p) => `<div class="kv"><span>${esc(p.label)} (${p.days} days)</span><b>${esc(p.price)}</b></div>`).join('');
@@ -833,7 +903,7 @@
         const cfg = baseConfig();
         const month = cfg.plans.find((p) => p.days === 30);
         const year = cfg.plans.find((p) => p.days === 365);
-        $('ed-price-m').value = month?.price ?? 'Rs 3,000';
+        $('ed-price-m').value = month?.price ?? 'Rs 3,500';
         $('ed-price-y').value = year?.price ?? 'Rs 20,000';
         $('ed-pay-name').value = cfg.pay?.name ?? '';
         $('ed-jazz').value = cfg.pay?.jazzcash ?? '';
@@ -904,9 +974,10 @@
 
       async function quickPauseResume(pause) {
         const status = $('quick-status');
+        if (!liveConfigReady()) { report(status, 'Live settings abhi load ho rahi hain — thoda ruk kar dobara try karo, warna prices/payment/paused list ur sakti hai.', true); return; }
         const device = normalizePhone($('quick-phone').value);
         if (!device) { report(status, 'Phone code ke 10 characters sahi dalo.', true); return; }
-        $('btn-pause').disabled = $('btn-resume').disabled = true;
+        $('btn-pause').disabled = $('btn-resume').disabled = true; $('btn-pause').dataset.busy = $('btn-resume').dataset.busy = '1';
         report(status, 'Publish ho raha hai…');
         try {
           const cfg = baseConfig();
@@ -922,7 +993,7 @@
             report(status, 'Relay ne confirm nahi kiya — connection check karke dobara koshish karo.', true);
           }
         } finally {
-          $('btn-pause').disabled = $('btn-resume').disabled = false;
+          delete $('btn-pause').dataset.busy; delete $('btn-resume').dataset.busy; refreshPublishButtons();
         }
       }
       $('btn-pause').addEventListener('click', () => void quickPauseResume(true));
@@ -930,7 +1001,8 @@
 
       $('btn-publish').addEventListener('click', async () => {
         const status = $('pub-status');
-        $('btn-publish').disabled = true;
+        if (!liveConfigReady()) { report(status, 'Live settings abhi load ho rahi hain — thoda ruk kar dobara try karo, warna prices/payment/paused list ur sakti hai.', true); return; }
+        $('btn-publish').disabled = true; $('btn-publish').dataset.busy = '1';
         report(status, 'Publish ho raha hai…');
         try {
           const cfg = baseConfig();
@@ -960,7 +1032,7 @@
             report(status, 'Relay ne confirm nahi kiya — connection check karke dobara koshish karo.', true);
           }
         } finally {
-          $('btn-publish').disabled = false;
+          delete $('btn-publish').dataset.busy; refreshPublishButtons();
         }
       });
 

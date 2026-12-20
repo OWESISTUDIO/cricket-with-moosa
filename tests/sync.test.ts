@@ -50,7 +50,9 @@ describe('isSnapshot — untrusted live snapshots', () => {
 
   it('rejects a snapshot dated far in the future, but allows small clock skew', () => {
     // A far-future fake would win every newest-wins comparison and block real updates.
-    expect(isSnapshot({ ...valid, updatedAt: Date.now() + 60 * 60 * 1000 })).toBe(false);
+    // Issue 43: an hour-fast scorer clock is tolerated (clamped on
+    // read); a day-plus stamp is the spoof shape and still rejected.
+    expect(isSnapshot({ ...valid, updatedAt: Date.now() + 60 * 60 * 1000 })).toBe(true);
     expect(isSnapshot({ ...valid, updatedAt: Date.now() + 24 * 60 * 60 * 1000 })).toBe(false);
     // A scorer whose clock is a minute fast is fine.
     expect(isSnapshot({ ...valid, updatedAt: Date.now() + 60 * 1000 })).toBe(true);
@@ -131,7 +133,8 @@ describe('LivePublisher — oversized snapshots', () => {
     const sentBefore = FakeSocket.all.map((s) => s.sent.length);
     p.publish(huge);
     expect(p.lastPublishOk).toBe(false);
-    expect(p.publishError).toContain('200000');
+    // Issue 42: plain words for the scorer, not byte counts.
+    expect(p.publishError).toContain('viewers tak nahi ja raha');
     expect(warn).toHaveBeenCalled();
     // Nothing went out on either broker: the last good snapshot stays retained.
     expect(FakeSocket.all.map((s) => s.sent.length)).toEqual(sentBefore);

@@ -1,6 +1,6 @@
-import { MqttClient } from './mqtt.js';
-import { BROKERS } from './brokers.js';
-import { PRO_PUBLIC_KEY, PRO_CONFIG_TOPIC, DEFAULT_CONFIG } from './config.js';
+import { MqttClient } from '../../src/live/mqtt';
+import { BROKERS } from '../../src/live/brokers';
+import { PRO_PUBLIC_KEY, PRO_CONFIG_TOPIC, DEFAULT_CONFIG } from '../../src/pro/publicConfig';
 
 const form = document.querySelector('#admin');
 const phone = document.querySelector('#phone');

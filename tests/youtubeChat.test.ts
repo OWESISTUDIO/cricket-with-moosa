@@ -445,11 +445,74 @@ describe('chat audit fixes (2026-12-14)', () => {
       getToken: (force) => { forced.push(force); return Promise.resolve('tok'); },
       fetch: f,
     });
-    await chat.step();
-    expect(chat.status).toBe('error');
+    // 2026-12-19: the refresh+retry happens in the SAME poll, so no
+    // "sign-in expired" error flashes between comment pages.
     await chat.step();
     expect(chat.status).toBe('live');
+    expect(chat.notice).toBeNull();
     expect(forced).toEqual([false, true]);
+    chat.stop();
+  });
+});
+
+describe('comments, then an error, then comments again (FAISAL 2026-12-19)', () => {
+  it('a transient network failure after comments keeps Live, no error line, then recovers', async () => {
+    let mode: 'ok' | 'down' = 'ok';
+    let n = 0;
+    const { f } = fakeFetch(() => {
+      if (mode === 'down') throw new Error('network down');
+      n += 1;
+      return { status: 200, json: { items: [item(`m${String(n)}`, 'A', 'hi')], pollingIntervalMillis: 5000 } };
+    });
+    const chat = new YouTubeChat({ broadcastId: 'B1', liveChatId: 'CHAT9', getToken: () => Promise.resolve('tok'), fetch: f });
+    await chat.step();
+    expect(chat.status).toBe('live');
+    mode = 'down';
+    expect(await chat.step()).toBeLessThanOrEqual(15_000);
+    expect(chat.status).toBe('live');
+    expect(chat.notice).toBeNull();
+    expect(chat.getMessages()).toHaveLength(1);
+    mode = 'ok';
+    await chat.step();
+    expect(chat.status).toBe('live');
+    expect(chat.getMessages()).toHaveLength(2);
+    chat.stop();
+  });
+
+  it('a persistent failure after comments is shown truthfully on the third try', async () => {
+    let down = false;
+    const { f } = fakeFetch(() => {
+      if (down) throw new Error('network down');
+      return { status: 200, json: { items: [item('m1', 'A', 'hi')], pollingIntervalMillis: 5000 } };
+    });
+    const chat = new YouTubeChat({ broadcastId: 'B1', liveChatId: 'CHAT9', getToken: () => Promise.resolve('tok'), fetch: f });
+    await chat.step();
+    down = true;
+    await chat.step();
+    await chat.step();
+    expect(chat.status).toBe('live');
+    await chat.step();
+    expect(chat.status).toBe('error');
+    expect(chat.notice).toContain('Could not reach YouTube');
+    chat.stop();
+  });
+
+  it('a momentary liveChatNotFound after comments does not drop the panel to Starting', async () => {
+    let mode: 'ok' | 'gone' = 'ok';
+    const { f } = fakeFetch(() =>
+      mode === 'ok'
+        ? { status: 200, json: { items: [item('m1', 'A', 'hi')], pollingIntervalMillis: 5000 } }
+        : { status: 404, json: errBody('liveChatNotFound') },
+    );
+    const chat = new YouTubeChat({ broadcastId: 'B1', liveChatId: 'CHAT9', getToken: () => Promise.resolve('tok'), fetch: f });
+    await chat.step();
+    mode = 'gone';
+    await chat.step();
+    expect(chat.status).toBe('live');
+    expect(chat.notice).toBeNull();
+    mode = 'ok';
+    await chat.step();
+    expect(chat.status).toBe('live');
     chat.stop();
   });
 });

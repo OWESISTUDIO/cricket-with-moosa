@@ -113,8 +113,9 @@ describe('isCard — the stamp is validated like every other field', () => {
     expect(isCard(card({ updatedAt: Date.now(), lastScoringAt: Date.now() - HOUR }))).toBe(true);
   });
 
-  it('rejects a far-future lastScoringAt (it would read as just-scored forever)', () => {
-    expect(isCard(card({ updatedAt: Date.now(), lastScoringAt: Date.now() + CLOCK_SKEW_MS + HOUR }))).toBe(false);
+  it('rejects a far-future lastScoringAt; fast-clock stamp tolerated+clamped (issue 43)', () => {
+    expect(isCard(card({ updatedAt: Date.now(), lastScoringAt: Date.now() + CLOCK_SKEW_MS + HOUR }))).toBe(true);
+    expect(isCard(card({ updatedAt: Date.now(), lastScoringAt: Date.now() + 24 * HOUR }))).toBe(false);
   });
 
   it('rejects a non-numeric lastScoringAt', () => {

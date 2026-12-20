@@ -33,7 +33,7 @@ describe('score bar on the stream', () => {
       { name: 'A 1', runs: 5, balls: 2, onStrike: false },
     ]);
     expect(m.bowler?.figures).toBe('0-6 (0.2)');
-    expect(m.chips.map((c) => c.label)).toEqual(['4', '1', 'Wd']);
+    expect(m.chips.map((c) => c.label)).toEqual(['4', '1', 'Wd', '', '', '', '']);
   });
 
   it('at the over break the chips clear instead of showing the old bowler’s balls under the new bowler', () => {
@@ -49,10 +49,11 @@ describe('score bar on the stream', () => {
     expect(m.overs).toBe('1.0 / 2');
     expect(m.bowler?.name).toBe('B 2');
     expect(m.bowler?.figures).toBe('0-0 (0.0)');
-    expect(m.chips).toEqual([]);
-    // The new over's first ball starts the chips again.
+    // Six empty circles stand for the new over (FAISAL, 2026-12-18).
+    expect(m.chips.map((c) => c.kind)).toEqual(['empty', 'empty', 'empty', 'empty', 'empty', 'empty']);
+    // The new over's first ball fills the first circle, left to right.
     const st2 = replay(two, [...events, ball(1)]);
-    expect(scoreModel(st2, 'arrow', ['#1e7a4c', '#2563a8']).chips.map((c) => c.label)).toEqual(['1']);
+    expect(scoreModel(st2, 'arrow', ['#1e7a4c', '#2563a8']).chips.map((c) => c.label)).toEqual(['1', '', '', '', '', '']);
   });
 
   it('celebrates the six that ends the first innings, though the second has begun', () => {
@@ -62,6 +63,30 @@ describe('score bar on the stream', () => {
     expect(deliveries(st)).toBe(deliveries(before) + 1);
     expect(celebrationFor(lastBall(st), P)?.label).toBe('SIX!');
     expect(scoreModel(st, 'classic', ['#1e7a4c', '#2563a8']).banner).toBe('Need 7 off 6');
+  });
+
+  it('a super over in a 20-over match reads 0.1 / 1, no powerplay, opponent is the super over score, win labelled', () => {
+    const twenty: MatchSetup = { ...setup, overs: 20 };
+    const tied: MatchEvent[] = [
+      open, ball(6, { boundary: true }), ball(4, { boundary: true }), { type: 'end-innings', reason: 'declared' },
+      { type: 'openers', striker: 'B1', nonStriker: 'B2', bowler: 'A1' },
+      ball(6, { boundary: true }), ball(4, { boundary: true }), { type: 'end-innings', reason: 'declared' },
+      { type: 'super-over' },
+      { type: 'openers', striker: 'B1', nonStriker: 'B2', bowler: 'A1' },
+      ball(6, { boundary: true }), ball(4, { boundary: true }), ball(0), ball(0), ball(0), ball(0),
+      { type: 'openers', striker: 'A1', nonStriker: 'A2', bowler: 'B1' },
+    ];
+    const chasing = scoreModel(replay(twenty, [...tied, ball(0)]), 'classic', ['#1e7a4c', '#2563a8']);
+    expect(chasing.overs).toBe('0.1 / 1');
+    expect(chasing.banner).toBe('Need 11 off 5');
+    expect(chasing.powerplay).toBe(false);
+    expect(chasing.opponentScore).toBe('10/0');
+    expect(chasing.opponentOvers).toBe('1.0');
+    expect(chasing.strip.map((s) => s.text)).toContain('RRR 13.20');
+    const done = scoreModel(replay(twenty, [...tied, ball(0), ball(0), ball(0), ball(0), ball(0), ball(0)]), 'classic', ['#1e7a4c', '#2563a8']);
+    expect(done.banner).toBe('Team B won by 10 runs (Super Over)');
+    expect(done.strip[0]?.text).toBe('TEAM B WON BY 10 RUNS (SUPER OVER)');
+    expect(done.bugStrip).toBe('TEAM B WON BY 10 RUNS (SUPER OVER)');
   });
 
   it('a retirement is not a ball: the last ball stays the one before it, and nothing is celebrated', () => {
@@ -176,6 +201,23 @@ describe('broadcast strip and big moments', () => {
     expect(momentFor(playLong([open, ball(1)]), P2)).toBeNull();
   });
 
+  it('every ball has a replay card — dot, single, wide, no-ball, bye (FAISAL 2026-12-18)', async () => {
+    const { replayCardFor } = await import('../src/design/scoreModel');
+    expect(replayCardFor(playLong([open, ball(0)]), P2)).toMatchObject({ label: 'DOT BALL', sub: 'A 1' });
+    expect(replayCardFor(playLong([open, ball(1)]), P2)).toMatchObject({ label: '1 RUN' });
+    expect(replayCardFor(playLong([open, ball(2)]), P2)).toMatchObject({ label: '2 RUNS' });
+    expect(replayCardFor(playLong([open, ball(0, { extra: 'wide' })]), P2)).toMatchObject({ label: 'WIDE' });
+    expect(replayCardFor(playLong([open, ball(0, { extra: 'noball' })]), P2)).toMatchObject({ label: 'NO BALL' });
+    expect(replayCardFor(playLong([open, ball(1, { extra: 'bye' })]), P2)).toMatchObject({ label: 'BYE' });
+    expect(replayCardFor(playLong([open, ball(1, { extra: 'legbye' })]), P2)).toMatchObject({ label: 'LEG BYE' });
+    // Boundaries/wickets keep their moment card and animation label.
+    expect(replayCardFor(playLong([open, ball(6, { boundary: true })]), P2)).toMatchObject({ label: 'SIX' });
+    expect(replayCardFor(playLong([open, ball(4, { boundary: true })]), P2)).toMatchObject({ label: 'FOUR' });
+    expect(replayCardFor(playLong([open]), P2)).toBeNull();
+    // The latest ball wins: a dot after a six replays the dot, not the six.
+    expect(replayCardFor(playLong([open, ball(6, { boundary: true }), ball(0)]), P2)).toMatchObject({ label: 'DOT BALL' });
+  });
+
   it('every dismissal kind reaches the replay animation as its own how', async () => {
     const { momentFor } = await import('../src/design/scoreModel');
     // The native replay painter picks a wicket scene from this `how` alone
@@ -202,7 +244,7 @@ describe('the three broadcast designs (2026-12-07)', () => {
   it('chips say what the ball was, so the new balls can colour themselves', () => {
     const st = play([open, ball(4, { boundary: true }), ball(0), ball(0, { extra: 'wide' })]);
     const m = scoreModel(st, 'pro-bug', ['#1e7a4c', '#2563a8']);
-    expect(m.chips.map((c) => c.kind)).toEqual(['four', 'dot', 'extra']);
+    expect(m.chips.map((c) => c.kind)).toEqual(['four', 'dot', 'extra', 'empty', 'empty', 'empty', 'empty']);
   });
 
   it('carries the title, the venue, both rates and the fielding side yet to bat', () => {
@@ -239,8 +281,6 @@ describe('the five 3D designs (2026-12-09)', () => {
     expect(designById('glass-stack').name).toBe('Glass Stack');
     expect(designById('metal-shield').layout).toBe('metalshield');
     expect(designById('metal-shield').name).toBe('Metal Shield');
-    expect(designById('clay').layout).toBe('clay');
-    expect(designById('clay').name).toBe('Clay');
     expect(designById('neumorphism').layout).toBe('neumorph');
     expect(designById('neumorphism').name).toBe('Neumorphism');
     expect(designById('glassmorphism').layout).toBe('glassmorph');
@@ -253,8 +293,16 @@ describe('the five 3D designs (2026-12-09)', () => {
     expect(designById('minimalism').name).toBe('Minimalism');
     expect(designById('maximalism').layout).toBe('maximal');
     expect(designById('maximalism').name).toBe('Maximalism');
-    expect(designById('angle-steps').layout).toBe('anglesteps');
-    expect(designById('angle-steps').name).toBe('Angle Steps');
+  });
+
+  it('designs FAISAL removed (2026-12-20) fall back to Broadcast, never break', async () => {
+    const { designById, designParts, DESIGNS } = await import('../src/design/themes');
+    expect(DESIGNS).toHaveLength(55);
+    for (const id of ['clean-white', 'stack', 'bug', 'minimal', 'clay', 'angle-steps', 'card-stack', 'retrofuturism', 'swiss', 'cyberpunk']) {
+      expect(designById(id).id, id).toBe('broadcast');
+      expect(designParts(id).style, id).toBe('broadcast');
+      expect(DESIGNS.some((d) => d.id === id), id).toBe(false);
+    }
   });
 
   it('the model carries each layout through to all three renderers', () => {
@@ -263,14 +311,12 @@ describe('the five 3D designs (2026-12-09)', () => {
       ['3d-depth', 'depth3d'],
       ['glass-stack', 'glassstack'],
       ['metal-shield', 'metalshield'],
-      ['clay', 'clay'],
       ['neumorphism', 'neumorph'],
       ['glassmorphism', 'glassmorph'],
       ['skeuomorphism', 'skeuo'],
       ['brutalism', 'brutal'],
       ['minimalism', 'slim'],
       ['maximalism', 'maximal'],
-      ['angle-steps', 'anglesteps'],
     ] as const) {
       expect(scoreModel(st, id, ['#1e7a4c', '#2563a8']).layout).toBe(layout);
     }

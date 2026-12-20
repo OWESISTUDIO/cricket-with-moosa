@@ -1,3 +1,6 @@
+/// <reference types="node" />
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { installUpdate, parseUpdateInfo, verifyDownloadedApk } from '../src/update/useUpdate';
@@ -89,6 +92,36 @@ describe('parseUpdateInfo — version.json, incl. the optional checksum', () => 
   it('respects the current build passed in', () => {
     expect(parseUpdateInfo({ build: 21, url: URL }, 20)).not.toBeNull();
     expect(parseUpdateInfo({ build: 21, url: URL }, 21)).toBeNull();
+  });
+
+  it('never prompts a user to update to the release already installed', () => {
+    // The 1.0.55 case: version.json published for build 55 must not prompt
+    // the phones already running 1.0.55 (build 55), whatever the numbers say.
+    expect(parseUpdateInfo({ build: 55, version: '1.0.55', url: URL }, 55, '1.0.55')).toBeNull();
+    expect(parseUpdateInfo({ build: 54, version: '1.0.54', url: URL }, 55, '1.0.55')).toBeNull();
+    // A higher build number carrying the installed (or an older) version is
+    // a mis-published version.json, not an update.
+    expect(parseUpdateInfo({ build: 56, version: '1.0.55', url: URL }, 55, '1.0.55')).toBeNull();
+    expect(parseUpdateInfo({ build: 99, version: '1.0.21', url: URL }, 55, '1.0.55')).toBeNull();
+    // A genuinely newer release still prompts.
+    expect(parseUpdateInfo({ build: 56, version: '1.0.56', url: URL }, 55, '1.0.55')).not.toBeNull();
+    expect(parseUpdateInfo({ build: 60, version: '1.1.0', url: URL }, 55, '1.0.55')).not.toBeNull();
+  });
+
+  it('app.json and gradle agree on version and versionCode', () => {
+    // They drifted once (app.json 54, gradle 55 for the shipped 1.0.55), which
+    // would have made the update check prompt 1.0.55 users to update to
+    // themselves once version.json was published. Pin them together.
+    const read = (p: string) => readFileSync(join(__dirname, '..', p), 'utf8');
+    const app = JSON.parse(read('app.json')) as { expo: { version: string; android: { versionCode: number } } };
+    const gradle = read('android/app/build.gradle');
+    const gradleCode = /versionCode\s+(\d+)/.exec(gradle)?.[1];
+    const gradleName = /versionName\s+"([^"]+)"/.exec(gradle)?.[1];
+    expect(app.expo.android.versionCode).toBe(Number(gradleCode));
+    expect(app.expo.version).toBe(gradleName);
+    // And the runtime build number takes the larger of config/native, so a
+    // future drift can only suppress a prompt, never invent one.
+    expect(read('src/update/useUpdate.ts')).toContain('Math.max(configBuild, nativeBuild)');
   });
 
   it('keeps a published sha256, normalised to lowercase without spaces', () => {
