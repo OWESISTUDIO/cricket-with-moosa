@@ -88,7 +88,7 @@ describe('pass 43C JS UI', () => {
 
   it('message/persist bars and the host note stamp the rows they shift', () => {
     const panel = read('src/scoring/ScoringPanel.tsx');
-    expect(panel).toContain('useEffect(() => { layoutShiftAt.current = Date.now(); }, [message, persistError]);');
+    expect(panel).toContain('useEffect(() => { layoutShiftAt.current = Date.now(); }, [message, storeError]);'); // issue 42 publish error joins the bar
     expect(panel.match(/layoutShiftAt\.current < 400/g)?.length).toBeGreaterThanOrEqual(3);
     expect(panel).toContain("if (shiftKey !== undefined) lastBallAt.current = Date.now();");
     const match = read('src/app/match/[id].tsx');

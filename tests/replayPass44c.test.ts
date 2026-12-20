@@ -107,18 +107,20 @@ describe('pass 44C JS UI', () => {
     expect(auto).toContain('context?: string');
     expect(auto).toContain('...(context ? { context } : {})');
     const cam = read('src/camera/CameraStudio.tsx');
-    // 45C: the context is captured once at replay start (it also tags
-    // measuring/failed now); the suggestion still carries it.
-    expect(cam).toContain("const context = `${match.setup.id}|${String(match.events.filter((e) => e.type === 'ball').length)}|${String(state.innings.length)}`;");
-    expect(cam).toContain('suggestAutoSpeed(result.delivery.speedKmh, result.delivery.band, Date.now(), context);');
+    // 2026-12-18 disposition: background measure every ball — the
+    // context is the measured job's own (match|balls|innings), and the
+    // speed attaches to that ball, not the next scored one.
+    expect(cam).toContain('const speedContextOf = (job: SpeedJob) => `${match.setup.id}|${String(job.balls)}|${String(job.innings)}`;');
+    expect(cam).toContain('suggestAutoSpeed(speedKmh, band, Date.now(), speedContextOf(job), { key: job.key, applied: true });');
     const host = read('src/team/host.ts');
-    expect(host).toContain('suggestAutoSpeed(speedKmh, confidence, at, m ? `${id}|');
+    expect(host).toContain('speedKeyStillMatches(ballKey, id, m.events, ballIndex)');
     const panel = read('src/scoring/ScoringPanel.tsx');
     expect(panel).toContain('const speedContext = `${match.setup.id}|${String(ballCount)}|${String(state.innings.length)}`;');
-    expect(panel).toContain('auto.context === speedContext');
+    // Next-ball attach removed 2026-12-18 (background attach to the measured ball).
+    expect(panel).not.toContain('auto.context === speedContext && now - auto.at');
     expect(panel).toContain('<SpeedTimer key={speedNonce} context={speedContext}');
     const timer = read('src/scoring/SpeedTimer.tsx');
-    expect(timer).toContain("if (auto.status !== 'measured' || auto.context !== context) return;");
+    expect(timer).toContain("if (auto.status !== 'measured' || auto.context !== context || auto.applied) return;");
     expect(timer).toContain("auto.context === context && auto.confidence === 'high'");
     expect(timer).toContain("auto.context === context && auto.confidence === 'medium'");
   });

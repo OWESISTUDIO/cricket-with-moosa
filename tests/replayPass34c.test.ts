@@ -80,7 +80,7 @@ describe('pass 34C JS UI', () => {
     expect(fresh).toContain('onPick={(g) => { onVenue(g); markBack(); setGroundsOpen(false); }}');
 
     const cam = read('src/camera/CameraStudio.tsx');
-    expect(cam.match(/markBack\(\); setGraphicsOpen\(false\)/g)).toHaveLength(6); // + mirror Show close
+    expect(cam.match(/markBack\(\); setGraphicsOpen\(false\)/g)).toHaveLength(7); // + mirror Show close, + Replay ball chooser tile (2026-12-19)
     expect(cam).toContain('markBack(); setSettings(false); tries.current = 0; restartCamera();');
     expect(cam.match(/markBack\(\); setResumeAsk\(false\)/g)).toHaveLength(4); // 2 confirm + Cancel + onRequestClose
     expect(cam.match(/markBack\(\); setStopAsk\(false\)/g)).toHaveLength(4); // 2 confirm + Keep + onRequestClose

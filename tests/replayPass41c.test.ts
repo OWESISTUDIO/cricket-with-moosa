@@ -92,7 +92,8 @@ describe('pass 41C JS UI', () => {
     expect(wicket).toContain("setKind('bowled');");
     const extra = panel.slice(panel.indexOf('function ExtraSheet'), panel.indexOf('function WicketSheet'));
     expect(extra).toContain('const [prevExtra, setPrevExtra] = useState(extra);');
-    expect(extra).toContain("if (extra) setFrom('bat');");
+    expect(extra).toContain("setFrom('bat');");
+    expect(extra).toContain("setWicket('none');");
   });
 
   it('gridKey carries form-line and above-pad bar inputs', () => {
@@ -122,7 +123,7 @@ describe('pass 41C JS UI', () => {
     expect(bc).toContain('const absorbed = () => Date.now() - Math.max(mountedAt.current, shiftedAt.current) < 400;');
     expect(bc).toContain('useEffect(() => { shiftedAt.current = Date.now(); }, [layoutKey]);');
     const key = bc.slice(bc.indexOf('const layoutKey'), bc.indexOf('useEffect(() => { shiftedAt.current'));
-    expect(key).toContain('remoteGraphics.map((g) => g.id)');
+    expect(key).toContain('remoteGraphics.map((g) => `${g.slot}${g.available ? \'\' : \'!\'}`)');
     expect(key).toContain('catalog?.ads');
     expect(key).toContain('error?.text');
     expect(key).toContain('replayNote?.at');
@@ -133,7 +134,7 @@ describe('pass 41C JS UI', () => {
 
   it('the camera graphics sheet re-arms its absorb on layout shift', () => {
     const cam = read('src/camera/CameraStudio.tsx');
-    expect(cam).toContain('absorbKey={`${graphicsFor(state).map((g) => g.id)');
+    expect(cam).toContain('absorbKey={`${graphicSlotsFor(state).map((g) => `${g.slot}${g.available ? \'\' : \'!\'}`)');
     // 42C: ad names join the key (a rename wraps its row).
     expect(cam).toContain('adsState.ads.map((a) => `${a.id}:${a.kind}:${a.name}`)');
     expect(cam).toContain('<OpenAbsorb key={absorbKey} open={visible} />');

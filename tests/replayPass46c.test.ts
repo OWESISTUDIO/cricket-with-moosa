@@ -92,9 +92,12 @@ describe('pass 46C JS UI/camera', () => {
     expect(getAutoSpeedState().status).toBe('idle');
     await setAutoSpeedEnabled(true);
     const panel = read('src/scoring/ScoringPanel.tsx');
-    expect(panel).toContain("if (isAutoSpeedEnabled() && auto.status === 'measured'");
+    // 2026-12-18 disposition: no next-ball attach in send any more;
+    // background attach checks the switch before measuring/landing.
+    expect(panel).not.toContain("if (isAutoSpeedEnabled() && auto.status === 'measured'");
     const cam = read('src/camera/CameraStudio.tsx');
-    expect(cam).toContain('if (!mine() || !isAutoSpeedEnabled()) return;');
+    expect(cam).toContain("noteAutoSpeedDropped(job.matchId, speedQueue.current.length, 'auto speed turned off')");
+    expect(cam).toContain('if (!isAutoSpeedEnabled()) return;');
   });
 
   it('ball editor shows every dismissal and recorded runs, and a kind change drops a non-striker end', () => {

@@ -48,7 +48,7 @@ const all = [view, clean, receiver, sender, feedAudio, read(dir + 'CameraFeedVie
 describe('pass 36A recording/native', () => {
   it('pass 35A invariants still hold', () => {
     expect(view).not.toMatch(/^\s+(onReplay|onFeed|onAdVideo|onFocusTap|onStatus)\(/m);
-    expect(view.match(/try \{ onReplay\(/g)).toHaveLength(9); // + mirror refusal
+    expect(view.match(/try \{ onReplay\(/g)).toHaveLength(11); // + mirror refusal, + measure-clip/measure-failed (2026-12-18 background speed)
     expect(view.match(/try \{ (animator|momentAnim|stingerAnim)\?\.cancel\(\) \} catch/g)).toHaveLength(13);
     expect(view.match(/try \{ atCover\(\) \} catch/g)).toHaveLength(6);
   });
@@ -56,10 +56,12 @@ describe('pass 36A recording/native', () => {
   it('every dispatcher emit is guarded, named or multiline', () => {
     const names = 'onStatus|onZoom|onExposure|onFocusTap|onRecord|onReplay|onFeed|onLens|onAdVideo|onMirror';
     // 39 calls total (including clean video buffering): 33 inline-guarded + 6 in multiline trys below.
-    expect(view.match(new RegExp(`\\b(${names})\\(`, 'g'))).toHaveLength(50); // + signal emit; + mirror emits/refusals + surface-timeout failure, all guarded
-    expect(view.match(new RegExp(`try \\{ (${names})\\(`, 'g'))).toHaveLength(44); // + signal emit, guarded; + mirror + surface-timeout failure
-    expect(view).toContain('if (failure == null) onReplay(mapOf("state" to "ended"))');
-    expect(view).toMatch(/try \{\n\s+if \(failure == null\) onReplay/);
+    expect(view.match(new RegExp(`\\b(${names})\\(`, 'g'))).toHaveLength(55); // + warning emit (Batch 3) // + setAngle crash guard emit // + signal emit; + mirror emits/refusals + surface-timeout failure + 3 measure emits (2026-12-18), all guarded
+    expect(view.match(new RegExp(`try \\{ (${names})\\(`, 'g'))).toHaveLength(48); // + warning emit (Batch 3) // + setAngle crash guard emit // + signal emit, guarded; + mirror + surface-timeout failure + 3 measure emits
+    // 2026-12-18 disposition: measureOnly suppresses ended/failed in
+    // endReplay (measure-failed instead); the pair is still guarded.
+    expect(view).toContain('else if (failure == null) onReplay(mapOf("state" to "ended"))');
+    expect(view).toMatch(/try \{\n\s+if \(measureOnly\) \{/);
     expect(view).toMatch(/try \{\n\s+onRecord\(/);
     expect(view).toMatch(/camera\.exposure = [^\n]+\n\s+\}\n\s+onExposure\(/);
     expect(view).toMatch(/private fun reportZoom\(\) \{\n\s+try \{\n\s+onZoom\(/);
@@ -89,8 +91,9 @@ describe('pass 36A recording/native', () => {
   });
 
   it('every handler cancel is guarded after its claim', () => {
-    // view 23: bar ticker is Choreographer now; +2 mirror surface-timeout cancels, both guarded.
-    for (const [src, n] of [[view, 23], [clean, 3]] as const) {
+    // view 24: bar ticker is Choreographer now; +2 mirror surface-timeout
+    // cancels and +1 mirror-suspend timeout cancel, all guarded.
+    for (const [src, n] of [[view, 24], [clean, 3]] as const) {
       expect(src.match(/removeCallbacks/g)).toHaveLength(n);
       expect(src.match(/try \{ (main|imageWorker)\.removeCallbacks(AndMessages)?\(/g)).toHaveLength(n);
       expect(src).not.toMatch(/^\s+(main|imageWorker)\.removeCallbacks/m);

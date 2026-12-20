@@ -118,7 +118,7 @@ describe('pass 36C JS UI', () => {
     expect(bc).toContain('useEffect(() => { mountedAt.current = Date.now(); }, []);');
     // 41C: absorbed() = mount OR tile-set shift stamp, same 400 ms.
     expect(bc).toContain('if (absorbed()) {\n      revert?.();\n      onSettled?.();');
-    expect(bc).toContain('if (!absorbed()) onAngle?.(n)');
+    expect(bc).toContain("if (!absorbed() && (n === 1 || feed === 'connected')) onAngle?.(n)"); // + Use camera 2 only when linked (2026-12-18)
   });
 
   it('update banners hold their claim past the open', () => {

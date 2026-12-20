@@ -59,7 +59,7 @@ describe('pass 41A recording/native', () => {
   });
 
   it('a silent feed socket is closed so the next sender can connect', () => {
-    expect(receiver).toContain('val silenceBase = if (lastFrameAt > 0) lastFrameAt else loopStartedAt');
+    expect(receiver).toContain('session == 0L -> loopStartedAt'); // issue 36 silence base per session
     expect(receiver).toContain('if (System.currentTimeMillis() - silenceBase > 10_000) break');
   });
 
@@ -93,7 +93,7 @@ describe('pass 41A recording/native', () => {
 
   it('the connection-failure retry is guarded and leaves auth refusals alone', () => {
     expect(view).toContain('wantLive && !authFailed[index] &&');
-    expect(view).toContain('camera.getStreamClient(MultiType.RTMP, index).reTry(3000, reason)');
+    expect(view).toContain('camera.getStreamClient(MultiType.RTMP, index).reTry(nextRetryDelayMs(index, 3000), reason)');
   });
 
   it('grade setters ignore non-finite values instead of blacking the picture', () => {

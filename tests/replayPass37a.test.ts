@@ -73,7 +73,7 @@ const high = read(dir + 'Highlights.kt');
 describe('pass 37A recording/native', () => {
   it('pass 36A invariants still hold', () => {
     expect(view).toContain('try { apply(bitmap) } catch (_: Exception) {}');
-    expect(view.match(/try \{ (main|imageWorker)\.removeCallbacks(AndMessages)?\(/g)).toHaveLength(23); // bar ticker Choreographer; +2 mirror surface-timeout cancels
+    expect(view.match(/try \{ (main|imageWorker)\.removeCallbacks(AndMessages)?\(/g)).toHaveLength(24); // +1 mirror-suspend timeout cancel, guarded // bar ticker Choreographer; +2 mirror surface-timeout cancels
     expect(view).toContain('try { imageThread.quitSafely() } catch');
     expect(receiver).toContain('try { acceptThread?.interrupt() } catch');
     expect(sender.match(/try \{ (sendThread|encodeThread)\?\.interrupt\(\) \} catch/g)).toHaveLength(3);
@@ -127,8 +127,11 @@ describe('pass 37A recording/native', () => {
     expect(stopLive).toContain('if (!try { camera.isRecording } catch (_: Exception) { false }) prepared = false');
     expect(stopLive).toContain('try { restartPreview() } catch');
     const destroyed = view.slice(view.indexOf('override fun surfaceDestroyed'), view.indexOf('fun release()'));
-    expect(destroyed.indexOf('try { stopLive() }')).toBeLessThan(destroyed.indexOf('camera.stopPreview()'));
-    expect(destroyed.indexOf('try { stopRecording() }')).toBeLessThan(destroyed.indexOf('prepared = false'));
+    // Issue 29: the tail runs on the teardown thread, same order.
+    expect(destroyed).toContain('stopSurfaceTeardownAsync(wasStreaming)');
+    const teardown = view.slice(view.indexOf('private fun stopSurfaceTeardownAsync'), view.indexOf('override fun surfaceDestroyed'));
+    expect(teardown.indexOf('try { stopLive() }')).toBeLessThan(teardown.indexOf('camera.stopPreview()'));
+    expect(teardown.indexOf('try { stopRecording() }')).toBeLessThan(teardown.indexOf('prepared = false'));
   });
 
   it('surface, bitmap, file and motion-event teardown is guarded', () => {

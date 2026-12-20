@@ -54,10 +54,10 @@ describe('pass 35A recording/native', () => {
 
   it('no bare dispatcher emit remains in the studio view', () => {
     expect(view).not.toMatch(/^\s+(onReplay|onFeed|onAdVideo|onFocusTap|onStatus)\(/m);
-    expect(view.match(/try \{ onReplay\(/g)).toHaveLength(9); // + mirror refusal
-    expect(view.match(/try \{ onFeed\(/g)).toHaveLength(7); // + signal emit (Camera 2 internet)
+    expect(view.match(/try \{ onReplay\(/g)).toHaveLength(11); // + mirror refusal, + measure-clip/measure-failed (2026-12-18 background speed)
+    expect(view.match(/try \{ onFeed\(/g)).toHaveLength(8); // + signal emit, + setAngle crash guard (2026-12-18)
     expect(view.match(/try \{ onAdVideo\(/g)).toHaveLength(11); // + mirror refusal
-    expect(view.match(/try \{ onStatus\(/g)).toHaveLength(1);
+    expect(view.match(/try \{ onStatus\(/g)).toHaveLength(2); // + warning emit (2026-12-18 Batch 3 issue 28)
     expect(view.match(/try \{ onFocusTap\(/g)).toHaveLength(1);
     // The playing emits that used to fail a playing showing.
     expect(view).toContain('try { onReplay(mapOf("state" to "playing", "path" to path)) } catch');

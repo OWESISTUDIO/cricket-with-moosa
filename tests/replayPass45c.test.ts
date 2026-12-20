@@ -86,11 +86,13 @@ describe('pass 45C JS UI/camera', () => {
 
   it('only the newest auto-speed run writes the store or reports', () => {
     const cam = read('src/camera/CameraStudio.tsx');
-    expect(cam).toContain('const mine = () => autoSpeedRun.current === clipPath;');
-    expect(cam).toContain('setAutoSpeedMeasuring(context);');
-    expect(cam).toContain("noteAutoSpeedFailed(result.reason, context);");
-    expect(cam).toContain('if (mine()) noteAutoSpeedFailed(');
-    expect(cam.indexOf('if (!mine()) return;')).toBeLessThan(cam.indexOf('suggestAutoSpeed(result.delivery.speedKmh'));
+    // 2026-12-18 disposition: background queue measures every ball
+    // serially (speedBusy), deduped per ball — the newest-run race
+    // the old pin guarded cannot happen; attach is per measured ball.
+    expect(cam).toContain('if (speedBusy.current || !speedQueue.current.length) return;');
+    expect(cam).toContain('speedMeasured.current.has(job.key)');
+    expect(cam).toContain('setAutoSpeedMeasuring(speedContextOf(job));');
+    expect(cam).toContain("noteAutoSpeedFailed(result?.ok ? 'low-confidence' : 'Could not read the ball video.', context);");
   });
 
   it('ball editor preserves speed and the recorded boundary flag', () => {

@@ -55,7 +55,8 @@ describe('pass 47C JS UI/camera hardware back', () => {
     expect(focus).toContain("BackHandler.addEventListener('hardwareBackPress'");
     // 50C superseded: cleanup also releases the ownership note.
     expect(focus).toContain('return () => {\n        offOwner();\n        sub.remove();\n      };');
-    expect(focus).toContain('}, [adjustOpen, scoring, graphicsOpen, settings, resumeAsk, stopAsk, whereOpen]),');
+    // designOpen joined 2026-12-20 (scoreboard-design sheet in Live settings).
+    expect(focus).toContain('}, [adjustOpen, scoring, graphicsOpen, settings, resumeAsk, stopAsk, whereOpen, designOpen]),');
   });
 
   it('precedence: dialog, Adjust, scoring, preparing lock, claimed pop', () => {
@@ -65,7 +66,7 @@ describe('pass 47C JS UI/camera hardware back', () => {
       cam.indexOf('offOwner();'), // 50C: cleanup start (was the sub.remove line)
     );
     const order = [
-      'if (graphicsOpen || settings || resumeAsk || stopAsk || whereOpen) return true;',
+      'if (graphicsOpen || settings || resumeAsk || stopAsk || whereOpen || designOpen) return true;',
       'if (adjustOpen) { markBack(); setAdjustOpen(false); return true; }',
       'if (scoring) { markBack(); setScoring(false); return true; }',
       'if (preparingRef.current) {',

@@ -51,7 +51,7 @@ describe('pass 42A recording/native', () => {
 
   it('Camera 2 follows a changed host/port and stays dead after release', () => {
     expect(feedView).toContain('private var sendingHost = ""');
-    expect(feedView).toContain('if (sendingHost.isNotEmpty() && (sendingHost != host || sendingPort != port))');
+    expect(feedView).toContain('if (sendingHost.isNotEmpty() && (sendingHost != host || sendingPort != port || sendingAuth != auth))'); // + LAN auth (Batch 3 issue 12)
     expect(feedView).toContain('try { sender.stopSending() } catch (_: Throwable) {}');
     const setPort = feedView.slice(feedView.indexOf('fun setPort'), feedView.indexOf('fun setSending'));
     expect(setPort).toContain('startSendingNow()');

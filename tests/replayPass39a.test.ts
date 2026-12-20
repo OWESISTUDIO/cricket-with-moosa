@@ -118,8 +118,11 @@ describe('pass 39A recording/native', () => {
     const destroyed = view.slice(view.indexOf('override fun surfaceDestroyed'), view.indexOf('fun release()'));
     expect(destroyed).toContain('if (wantLive && try { camera.isStreaming } catch (_: Exception) { false }) {');
     expect(destroyed).not.toContain('if (wantLive && camera.isStreaming)');
-    // The guarded tail 37A left is still after the gate.
-    expect(destroyed.indexOf('try { stopRecording() } catch')).toBeGreaterThan(destroyed.indexOf('camera.isStreaming'));
-    expect(destroyed).toContain('prepared = false');
+    // The guarded tail 37A left is still after the gate (issue
+    // 29: it runs on the teardown thread, in the same order).
+    expect(destroyed.indexOf('stopSurfaceTeardownAsync(wasStreaming)')).toBeGreaterThan(destroyed.indexOf('camera.isStreaming'));
+    const teardown = view.slice(view.indexOf('private fun stopSurfaceTeardownAsync'), view.indexOf('override fun surfaceDestroyed'));
+    expect(teardown).toContain('try { stopRecording() } catch');
+    expect(teardown).toContain('prepared = false');
   });
 });

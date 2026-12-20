@@ -77,9 +77,9 @@ describe('pass 38A recording/native', () => {
     expect(watchdog.indexOf('try { client.clearCache() }')).toBeLessThan(watchdog.indexOf('client.hasCongestion()'));
     const noFrames = watchdog.slice(watchdog.indexOf('watchdog: no frames sent') - 400);
     expect(noFrames.indexOf('lastWatchdogRetryAt[i] = now')).toBeLessThan(noFrames.indexOf('try { client.clearCache() }'));
-    expect(noFrames.indexOf('try { client.clearCache() }')).toBeLessThan(noFrames.indexOf('client.reTry(1000'));
+    expect(noFrames.indexOf('try { client.clearCache() }')).toBeLessThan(noFrames.indexOf('client.reTry(nextRetryDelayMs(i, 1000)'));
     const silent = watchdog.slice(watchdog.indexOf('watchdog: destination silent') - 400);
-    expect(silent.indexOf('try { client.clearCache() }')).toBeLessThan(silent.indexOf('client.reTry(3000'));
+    expect(silent.indexOf('try { client.clearCache() }')).toBeLessThan(silent.indexOf('client.reTry(nextRetryDelayMs(i, 3000)'));
   });
 
   it('EGL restore, service stop and view-destroy releases are guarded', () => {
