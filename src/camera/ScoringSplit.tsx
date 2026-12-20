@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Pressable, View } from 'react-native';
 import { markBack } from '@/ui/backClaim';
 import { Text } from '@/ui/Text';
-import { oversText } from '@/engine/replay';
+import { inningsQuotaOvers, oversText } from '@/engine/replay';
 import type { MatchState } from '@/engine/types';
 import { ScoringPanel, type ScoreActions } from '@/scoring/ScoringPanel';
 import type { StoredMatch } from '@/store/matches';
@@ -26,6 +26,7 @@ export function ScoringSplit({
   actions,
   replayState,
   onReplay,
+  onReplayBalls,
 }: {
   match: StoredMatch;
   state: MatchState;
@@ -39,6 +40,10 @@ export function ScoringSplit({
    * chip silently not existing. */
   replayState?: 'preparing' | 'playing' | null;
   onReplay?: () => void;
+  /** Visible ☰ beside Replay (long-press too): pick any ball to
+   * replay. FAISAL, 2026-12-19: the chooser must not hide behind
+   * the prompt or a long-press on any surface. */
+  onReplayBalls?: () => void;
 }) {
   const inn = state.current;
   const team = match.setup.teams[inn.batting];
@@ -60,12 +65,24 @@ export function ScoringSplit({
               accessibilityLabel={replayState === 'playing' ? 'Skip replay' : replayState === 'preparing' ? 'Cancel preparation' : 'Show replay'}
               hitSlop={6}
               onPress={onReplay}
+              onLongPress={onReplayBalls}
               style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999, backgroundColor: replayState ? '#D10F25' : NAVY, opacity: pressed ? 0.8 : 1 })}
             >
               <Ionicons name={replayState === 'playing' ? 'play-skip-forward' : 'play-back'} size={13} color="#FFFFFF" />
               <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 12 }}>
                 {replayState === 'playing' ? 'Skip replay' : replayState === 'preparing' ? 'Cancel' : 'Replay'}
               </Text>
+            </Pressable>
+          ) : null}
+          {onReplay && onReplayBalls ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Choose a ball to replay"
+              hitSlop={6}
+              onPress={() => { markBack(); onReplayBalls(); }}
+              style={({ pressed }) => ({ width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFC93C', opacity: pressed ? 0.8 : 1 })}
+            >
+              <Ionicons name="list" size={15} color={NAVY} />
             </Pressable>
           ) : null}
           <Pressable
@@ -84,7 +101,7 @@ export function ScoringSplit({
           </Text>
           <View style={{ alignItems: 'flex-end', paddingBottom: 3 }}>
             <Text style={{ color: NAVY, fontWeight: '800', fontSize: 18, lineHeight: 20 }}>{oversText(inn.legalBalls, match.setup.rules.ballsPerOver)}</Text>
-            <Text style={{ color: '#7A8699', fontWeight: '600', fontSize: 11, lineHeight: 13 }}>of {match.setup.overs} overs</Text>
+            <Text style={{ color: '#7A8699', fontWeight: '600', fontSize: 11, lineHeight: 13 }}>of {inningsQuotaOvers(state, inn)} overs</Text>
           </View>
         </View>
       </View>

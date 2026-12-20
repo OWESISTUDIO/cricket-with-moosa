@@ -1,4 +1,4 @@
-import { probeYouTube, ingestLabel, type Ingest } from '@/accounts/ingest';
+import { probeYouTube, ingestLabel, mergeIngest, youtubeStatusLabel, youtubeUiLive, type Ingest } from '@/accounts/ingest';
 import { localDisplay, localReplay } from '@/team/localReplay';
 import { Ionicons } from '@expo/vector-icons';
 import * as DocumentPicker from 'expo-document-picker';
@@ -35,10 +35,14 @@ import { upcomingPosterData } from '@/poster/posterData';
 import { claimBack, markBack, pushCameraBackOwner } from '@/ui/backClaim';
 import { OpenAbsorb } from '@/ui/Sheet';
 import { snapshot } from '@/ui/snapshot';
-import { deliveries, momentFor, scoreModel } from '@/design/scoreModel';
-import { useScoreboardSize, type BoardBox } from '@/design/scoreboardSize';
+import { deliveries, replayCardFor, scoreModel } from '@/design/scoreModel';
+import { setScoreboardSize, useScoreboardSize, type BoardBox, type ScoreboardSize } from '@/design/scoreboardSize';
+import { DesignPicker } from '@/design/DesignPicker';
+import { DESIGNS, designParts } from '@/design/themes';
+import { AccountsGroup } from '@/team/AccountsCard';
 import { detectBallSpeed, DETECTION_WINDOW_MS, parseMotionSamples, SAMPLE_STEP_MS } from '@/engine/ballSpeedDetect';
-import { isAutoSpeedEnabled, loadAutoSpeedSetting, noteAutoSpeedFailed, setAutoSpeedMeasuring, suggestAutoSpeed } from '@/live/autoSpeed';
+import { isAutoSpeedEnabled, loadAutoSpeedSetting, noteAutoSpeedDropped, noteAutoSpeedFailed, setAutoSpeedMeasuring, suggestAutoSpeed } from '@/live/autoSpeed';
+import { ballSpeedKey, enqueueSpeedJob as queueSpeedJob, speedKeyStillMatches, takeNewestSpeedJob } from '@/live/speedBall';
 import { liveUrl } from '@/live/links';
 import { composeTicker, tournamentTickerScores } from '@/live/tickerScores';
 import { useDirectory } from '@/live/useDirectory';
@@ -50,8 +54,8 @@ import { GraphicTile } from '@/team/BroadcastControls';
 import { setVoicePrefs, useVoiceCommentary, useVoicePrefs } from '@/scoring/Voice';
 import { usePro } from '@/pro/license';
 import { addBroadcastAd, getBroadcastAds, loadBroadcastAds, removeBroadcastAd, setActiveBroadcastAd, setBreakHighlights, setBreakSlate, setEndOfOverGraphic, setGraphicSoundsOn, setSponsorBug, setTicker, setTickerScores, useBroadcastAds } from '@/store/broadcastAds';
-import { closeOpenRecordings, forgetRecording, getMatch, noteRecording, setLiveSession, setWatch as saveWatch, stateOf, useMatches, type StoredMatch } from '@/store/matches';
-import { recordingBytesPerHour, recordingMinutesLeft, recordingTimeText, storageLevel } from '@/engine/storageGuard';
+import { closeOpenRecordings, editEvent, forgetRecording, getMatch, noteRecording, setLiveSession, setWatch as saveWatch, stateOf, updateLook, useMatches, type StoredMatch } from '@/store/matches';
+import { recordingBytesPerHour, recordingMinutesLeft, recordingTimeText, storageAction, storageLevel } from '@/engine/storageGuard';
 import { batsmanForm } from '@/engine/history';
 import { batsmanProfile } from '@/engine/profile';
 import { usePlayerLinks } from '@/team/playerLinks';
@@ -59,29 +63,35 @@ import { pointsTable } from '@/engine/tournament';
 import { atInningsBreak, breakReelMoments, cutPlan, type Recording } from '@/engine/clips';
 import { replay as replayEvents } from '@/engine/replay';
 import { alignEventTimes, changedEventIndices, nextReplayAskId, remoteReplayFresh, replayGate, replayPromptVisible, shiftedMomentIndex } from '@/engine/replayReliability';
-import { finishingPiecePaths, formatBytes, fullVideoPlan, hasOpenRecordingPiece, piecesStamp, recordingPieces } from '@/engine/storage';
+import { finishingPiecePaths, fullVideoPlan, hasOpenRecordingPiece, piecesStamp, recordingPieces } from '@/engine/storage';
 import { cacheDirectoryPath, deleteVideoFiles, fileUri, videoFileSizes, waitForReadableVideos } from '@/store/videoFiles';
 import { canonicalId } from '@/live/inputLimits';
 import { useFreeSpace } from '@/store/freeSpace';
 import { useTournament } from '@/store/tournaments';
 import { loadStreamKeys, type StreamKeys } from '@/store/streamKeys';
-import { joinCode, parseJoinCode, type ReplayFeedback, type CamOrder, type CameraAdCatalog } from '@/team/protocol';
+import { feedAuthKey, joinCode, parseJoinCode, type ReplayFeedback, type CamOrder, type CameraAdCatalog } from '@/team/protocol';
 import { CameraSignalChannel } from '@/team/cameraSignal';
 import { registerLocalCamera, noteLocalAngle, setLocalCameraFeed, useCamState } from '@/team/host';
 import { Choices, Group, Row, RowButton, Toggle } from '@/ui/SettingsKit';
 import { Text, TextInput } from '@/ui/Text';
 import { useColors } from '@/ui/tokens';
-import { LiveStudioView, CameraFeedView, getLanAddress, makeHighlightsReliable, sampleMotion, type LiveStatusEvent } from '../../modules/live-studio';
+import { LiveStudioView, minimizeLive, setImmersiveMode, CameraFeedView, getLanAddress, makeHighlightsReliable, sampleMotion, type LiveStatusEvent } from '../../modules/live-studio';
 import { CAMERA2_SAME_NETWORK, FEED_PORT, TWO_CAMERAS_SHORT, feedQuality, feedQualityLabel, getCameraId, type CameraAngle, type FeedQuality } from '@/live/cameraAngles';
 import { failureText } from './failureText';
-import { mirrorUrlExpiry, resolveMirrorLink } from './mirror';
+import { cameraNotice } from './cameraNotice';
+import { formatLog, loadMatchLog, logMatchNotice, matchLogFileUri } from '@/store/matchErrorLog';
+import * as Sharing from 'expo-sharing';
+import { readCameraMicPermissions } from './permissions';
+import { ReplayBallPicker } from './ReplayBallPicker';
+import { replayBallState } from './replayPicker';
+import { shouldRenewMirror, parseMirrorLink, mirrorUrlExpiry, resolveMirrorLink } from './mirror';
 import { DEFAULT_CAMERA_ZOOM, loadCameraZoom, mergeCameraZoom, saveCameraZoom, withCameraZoom, type CameraFacing, type CameraZoom } from './zoom';
 import { AdjustPanel } from './AdjustPanel';
 import { FacebookChatPanel, YouTubeChatPanel } from './LiveChatPanel';
 import { DEFAULT_GRADE, applyGradeChange, gradeToNative, isNeutralGrade, loadGradeState, saveGradeState, type GradeValues } from './grade';
 import { LiveSetup } from './LiveSetup';
 import { ScoringSplit } from './ScoringSplit';
-import { graphicsFor } from './Graphics';
+import { graphicSlotsFor } from './graphicSlots';
 import { OverlayCapture, type Graphic } from './OverlayCapture';
 
 type Dest = 'youtube' | 'facebook';
@@ -128,8 +138,8 @@ export interface RemoteCamera {
   cam: CamOrder | null;
   askCam: (ask: 'request' | 'stop') => Promise<string | null>;
   reportAds: (catalog: CameraAdCatalog) => Promise<boolean>;
-  /** An auto-measured ball speed from this camera phone, for the owner's next ball. */
-  reportSpeed: (speedKmh: number, confidence: 'high' | 'medium' | 'low') => Promise<string | null>;
+  /** An auto-measured ball speed from this camera phone, for the ball at eventIndex. */
+  reportSpeed: (speedKmh: number, confidence: 'high' | 'medium' | 'low', ballIndex?: number, ballKey?: string) => Promise<string | null>;
   /** The join code this phone used (shown in its settings to pass on). */
   code: string;
   /** This phone's stable camera id (for two angles). */
@@ -266,6 +276,24 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
   useVoiceCommentary(match.setup, match.events);
   const [granted, setGranted] = useState(Platform.OS !== 'android');
   const [audioGranted, setAudioGranted] = useState(Platform.OS !== 'android');
+  // Re-read BOTH permissions (issue 32): "Check again" checked only the
+  // camera, so a mic granted in Settings stayed off — silent live —
+  // until this screen was reopened. Returning to the app re-checks too,
+  // which is the Settings round-trip itself.
+  const recheckPermissions = useCallback(() => {
+    void readCameraMicPermissions()
+      .then(({ camera, mic }) => {
+        setGranted(camera);
+        setAudioGranted(mic);
+      })
+      .catch(() => undefined);
+  }, []);
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'active') recheckPermissions();
+    });
+    return () => sub.remove();
+  }, [recheckPermissions]);
   const [keys, setKeys] = useState<StreamKeys | null>(null);
   const [plan, setPlan] = useState<LivePlan | null>(null);
   const [title, setTitle] = useState(`${match.setup.teams[0].name} vs ${match.setup.teams[1].name}`);
@@ -274,6 +302,8 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
   // first pill — the LIVE button — shows; tapping it opens the rest of the row.
   const [statusOpen, setStatusOpen] = useState(false);
   const [whereOpen, setWhereOpen] = useState(false);
+  // Scoreboard design picker, opened from Live settings (FAISAL, 2026-12-20).
+  const [designOpen, setDesignOpen] = useState(false);
   const liveSetupBusyRef = useRef(false);
   // Pass 31C claims: one settings share, one add-ad picker, one
   // sheet navigation, one end-live at a time (below); Back uses
@@ -323,70 +353,139 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
   // platform — one scoring, scoreboard already in the source picture,
   // so this phone draws no scoreboard/graphic/ad over it.
   const [mirrorLink, setMirrorLink] = useState('');
-  const [mirror, setMirror] = useState<{ id: string; url: string; label: string; link: string } | null>(null);
+  const [mirror, setMirror] = useState<{ id: string; url: string; label: string; link: string; live: boolean; userAgent?: string; audioUrl?: string; resume?: boolean } | null>(null);
   const [mirrorState, setMirrorState] = useState<'buffering' | 'playing' | 'reconnecting' | null>(null);
   const [mirrorBusy, setMirrorBusy] = useState(false);
   const mirrorRef = useRef<typeof mirror>(null);
-  useEffect(() => { mirrorRef.current = mirror; }, [mirror]);
-  const mirrorStateRef = useRef<typeof mirrorState>(null);
-  useEffect(() => { mirrorStateRef.current = mirrorState; }, [mirrorState]);
-  // Synchronous twin of mirrorBusy: two Show taps in one frame both read
-  // the state as idle and resolved/started the mirror twice.
-  const mirrorBusyRef = useRef(false);
+  const requestNumber = useRef(0);
+  const needsRefresh = useRef(false);
+  const mirrorRecoveringSince = useRef(0);
+  const nextRefresh = useRef(0);
+  const mirrorBusyRef = useRef(0);
+  const canMirror = audioGranted && !remote?.feederOnly && remote?.cam?.feed?.role !== 'second';
   const stopMirror = useCallback(() => {
+    requestNumber.current++;
+    mirrorBusyRef.current = 0;
+    needsRefresh.current = false;
+    mirrorRecoveringSince.current = 0;
+    nextRefresh.current = 0;
+    mirrorRef.current = null;
+    setMirrorBusy(false);
     setMirror(null);
     setMirrorState(null);
   }, []);
+  useEffect(() => () => { requestNumber.current++; }, [canMirror, graphicsOpen, mirrorLink]);
+  useEffect(() => {
+    if (!canMirror && mirrorRef.current) stopMirror();
+  }, [canMirror, stopMirror]);
   const startMirror = useCallback(async () => {
     if (mirrorBusyRef.current) return;
-    mirrorBusyRef.current = true;
+    const previous = mirrorRef.current;
+    if (!canMirror) {
+      setMessage(audioGranted ? 'Mirror Camera 1 par kholen.' : 'Source audio ke liye Android mic permission den. Mirror par local mic mute rahega.');
+      return;
+    }
+    const seq = ++requestNumber.current;
+    mirrorBusyRef.current = seq;
     setMirrorBusy(true);
     try {
       const targets = await facebookSaved().catch(() => []);
+      if (seq !== requestNumber.current) return;
       const resolved = await resolveMirrorLink(mirrorLink, targets.map((t) => t.token).filter(Boolean));
-      if (!resolved.ok) {
-        setMessage(resolved.message);
-        return;
-      }
-      // The mirror owns the frame: clear everything that would fight it.
+      if (seq !== requestNumber.current) return;
+      if (!resolved.ok) { setMessage(resolved.message); return; }
+      if (previous !== mirrorRef.current) return;
+      if (previous?.url === resolved.url) { setMessage('Ye link pehle se laga hua hai.'); return; }
+      if (replayStateRef.current) { setMessage('Pehle replay band karen.'); return; }
+      needsRefresh.current = false;
+      nextRefresh.current = 0;
+      setReplayAsk('');
       setGraphic(null);
       setActiveBroadcastAd(null);
       setBreakSlate(false);
       setMirrorState('buffering');
-      setMirror({ id: `mirror-${Date.now()}`, url: resolved.url, label: resolved.label, link: mirrorLink.trim() });
-      setMessage('Mirror shuru ho raha hai — doosre phone ki live picture is phone ki live par dikhegi.');
+      const next = { id: `mirror-${Date.now()}-${seq}`, url: resolved.url, label: resolved.label, link: mirrorLink.trim(), live: resolved.live, userAgent: resolved.userAgent, audioUrl: resolved.audioUrl };
+      mirrorRef.current = next;
+      setMirror(next);
+      setMirrorLink('');
+      setMessage(resolved.warning ?? (previous ? 'Naya source jud raha hai.' : 'Mirror jud raha hai. Source picture check karke live shuru karen.'));
+      return true;
     } catch {
-      setMessage('Mirror shuru nahi ho saka — internet check karke dobara koshish karen.');
+      if (seq === requestNumber.current) setMessage('Mirror shuru nahi ho saka. Internet check karen.');
     } finally {
-      mirrorBusyRef.current = false;
-      setMirrorBusy(false);
+      if (mirrorBusyRef.current === seq) {
+        mirrorBusyRef.current = 0;
+        setMirrorBusy(false);
+      }
     }
-  }, [mirrorLink]);
-  // Resolved manifest URLs expire (YouTube ~hours, Facebook sooner):
-  // re-resolve quietly and restart only when the URL actually changed,
-  // so a long match never dies on an expired link mid-over.
+  }, [mirrorLink, canMirror, audioGranted]);
+  function showOrSwitchMirror() {
+    void startMirror().then((started) => {
+      if (started && mirrorRef.current) { markBack(); setGraphicsOpen(false); }
+    });
+  }
+  // Latch short reconnect events across buffering. A successful frame cancels
+  // recovery, including a URL request already in flight.
   useEffect(() => {
-    if (!mirror) return undefined;
-    const timer = setInterval(() => {
-      void (async () => {
-        const current = mirrorRef.current;
-        if (!current) return;
-        // Signed URLs differ on every resolve, so re-resolving on a plain
-        // timer restarted a healthy mirror and interrupted the picture.
-        // Only refresh when the current URL is about to expire, or the
-        // player is already reconnecting (a fresh URL is the fix then).
-        const expiry = mirrorUrlExpiry(current.url);
-        const expiring = expiry !== null && expiry - Date.now() < 10 * 60_000;
-        if (!expiring && mirrorStateRef.current !== 'reconnecting') return;
-        const targets = await facebookSaved().catch(() => []);
-        const resolved = await resolveMirrorLink(current.link, targets.map((t) => t.token).filter(Boolean));
-        if (resolved.ok && resolved.url !== current.url && mirrorRef.current?.id === current.id) {
-          setMirror({ ...current, id: `mirror-${Date.now()}`, url: resolved.url });
+    if (!mirror) return;
+    let cancelled = false;
+    let busy = false;
+    let lastWarning = '';
+    const direct = parseMirrorLink(mirror.link)?.source === 'direct';
+    const expiry = mirrorUrlExpiry(mirror.url);
+    const refresh = async () => {
+      const recovering = needsRefresh.current;
+      const expiring = expiry !== null && expiry - Date.now() < 120000;
+      if (busy || mirrorBusyRef.current || Date.now() < nextRefresh.current || (!recovering && !expiring)) return;
+      // A short reconnect must NOT renew the URL: renewing replaces
+      // the source and, even with the native resume-offset guard,
+      // risks a jump. The native player now retries the same URL
+      // from the same ball. Only a recovery stuck for 45 s (or a
+      // URL actually expiring) earns a fresh signed URL
+      // (FAISAL, 2026-12-19: seconds were cutting out).
+      if (recovering && !expiring &&
+          Date.now() - mirrorRecoveringSince.current < 45_000) return;
+      if (direct) {
+        if (expiring && !lastWarning) {
+          lastWarning = 'Direct link expire hone wala hai. Naya live link lagayen.';
+          setMessage(lastWarning);
         }
-      })();
-    }, 60_000);
-    return () => clearInterval(timer);
-  }, [mirror?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+        return;
+      }
+      busy = true;
+      try {
+        const targets = await facebookSaved().catch(() => []);
+        if (cancelled) return;
+        const result = await resolveMirrorLink(mirror.link, targets.map((t) => t.token).filter(Boolean));
+        if (cancelled || mirrorBusyRef.current || mirrorRef.current !== mirror || (recovering && !needsRefresh.current)) return;
+        if (!result.ok) {
+          if (lastWarning !== result.message) setMessage(result.message);
+          lastWarning = result.message;
+          return;
+        }
+        // Source has no input (frozen manifest): renewing restarts
+        // the player into the same DVR window — freeze, replay,
+        // freeze. Keep the last frame, say so plainly, and check
+        // again on the next refresh tick; input returning clears it.
+        if (result.sourceStalled && recovering && !expiring) {
+          if (result.warning && lastWarning !== result.warning) setMessage(result.warning);
+          lastWarning = result.warning ?? lastWarning;
+          return;
+        }
+        if (!shouldRenewMirror(mirror.url, result.url, recovering, needsRefresh.current, Date.now())) return;
+        const next = { ...mirror, id: `mirror-${Date.now()}`, url: result.url, live: result.live, userAgent: result.userAgent, audioUrl: result.audioUrl, resume: true };
+        needsRefresh.current = false;
+        mirrorRef.current = next;
+        setMirrorState('buffering');
+        setMirror(next);
+      } finally {
+        if (!cancelled) nextRefresh.current = Date.now() + 20000;
+        busy = false;
+      }
+    };
+    const timer = setInterval(() => void refresh(), 5000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [mirror]);
   // Two camera angles, one smooth stream: the second phone feeds this phone over
   // the LAN, and the switch only flips the feed filter — the RTMP connections
   // never stop. Sound always stays on this phone's microphone.
@@ -402,12 +501,37 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
   const signalChannel = useRef<CameraSignalChannel | null>(null);
   const signalNonce = useRef(0);
   const lastAngleReport = useRef(0);
+  const feedStateRef = useRef(feedState);
+  useEffect(() => { feedStateRef.current = feedState; }, [feedState]);
   const switchAngle = useCallback((next: CameraAngle) => {
+    // Angle 2 with no feed linked claimed the second picture on screen
+    // and in every report while native held a pending switch over a
+    // filter with no picture — the Use camera 2 tap read as a crash
+    // (FAISAL, 2026-12-18). Refuse plainly until the feed is connected;
+    // the connected report then lets the next tap switch at once.
+    if (next === 2 && feedStateRef.current !== 'connected') {
+      setMessage('Camera 2 abhi connect nahi hai — pehle dusre phone par Camera 2 kholen, link aane par Use camera 2 dabayen.');
+      return;
+    }
     setAngleAsk(`${String(next)}|${String(Date.now())}`);
     setAngle(next);
   }, []);
   const camState = useCamState(match.setup.id);
   const [suggest, setSuggest] = useState(false);
+  // Over-balls replay picker: tap any ball of the last two overs to
+  // replay exactly that delivery (FAISAL, 2026-12-18: easy managed
+  // every over balls). Overlay over the video — the scoring split
+  // keeps no THIS OVER row (2026-12-14 ruling), pad stays big.
+  const [replayPickerOpen, setReplayPickerOpen] = useState(false);
+  // Times/pieces snapshot at open (refs must not be read in render).
+  const [pickerData, setPickerData] = useState<{ times: number[]; pieces: { start: number; end?: number }[] }>({ times: [], pieces: [] });
+  const openReplayPicker = () => {
+    setPickerData({
+      times: match.events.map((_, i) => match.times?.[i] || localEventTimes.current[i] || 0),
+      pieces: match.recordings?.length ? match.recordings : [...localPieces.current],
+    });
+    setReplayPickerOpen(true);
+  };
   // The prompt's 12 s life lives in a ref, NOT in the moment effect's
   // cleanup: that effect re-runs on every state/palette/record change, and
   // its cleanup cancelled the timer while leaving suggest=true — the
@@ -442,8 +566,8 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
     suggestTimer.current = null;
     setSuggest(false);
   };
-  // The last 4 / 6 / wicket: when it was scored and how it looks, for the replay wipe.
-  const lastMoment = useRef<{ at: number; count: number; eventIndex: number; label: string; colour: string; accent: string; sub: string; how: string } | null>(null);
+  // The last ball (every ball is replayable): when it was scored and its card, for the replay wipe.
+  const lastMoment = useRef<{ at: number; count: number; eventIndex: number; label: string; colour: string; accent: string; sub: string; how: string; speedKey?: string; speedEpoch?: number } | null>(null);
   const pro = usePro();
   // YouTube live chat over the picture (FAISAL): a mic-style on/off toggle and a
   // glass panel of the broadcast's own comments, with replies as the channel.
@@ -537,10 +661,9 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
     // Preparing pill — this ask supersedes that failure.
     setLastFailure(null);setEndedReplay(false);
     setMessage(null);
-    // The last 4 / 6 / wicket stays the replay's moment until a newer one
-    // replaces it (or undo takes it back — see the deliveries effect): the
-    // Replay button exists to show that moment again, and its opening
-    // animation must not quietly expire while the scorer finishes the over.
+    // The last ball stays the replay's target until a newer ball
+    // replaces it (or undo takes it back — see the deliveries effect):
+    // Replay shows that delivery again, boundary or dot.
     const m = lastMoment.current;
     // Preparing feedback at once, not when the native event lands: a fast
     // second tap in that gap passed the preparing guard above and queued
@@ -578,59 +701,234 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
   // UI taps pass no argument (a Pressable would hand askReplay its event,
   // which is truthy and would wrongly queue behind a preparing replay).
   const tapReplay = () => askReplay();
-  // Automatic ball speed: when a replay starts playing, sample motion out of the
-  // clip it plays and let the detector find the delivery. Runs on this phone for
-  // every replay by default (FAISAL: "by default auto ho"); the scorer can turn
-  // it off for low-end phones in the speed panel. One run per clip — a replay
-  // played twice measures once. A remote camera phone sends the result to the
-  // owner's phone over the team channel; a local camera writes the shared store
-  // directly. Any failure just means "couldn't measure": the ball goes without
-  // a speed (auto is the only mode — the manual taps are gone).
+  const askReplayBall = (eventIndex: number, queue = false) => {
+    // Issue 33: a picker tap while a replay is preparing used to
+    // close the picker and vanish (askReplay's anti-double-tap guard
+    // swallowed it, lastMoment already overwritten). Say so and keep
+    // the picker open; a remote scorer's order still queues.
+    if (!queue && replayState === 'preparing') {
+      setMessage('Replay tayyar ho raha hai — ek lamha ruk kar ball phir chunen.');
+      return;
+    }
+    const at = match.times?.[eventIndex] || localEventTimes.current[eventIndex] || 0;
+    const pieces = match.recordings?.length ? match.recordings : localPieces.current;
+    const ballState = replayBallState(at, pieces);
+    if (ballState === 'before-recording') {
+      setReplayPickerOpen(false);
+      setMessage('Ye ball recording shuru hone se pehle ki hai — is ka video nahi hai, replay nahi chal sakta.');
+      return;
+    }
+    if (ballState === 'no-time') {
+      setReplayPickerOpen(false);
+      // The message promises the last ball — actually play it
+      // (issue 33: it promised and returned). No last ball either:
+      // say that plainly instead.
+      if (lastMoment.current) {
+        setMessage('Is ball ka replay time is phone par nahi hai — aakhri ball ka replay chal raha hai.');
+        askReplay(queue);
+      } else {
+        setMessage('Is ball ka replay time is phone par nahi hai — replay nahi chal sakta.');
+      }
+      return;
+    }
+    setReplayPickerOpen(false);
+    const card = replayCardFor(replayEvents(match.setup, match.events.slice(0, eventIndex + 1)), model.palette);
+    if (!card) {
+      setMessage('Is ball ka replay nahi ban saka — dobara koshish karen.');
+      return;
+    }
+    lastMoment.current = {
+      at,
+      count: match.events.slice(0, eventIndex + 1).filter((e) => e.type === 'ball').length,
+      eventIndex,
+      speedKey: ballSpeedKey(match.setup.id, match.events, eventIndex) ?? undefined,
+      speedEpoch: speedEpoch.current,
+      label: card.label,
+      colour: card.colour,
+      accent: card.accent,
+      sub: card.sub,
+      how: card.how ?? '',
+    };
+    askReplay(queue);
+  };
+  // Automatic ball speed, EVERY ball, in the background (FAISAL,
+  // 2026-12-18: speed track every ball; replay any ball). Each fresh
+  // delivery queues a silent measure: the native side cuts the same
+  // 10 s clip a replay would (measureOnly — nothing shows on the live
+  // picture), motion is sampled out of it here, and the speed attaches
+  // to THAT ball (editEvent locally, reportSpeed with its index on a
+  // joined camera) — never to the next ball, which is where the old
+  // replay-only suggestion landed. Showing a replay still measures its
+  // clip too, deduped by ball. High and medium confidence attach (the
+  // split-screen scorer has no Use tap to give); low is "couldn't
+  // measure" and the ball goes without. The switch (speed panel) turns
+  // the whole thing off for low-end phones; default ON.
+  // Identity (batch 2, 16/17): a job names its exact ball (key =
+  // match|index|prefix fingerprint, speedBall.ts) and the epoch it
+  // was queued in. Undo/edit bumps the epoch and changes the prefix,
+  // so a queued speed for a ball that no longer stands is discarded
+  // and accounted — never attached to the different ball that took
+  // its number. Measured/consumed is by key, not index.
+  interface SpeedJob { eventIndex: number; at: number; balls: number; innings: number; key: string; epoch: number; matchId: string }
+  const speedQueue = useRef<SpeedJob[]>([]);
+  const speedBusy = useRef(false);
+  const speedMeasured = useRef<Set<string>>(new Set());
+  const speedEpoch = useRef(0);
+  const speedEventsRef = useRef(match.events);
+  useEffect(() => { speedEventsRef.current = match.events; }, [match.events]);
+  const speedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const measureWaiter = useRef<{ resolve: (path: string) => void; reject: (e: Error) => void } | null>(null);
+  const recordOnRef = useRef(recordOn);
+  const secondCameraRef = useRef(secondCameraPhone);
+  useEffect(() => {
+    recordOnRef.current = recordOn;
+    secondCameraRef.current = secondCameraPhone;
+  }, [recordOn, secondCameraPhone]);
+  const speedContextOf = (job: SpeedJob) => `${match.setup.id}|${String(job.balls)}|${String(job.innings)}`;
+  /** The exact ball still stands: same match, same epoch, same prefix fingerprint. */
+  const speedJobStillValid = (job: SpeedJob) => {
+    if (job.matchId !== match.setup.id || job.epoch !== speedEpoch.current) return false;
+    const events = getMatch(job.matchId)?.events ?? speedEventsRef.current;
+    return speedKeyStillMatches(job.key, job.matchId, events, job.eventIndex);
+  };
+  const discardStaleSpeed = (job: SpeedJob) => {
+    noteAutoSpeedDropped(job.matchId, 1, 'ball changed before its speed landed');
+    noteAutoSpeedFailed('That ball changed — its speed was discarded.', speedContextOf(job));
+  };
+  const attachSpeed = async (job: SpeedJob, speedKmh: number, band: 'high' | 'medium') => {
+    if (speedMeasured.current.has(job.key)) return;
+    speedMeasured.current.add(job.key);
+    if (!speedJobStillValid(job)) { discardStaleSpeed(job); return; }
+    if (reportSpeed) {
+      const problem = await reportSpeed(speedKmh, band, job.eventIndex, job.key).catch(() => 'report failed');
+      if (problem) { discardStaleSpeed(job); return; }
+    } else {
+      const m = getMatch(match.setup.id);
+      const ev = m?.events[job.eventIndex];
+      if (!m || ev?.type !== 'ball') { discardStaleSpeed(job); return; }
+      if (ev.speedKmh === undefined) {
+        const problem = await editEvent(match.setup.id, job.eventIndex, { ...ev, speedKmh }).catch(() => 'edit failed');
+        if (problem) { discardStaleSpeed(job); return; }
+      }
+    }
+    // Applied to that ball: display-only from here. The panel must
+    // not offer Use, or the same speed lands on the next ball too
+    // (issue 16); the identity is spent in the store as well.
+    suggestAutoSpeed(speedKmh, band, Date.now(), speedContextOf(job), { key: job.key, applied: true });
+  };
+  const measureClip = async (clipPath: string, job: SpeedJob) => {
+    const context = speedContextOf(job);
+    try {
+      await loadAutoSpeedSetting();
+      if (!isAutoSpeedEnabled()) return;
+      setAutoSpeedMeasuring(context);
+      const raw = await sampleMotion(clipPath, DETECTION_WINDOW_MS, SAMPLE_STEP_MS);
+      if (!isAutoSpeedEnabled()) return;
+      const samples = parseMotionSamples(raw);
+      const result = samples ? detectBallSpeed(samples) : null;
+      if (!result?.ok || result.delivery.band === 'low') {
+        noteAutoSpeedFailed(result?.ok ? 'low-confidence' : 'Could not read the ball video.', context);
+        return;
+      }
+      await attachSpeed(job, result.delivery.speedKmh, result.delivery.band);
+    } catch {
+      noteAutoSpeedFailed('Could not read the ball video.', context);
+    }
+  };
+  const pumpSpeedQueue = () => {
+    if (speedBusy.current || !speedQueue.current.length) return;
+    // A replay the scorer asked for always wins the native cutter; the
+    // background measure waits its turn and retries. A sponsor VIDEO
+    // ad also wins: it plays in full, then closes — the silent
+    // measure a few seconds after a ball must never cut it short.
+    // An image ad stays until Hide, so it never defers the measure;
+    // the break slate owns the picture instead of the ad, so it
+    // does not defer either.
+    const ads = getBroadcastAds();
+    const videoAdOn = !ads.breakSlate && ads.ads.some((ad) => ad.id === ads.activeAdId && ad.kind === 'video');
+    if (replayStateRef.current || mirrorRef.current || secondCameraRef.current || !recordOnRef.current || videoAdOn) {
+      if (speedTimer.current) clearTimeout(speedTimer.current);
+      speedTimer.current = setTimeout(pumpSpeedQueue, 4_000);
+      return;
+    }
+    // Newest ball first (issue 18): its speed is the one the
+    // scoreboard can still show; older jobs wait behind it and any
+    // that fall out of the cap are accounted at enqueue.
+    const taken = takeNewestSpeedJob(speedQueue.current);
+    speedQueue.current = taken.queue;
+    const job = taken.job as SpeedJob;
+    if (speedMeasured.current.has(job.key)) { pumpSpeedQueue(); return; }
+    if (!speedJobStillValid(job)) { discardStaleSpeed(job); pumpSpeedQueue(); return; }
+    speedBusy.current = true;
+    void (async () => {
+      try {
+        await loadAutoSpeedSetting();
+        if (!isAutoSpeedEnabled()) {
+          if (speedQueue.current.length) noteAutoSpeedDropped(job.matchId, speedQueue.current.length, 'auto speed turned off');
+          speedQueue.current = [];
+          return;
+        }
+        setAutoSpeedMeasuring(speedContextOf(job));
+        const clip = await new Promise<string>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            if (measureWaiter.current) { measureWaiter.current = null; reject(new Error('measure timed out')); }
+          }, 45_000);
+          measureWaiter.current = {
+            resolve: (path) => { clearTimeout(timer); resolve(path); },
+            reject: (e) => { clearTimeout(timer); reject(e); },
+          };
+          setReplayAsk(JSON.stringify({ id: nextReplayAskId(), seconds: 10, slow: true, endAt: job.at, label: 'REPLAY', colour: '', accent: '', sub: '', how: '', measureOnly: true }));
+        });
+        try {
+          await measureClip(clip, job);
+        } finally {
+          void deleteVideoFiles([clip]).catch(() => undefined);
+        }
+      } catch {
+        noteAutoSpeedFailed('Could not measure this ball.', speedContextOf(job));
+      } finally {
+        speedBusy.current = false;
+        if (speedQueue.current.length) {
+          if (speedTimer.current) clearTimeout(speedTimer.current);
+          speedTimer.current = setTimeout(pumpSpeedQueue, 1_000);
+        }
+      }
+    })();
+  };
+  const enqueueSpeedJob = (job: SpeedJob) => {
+    if (speedMeasured.current.has(job.key)) return;
+    // Balls bowled faster than the cutter+sampler can drain: keep the
+    // newest dozen rather than lag forever — but every ball pushed
+    // out is counted in the panel, never silently dropped (issue 18).
+    // No speed is promised for a skipped ball: the detector might not
+    // have read it anyway.
+    const queued = queueSpeedJob(speedQueue.current, job);
+    speedQueue.current = queued.queue;
+    if (queued.dropped.length) noteAutoSpeedDropped(job.matchId, queued.dropped.length, 'measure backlog');
+    // Give a Replay tap on the prompt first claim on the cutter.
+    if (speedTimer.current) clearTimeout(speedTimer.current);
+    speedTimer.current = setTimeout(pumpSpeedQueue, 5_000);
+  };
+  // A shown replay's clip measures its ball too (same attach, deduped):
+  // the scorer who replays a good ball gets its speed without waiting
+  // for the background job, and the job then skips that ball.
   const autoSpeedRun = useRef<string | null>(null);
   const runAutoSpeed = async (clipPath: string) => {
     if (autoSpeedRun.current === clipPath) return;
     autoSpeedRun.current = clipPath;
-    // 45C: only the newest run may write the shared store. Two clips
-    // measuring at once raced — the older, slower run landed last and
-    // overwrote the newer delivery's result (or its failure) with its
-    // own. The context is captured now, at replay start, and tags
-    // measuring/failed too (44C tagged only the measurement).
-    const mine = () => autoSpeedRun.current === clipPath;
-    const context = `${match.setup.id}|${String(match.events.filter((e) => e.type === 'ball').length)}|${String(state.innings.length)}`;
-    try {
-      await loadAutoSpeedSetting();
-      if (!isAutoSpeedEnabled() || !mine()) return;
-      setAutoSpeedMeasuring(context);
-      const raw = await sampleMotion(clipPath, DETECTION_WINDOW_MS, SAMPLE_STEP_MS);
-      // 46C: turned off mid-sample — the result must not land (or
-      // report remotely) after the scorer switched auto off.
-      if (!mine() || !isAutoSpeedEnabled()) return;
-      const samples = parseMotionSamples(raw);
-      if (!samples) {
-        noteAutoSpeedFailed('Could not read the replay video.', context);
-        return;
-      }
-      const result = detectBallSpeed(samples);
-      if (!result.ok) {
-        noteAutoSpeedFailed(result.reason, context);
-        return;
-      }
-      // Low confidence is not a measurement the scorer can trust — it is a
-      // "couldn't measure", and the ball goes without a speed.
-      if (result.delivery.band === 'low') {
-        noteAutoSpeedFailed('low-confidence', context);
-        return;
-      }
-      // 44C: tag the delivery context (match|balls|innings as they
-      // stood when this replay started) so the speed can only attach
-      // to the next ball of THIS innings — see autoSpeed.ts.
-      suggestAutoSpeed(result.delivery.speedKmh, result.delivery.band, Date.now(), context);
-      if (reportSpeed) {
-        void reportSpeed(result.delivery.speedKmh, result.delivery.band).catch(() => undefined);
-      }
-    } catch {
-      if (mine()) noteAutoSpeedFailed('Could not read the replay video.', context);
-    }
+    const m = lastMoment.current;
+    if (!m) return;
+    const key = m.speedKey ?? ballSpeedKey(match.setup.id, match.events, m.eventIndex);
+    if (!key) return;
+    await measureClip(clipPath, {
+      eventIndex: m.eventIndex,
+      at: m.at,
+      balls: m.count,
+      innings: state.innings.length,
+      key,
+      epoch: m.speedEpoch ?? speedEpoch.current,
+      matchId: match.setup.id,
+    });
   };
   useEffect(() => () => {
     if (focusTimer.current) clearTimeout(focusTimer.current);
@@ -833,6 +1131,15 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
   const signalLiveCode = remote ? parseJoinCode(remote.code)?.liveCode ?? null : match.liveCode ?? null;
   const signalSecret = remote ? parseJoinCode(remote.code)?.secret ?? null : match.team?.secret ?? null;
   const signalMe = remote ? remoteCameraId : localCamId;
+  // The LAN feed's authentication key (issue 12), from the same join
+  // secret that locks the WebRTC signalling: Camera 1 challenges,
+  // Camera 2 proves it holds the secret, a stranger on the WiFi is
+  // rejected. No secret (second phone off) = no key = no LAN listener,
+  // and no legit Camera 2 can exist without the join code anyway.
+  const feedAuth = useMemo(
+    () => (signalLiveCode && signalSecret ? feedAuthKey(signalLiveCode, signalSecret) : ''),
+    [signalLiveCode, signalSecret],
+  );
   useEffect(() => {
     if (!signalLiveCode || !signalSecret || !signalMe) return undefined;
     let channel: CameraSignalChannel | null = null;
@@ -865,8 +1172,11 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
   useEffect(() => {
     if (!localCameraMatch || !localControl) return;
     if (localControl.replayStopAt) stopReplay();
-    if (localControl.replayAt) askReplay(true);
-    if (localControl.graphic !== undefined) showGraphic(localControl.graphic as Graphic | null);
+    if (localControl.replayAt) {
+      if (localControl.replayBall != null) askReplayBall(localControl.replayBall, true);
+      else askReplay(true);
+    }
+    if (localControl.graphic !== undefined) showGraphic(localControl.graphic as Graphic | null, localControl.graphicSeconds);
     if (localControl.adPick && !mirrorRef.current) {
       if (localControl.adPick.id) setBreakSlate(false);
       setActiveBroadcastAd(localControl.adPick.id);
@@ -875,12 +1185,12 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
       if (localControl.breakSlate) setActiveBroadcastAd(null);
       setBreakSlate(localControl.breakSlate);
     }
-    if (localControl.ticker) {
+    if (localControl.ticker && !mirrorRef.current) {
       const { on, text, pos } = localControl.ticker;
       // An edge command (Top/Bottom) also clears any dragged spot: the edge wins.
       setTicker({ tickerOn: on, tickerText: text, tickerPos: pos, tickerSpot: null });
     }
-    if (localControl.sponsorBug) {
+    if (localControl.sponsorBug && !mirrorRef.current) {
       const bug = localControl.sponsorBug;
       if (bug.id === null || adsState.ads.some((ad) => ad.id === bug.id && ad.kind === 'image')) {
         setSponsorBug({ adId: bug.id, corner: bug.corner });
@@ -924,6 +1234,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
       remoteReplaySeen.set(match.setup.id, replayAt);
       if (remoteReplayFresh(replayAt, Date.now())) {
         if (replayAt === cam.replayStopAt) stopReplay();
+        else if (cam.replayBall != null) askReplayBall(cam.replayBall, true);
         else askReplay(true);
       }
     }
@@ -942,15 +1253,15 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
       if (cam.graphicAt) lastRemoteGraphic.current = cam.graphicAt;
       // Through showGraphic, not setGraphic: a timed graphic's pending
       // timer (or its replay-paused entry) must not clear this pick early.
-      showGraphic(cam.graphic === 'scorecard' ? 'card' : (cam.graphic as Graphic | null));
+      showGraphic(cam.graphic === 'scorecard' ? 'card' : (cam.graphic as Graphic | null), cam.graphicSeconds);
     }
     if (cam.breakSlate !== undefined && !mirrorRef.current) {
       setBreakSlate(cam.breakSlate);
     }
-    if (cam.ticker) {
+    if (cam.ticker && !mirrorRef.current) {
       setTicker({ tickerOn: cam.ticker.on, tickerText: cam.ticker.text, tickerPos: cam.ticker.pos, tickerSpot: null });
     }
-    if (cam.sponsorBug) {
+    if (cam.sponsorBug && !mirrorRef.current) {
       const bug = cam.sponsorBug;
       if (bug.id === null || adsState.ads.some((ad) => ad.id === bug.id && ad.kind === 'image')) {
         setSponsorBug({ adId: bug.id, corner: bug.corner });
@@ -998,6 +1309,24 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
   // never labelled (or sent to) YouTube.
   const [endFailedPlatforms, setEndFailedPlatforms] = useState<LivePlatform[]>([]);
   const [streaming, setStreaming] = useState(false);
+  const minimizePending = useRef(false);
+  const backgroundLive = useRef(false);
+  useEffect(() => {
+    backgroundLive.current = Platform.OS === 'android' && streaming;
+  }, [streaming]);
+  const minimizeRef = useRef(() => {});
+  useEffect(() => {
+    minimizeRef.current = () => {
+      if (minimizePending.current || !claimBack()) return;
+      minimizePending.current = true;
+      void minimizeLive().then((moved) => {
+        minimizePending.current = false;
+        if (!moved && backgroundLive.current) {
+          setMessage('Background live ready nahi hai. App khuli rakhein aur dobara koshish karen.');
+        }
+      });
+    };
+  }, []);
   // Facebook live comments over the picture, the same glass panel as YouTube's
   // (FAISAL): camera phone only, app UI only — never in the overlay capture, so
   // Facebook viewers never see it. It rides the connected Facebook account: the
@@ -1024,11 +1353,20 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
     // relayed by the owner, so its saved targets are never even loaded.
     if (!fbPrefs.on || remote) return;
     let live = true;
-    void facebookSaved().then((list) => {
-      if (live) setFbTargets(list);
-    });
+    const load = () => {
+      void facebookSaved().then((list) => {
+        if (live) setFbTargets(list);
+      });
+    };
+    load();
+    // The Facebook sign-in is short-lived and expires mid-innings; when the
+    // scorer reconnects it in Live setup, pick the fresh token up on its own
+    // (the chat poller restarts on the new token) instead of demanding
+    // sign-in again and again while the live runs fine (FAISAL, 2026-12-18).
+    const timer = setInterval(load, 30_000);
     return () => {
       live = false;
+      clearInterval(timer);
     };
   }, [fbPrefs.on, streaming, remote]);
   const fbTarget = resolveFbChatTarget({
@@ -1167,9 +1505,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
   // through onRequestClose, busy locks included, so this handler
   // normally never fires while one is up; if it does (a closing
   // animation), it consumes the press rather than popping the camera
-  // under the dialog. Streaming/recording/ending stay leavable,
-  // exactly like the Back tool — only preparing locks, and it says
-  // why instead of swallowing the press silently.
+  // under the dialog. During Android streaming keep the route mounted.
   useFocusEffect(
     useCallback(() => {
       // 50C: note ownership for this handler's exact lifetime, so the
@@ -1179,11 +1515,15 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
       // re-registration after a push/pop landed on top of this one.
       const offOwner = pushCameraBackOwner();
       const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-        if (graphicsOpen || settings || resumeAsk || stopAsk || whereOpen) return true;
+        if (graphicsOpen || settings || resumeAsk || stopAsk || whereOpen || designOpen) return true;
         if (adjustOpen) { markBack(); setAdjustOpen(false); return true; }
         if (scoring) { markBack(); setScoring(false); return true; }
         if (preparingRef.current) {
           setMessage('Live is starting — please wait a moment.');
+          return true;
+        }
+        if (backgroundLive.current) {
+          minimizeRef.current();
           return true;
         }
         // Nothing behind this screen (deep link): let the system
@@ -1197,15 +1537,29 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
         offOwner();
         sub.remove();
       };
-    }, [adjustOpen, scoring, graphicsOpen, settings, resumeAsk, stopAsk, whereOpen]),
+    }, [adjustOpen, scoring, graphicsOpen, settings, resumeAsk, stopAsk, whereOpen, designOpen]),
   );
-  // "Live band ho gaya hai" is good news, not an error (FAISAL, 2026-12-14):
-  // it shows as success and dismisses itself.
+  // FAISAL, 2026-12-20: no big error card on the camera screen. Every
+  // message is a small pill that removes itself; the full wording goes
+  // to this match's error log file (camera Settings -> Match error log).
+  // While the resume dialog is open the message is its body text, so
+  // the pill waits — the timer starts when the dialog closes.
   useEffect(() => {
-    if (!message?.startsWith('Live band ho gaya')) return;
-    const t = setTimeout(() => setMessage(null), 4000);
+    if (!message) return;
+    const notice = cameraNotice(message);
+    logMatchNotice(match.setup.id, match.setup.title, notice.kind, message);
+    if (resumeAsk) return;
+    const shown = message;
+    const t = setTimeout(() => setMessage((cur) => (cur === shown ? null : cur)), notice.ms);
     return () => clearTimeout(t);
-  }, [message]);
+  }, [message, resumeAsk, match.setup.id, match.setup.title]);
+  useEffect(() => {
+    if (lastFailure) logMatchNotice(match.setup.id, match.setup.title, 'error', lastFailure);
+  }, [lastFailure, match.setup.id, match.setup.title]);
+  const [logCount, setLogCount] = useState<number | null>(null);
+  useEffect(() => {
+    if (settings) void loadMatchLog(match.setup.id).then((entries) => setLogCount(entries.length));
+  }, [settings, match.setup.id]);
   // Replay preparing watchdog: native times every stage and retries/falls
   // back on its own (a queued ask behind a playing replay, a re-cut), so
   // this is only the last resort if no event ever arrives — long enough
@@ -1262,13 +1616,15 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
   // Streaming is landscape-only: the screen always locks sideways (a saved plan from
   // before portrait was removed is read back as landscape in loadPlan).
   const way: Way = 'landscape';
-  const mic = audioGranted && (plan?.mic ?? true);
+  const mic = !mirror && audioGranted && (plan?.mic ?? true);
   const quality = plan?.quality ?? 1080;
   const fps = planFps(plan);
   // Storage guard: the sole clean recording writes at the plan's quality
-  // (≈2.0 GB/h at 1080p). Free space is read on entry — before going
-  // live — and re-read every 30 s while a recording is actually writing. The
-  // guard only ever warns; it never deletes or stops anything.
+  // (≈2.0 GB/h at 1080p). Free space is read on entry and re-read every
+  // 30 s. Issue 39: warning alone let the disk fill mid-match and the
+  // recording/replay failed where it stood — now recording stops
+  // itself with a reserve still free (live keeps going, pieces stay
+  // whole) and resumes when real headroom returns.
   const recordOnly = !finished && !secondCameraPhone && recordOn && (!!remote || pro.active);
   const replayFeedback:ReplayFeedback = replayState ?? (!recordOn?'off':!recordOnly?'locked':recFailed||lastFailure?'failed':endedReplay?'ended':buffering?'recording':'starting');
   useEffect(()=>{
@@ -1279,6 +1635,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
   useEffect(() => {
     if (!granted || secondCameraPhone) return;
     const catalog: CameraAdCatalog = {
+      mirroring: !!mirror,
       angle,
       secondConnected: feedState === 'connected',
       graphic,
@@ -1292,6 +1649,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
       endOfOver: adsState.endOfOverGraphic,
       breakHighlights: adsState.breakHighlights,
       tickerScores: adsState.tickerScores,
+      pointsTable: !!tournament,
     };
     if (!reportAds) {
       if (!localCameraMatch) return;
@@ -1315,11 +1673,29 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
       if (timer) clearTimeout(timer);
       clearInterval(heartbeat);
     };
-  }, [granted, angle, feedState, localCameraMatch, secondCameraPhone, graphic, adsState.graphicSoundsOn, adsState.tickerOn, adsState.tickerText, adsState.tickerPos, adsState.sponsorBugAdId, adsState.sponsorBugCorner, replayFeedback, reportAds, adsState.ads, adsState.activeAdId, adsState.breakSlate, adsState.endOfOverGraphic, adsState.breakHighlights, adsState.tickerScores]);
+  }, [granted, mirror, angle, feedState, localCameraMatch, secondCameraPhone, graphic, adsState.graphicSoundsOn, adsState.tickerOn, adsState.tickerText, adsState.tickerPos, adsState.sponsorBugAdId, adsState.sponsorBugCorner, replayFeedback, reportAds, adsState.ads, adsState.activeAdId, adsState.breakSlate, adsState.endOfOverGraphic, adsState.breakHighlights, adsState.tickerScores, tournament]);
   const willRecord = recordOnly;
-  const freeBytes = useFreeSpace(willRecord && (streaming || recording));
+  // Polled whenever recording is intended (not only while writing):
+  // after a storage stop the resume check needs fresh readings too.
+  const freeBytes = useFreeSpace(willRecord);
   const guardLevel = willRecord ? storageLevel(freeBytes) : 'ok';
   const guardMinutes = freeBytes != null ? recordingMinutesLeft(freeBytes, recordingBytesPerHour(quality)) : 0;
+  const [storageStopped, setStorageStopped] = useState(false);
+  const storageStoppedRef = useRef(false);
+  useEffect(() => {
+    if (!willRecord) return;
+    const action = storageAction(freeBytes, quality, storageStoppedRef.current);
+    if (action === 'stop' && !storageStoppedRef.current) {
+      storageStoppedRef.current = true;
+      setStorageStopped(true);
+      setMessage('Storage bharne wala hai — Recording band kar di hai taake live na ruke. Videos se purani recordings delete karen, jagah bante hi recording khud dobara shuru ho jayegi.');
+    } else if (action === 'record' && storageStoppedRef.current) {
+      storageStoppedRef.current = false;
+      setStorageStopped(false);
+      setMessage('Jagah ban gayi hai — recording dobara shuru ho gayi hai.');
+    }
+  }, [freeBytes, quality, willRecord]);
+  const effectiveRecord = recordOnly && !storageStopped;
   // Live viewer count (YouTube broadcasts only): read every 15 s while
   // streaming, and quietly — Facebook has no such number here, a broadcast
   // that is not live yet has none. YouTube omits concurrentViewers on some
@@ -1330,8 +1706,15 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
   const ytBroadcastId = ytBroadcast?.id ?? null;
   const joinedCamera = !!remote;
   const youtubeRequested = streaming && !!liveUrls[0];
-  const youtubeConfirmed = youtubeRequested && dest.youtube === 'live' && !!ytBroadcastId && ingest === 'live';
-  const youtubeLabel = ytBroadcastId ? ingestLabel[ingest] : 'YT unverified';
+  // One status rule for the main pill, platform chip, split/portrait camera
+  // surfaces and live clock (FAISAL's every-surface rule): stream-key and
+  // joined-camera lives have no broadcast id to probe, and a pending/failed
+  // account-status read is still RTMP sending — neither is an
+  // "unverified" error. Only definite starting/no-input/poor/ended states
+  // stop the UI treating YouTube as live.
+  const youtubeUi = { nativeLive: youtubeRequested && dest.youtube === 'live', broadcastId: ytBroadcastId, ingest };
+  const youtubeConfirmed = youtubeUiLive(youtubeUi);
+  const youtubeLabel = youtubeStatusLabel(youtubeUi);
   useEffect(() => {
     if (!streaming) return;
     let stop = false;
@@ -1355,6 +1738,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
 
   const changePlan = (patch: Partial<LivePlan>) => {
     if (!plan) return;
+    if (mirror && patch.mic) { setMessage('Mirror mein sirf source ki audio chalegi.'); return; }
     if (patch.mic && !audioGranted) {
       setMessage('Microphone access is off. Enable it in Android Settings, then reopen the camera.');
       return;
@@ -1376,6 +1760,22 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
     if (Platform.OS === 'web') return;
     void ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE).catch(() => undefined);
   }, [way]);
+  // Immersive camera (FAISAL, 2026-12-20): on phones with navigation
+  // BUTTONS the system bar sat over the side rails (LIVE/Replay under
+  // it). While this screen is focused both system bars hide, MX Player
+  // style — a swipe from the edge where they live brings them back for
+  // a moment, then they hide themselves. Leaving the camera (another
+  // screen pushed over it, or closing it) restores them; coming back
+  // re-hides. Sheets/modals inside the camera keep immersive on.
+  useFocusEffect(
+    useCallback(() => {
+      if (Platform.OS !== 'android') return undefined;
+      void setImmersiveMode(true);
+      return () => {
+        void setImmersiveMode(false);
+      };
+    }, []),
+  );
   // The camera starts only once the screen has really turned sideways (it used to start
   // mid-turn and stay the wrong shape); if a phone will not turn, it starts anyway after a moment.
   const [waited, setWaited] = useState(false);
@@ -1429,6 +1829,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
     let misses = 0;
     let recovered = false;
     let warned = false;
+    let confirmedLive = false;
     let ended = false;
     let controller: AbortController | undefined;
     const started = Date.now();
@@ -1447,8 +1848,9 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
           }),
         ]);
         if (closed || epoch !== ingestEpoch.current) return;
-        setIngest(checked);
-        if (checked === 'live') warned = false;
+        setIngest((previous) => mergeIngest(previous, checked));
+        if (checked === 'live') { confirmedLive = true; warned = false; }
+        if (checked === 'waiting' || checked === 'inactive' || checked === 'bad' || checked === 'ended') confirmedLive = false;
         if (checked === 'ended') {
           ended = true;
           setMessage('YouTube ended this broadcast. Stop and start a new live. Check YouTube Studio.');
@@ -1456,7 +1858,12 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
         }
         misses = checked === 'inactive' ? misses + 1 : 0;
         if (checked === 'live') recovered = false;
-        if (!warned && Date.now() - started > 45000 && checked !== 'live') {
+        // A pending/failed status read (unknown/checking) is not a live
+        // error and must not warn over a normal sending broadcast. Warn
+        // only on a definite YouTube state, and never after this broadcast
+        // was already confirmed live unless that definite state replaced it.
+        if (!warned && !confirmedLive && Date.now() - started > 45000 &&
+            (checked === 'waiting' || checked === 'inactive' || checked === 'bad')) {
           warned = true;
           setMessage(ingestLabel[checked] + ' · Check this broadcast in YouTube Studio before continuing. ID ' + ytBroadcastId);
         }
@@ -1472,7 +1879,10 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
           restartCamera();
         }
       } catch {
-        if (!closed && epoch === ingestEpoch.current) { setIngest('unknown'); misses = 0; }
+        if (!closed && epoch === ingestEpoch.current) {
+          setIngest((previous) => mergeIngest(previous, 'unknown'));
+          misses = 0;
+        }
       } finally {
         clearTimeout(timeout);
         pending = false;
@@ -1485,7 +1895,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
       if (state === 'active' && !ended) {
         ingestEpoch.current++;
         controller?.abort();
-        setIngest('checking');
+        setIngest((previous) => mergeIngest(previous, 'checking'));
         void tick();
       }
     });
@@ -1508,7 +1918,12 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
         const ads = getBroadcastAds();
         if (ads.ads.some(ad => ad.id === ads.activeAdId && ad.kind === 'video')) setActiveBroadcastAd(null);
       }
-      if (s === 'active' && !streaming) {
+      // Mirror on: never remount the native view on return. The
+      // remount created a second camera + mirror decoder while the
+      // old ones were still tearing down — crash coming back from
+      // WhatsApp (2026-12-16). Native suspends the mirror decoder
+      // when the surface dies and resumes it on the fresh surface.
+      if (s === 'active' && !streaming && !mirrorRef.current) {
         tries.current = 0;
         restartCamera();
       }
@@ -1547,6 +1962,19 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
     // reconnecting camera's retained update), where the diff's changed
     // region runs to the end of the match.
     const changed = prevSig.length ? changedEventIndices(prevSig, ballSig) : [];
+    // Speed epoch (issue 17): undo (the list shrank) or any existing
+    // record changing content — edit-ball, an inserted/removed batter
+    // event — invalidates every queued speed identity, even an
+    // identical-content rescore after undo. Appended balls/picks and
+    // speed-only edits (our own attach) do not.
+    if (prevSig.length) {
+      const stripSpeedSig = (sig: string | undefined) => {
+        try { const o = JSON.parse(sig ?? '{}') as Record<string, unknown>; delete o.speedKmh; return JSON.stringify(o); }
+        catch { return sig ?? ''; }
+      };
+      const contentChanged = changed.some((idx) => idx < prevSig.length && stripSpeedSig(prevSig[idx]) !== stripSpeedSig(ballSig[idx]));
+      if (ballSig.length < prevSig.length || contentChanged) speedEpoch.current++;
+    }
     // An edit before the moment that inserted/removed an event shifts
     // the moment with its record; deleting the moment ball itself
     // removes it (the count check below cannot see that when later
@@ -1579,7 +2007,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
       // at the moment's own event, or the replay opens with an animation
       // for a ball that no longer happened that way. The original time
       // stands.
-      const again = momentFor(replayEvents(match.setup, match.events.slice(0, lastMoment.current.eventIndex + 1)), model.palette);
+      const again = replayCardFor(replayEvents(match.setup, match.events.slice(0, lastMoment.current.eventIndex + 1)), model.palette);
       if (!again) {
         lastMoment.current = null;
         if (suggestTimer.current) clearTimeout(suggestTimer.current);
@@ -1596,7 +2024,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
     // left Replay showing the previous one. The latest moment among the
     // new balls wins, with its own delivery count, so undoing a later
     // ball still keeps it.
-    let c: ReturnType<typeof momentFor> = null;
+    let c: ReturnType<typeof replayCardFor> = null;
     let momentCount = count;
     let eventIndex = -1;
     let momentAt = 0;
@@ -1618,8 +2046,16 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
       for (let k = changed.length - 1; k >= 0; k--) {
         const idx = changed[k] as number;
         if (match.events[idx]?.type !== 'ball') continue;
+        // A speed-only edit (the background measurement attaching to
+        // this ball) is not a new moment: prompting again for the ball
+        // the scorer already passed would nag every delivery.
+        const stripSpeed = (sig: string | undefined) => {
+          try { const o = JSON.parse(sig ?? '{}') as Record<string, unknown>; delete o.speedKmh; return JSON.stringify(o); }
+          catch { return sig ?? ''; }
+        };
+        if (stripSpeed(prevSig[idx]) === stripSpeed(ballSig[idx])) continue;
         if (lastMoment.current && idx < lastMoment.current.eventIndex) break;
-        const m = momentFor(replayEvents(match.setup, match.events.slice(0, idx + 1)), model.palette);
+        const m = replayCardFor(replayEvents(match.setup, match.events.slice(0, idx + 1)), model.palette);
         if (!m) continue;
         // No original time (a ball bowled before this camera joined,
         // edited into a moment): cutting at the edit time would show
@@ -1639,7 +2075,19 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
       const fresh = ballEvents.slice(-jump);
       for (let k = 0; k < fresh.length; k++) {
         const idx = fresh[k] as number;
-        const m = momentFor(replayEvents(match.setup, match.events.slice(0, idx + 1)), model.palette);
+        // Every ball is speed-tracked in the background, boundary or
+        // dot (FAISAL, 2026-12-18) — no replay needs to be shown.
+        const speedKey = ballSpeedKey(match.setup.id, match.events, idx);
+        if (speedKey) enqueueSpeedJob({
+          eventIndex: idx,
+          at: match.times?.[idx] || Date.now(),
+          balls: count - (fresh.length - 1 - k),
+          innings: state.innings.length,
+          key: speedKey,
+          epoch: speedEpoch.current,
+          matchId: match.setup.id,
+        });
+        const m = replayCardFor(replayEvents(match.setup, match.events.slice(0, idx + 1)), model.palette);
         if (m) {
           // A fresh moment supersedes an edit-created one from the scan
           // above: its time is now, not the edited ball's original time
@@ -1652,14 +2100,14 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
         }
       }
     }
-    // A 4, 6 or wicket: offer a replay for a few seconds. The moment is
+    // Every ball: offer its replay for a few seconds. The target is
     // kept even with Instant replay off / on Camera 2 (the prompt's own
     // gate hides it there): turning replay on, or promotion to Camera 1,
     // must find this moment, not an older one or none.
     // No cleanup return: the timer is the ref's (see suggestTimer), so the
     // next ball / state change cannot cancel it and strand the prompt.
     if (c) {
-      lastMoment.current = { at: momentAt || Date.now(), count: momentCount, eventIndex, label: c.label, colour: c.colour, accent: c.accent, sub: c.sub, how: c.how ?? '' };
+      lastMoment.current = { at: momentAt || Date.now(), count: momentCount, eventIndex, label: c.label, colour: c.colour, accent: c.accent, sub: c.sub, how: c.how ?? '', speedKey: ballSpeedKey(match.setup.id, match.events, eventIndex) ?? undefined, speedEpoch: speedEpoch.current };
       setSuggest(true);
       if (suggestTimer.current) clearTimeout(suggestTimer.current);
       suggestTimer.current = setTimeout(() => {
@@ -1668,6 +2116,9 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
       }, 12_000);
     }
     return undefined;
+    // enqueueSpeedJob is recreated every render by design (refs only);
+    // adding it would re-run this effect on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [count, state, model.palette, recordOn, secondCameraPhone, match.events, match.setup, match.times]);
 
   // Stamp each new ball's arrival on this screen. The owner's own phone
@@ -1834,7 +2285,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
     try {
       if (mode === 'new' && saved && (saved.yt || saved.fb)) {
         // End the previous broadcast BEFORE making a new one: overwriting the
-        // save first orphaned it (auto-stop off = it can sit LIVE for hours).
+        // save first orphaned it (it can sit LIVE for hours).
         // If it cannot be ended, stop here — the save and resume/end paths
         // stay intact instead of pointing at a second broadcast.
         const problems = await endSavedSessions(saved);
@@ -1886,6 +2337,10 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
   }
 
   async function goLive() {
+    if (mirrorBusyRef.current || (mirrorRef.current && mirrorState !== 'playing')) {
+      setMessage('Mirror ki picture aane ka intezar karen ya pehle Hide dabayen.');
+      return;
+    }
     if (!claimGoLiveTap(lastGoLiveTap)) return;
     // Going live is Pro (a joined camera phone follows the owner's phone, which checks it).
     if (!remote && !pro.active) {
@@ -1925,6 +2380,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
   }
 
   function toggleLiveBreak(paused: boolean) {
+    if (mirrorRef.current) { setMessage('Break source phone se lagayen.'); return; }
     setBreakSlate(paused);
     if (paused) setActiveBroadcastAd(null);
   }
@@ -2347,7 +2803,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
       <Center>
         <Text style={{ color: '#FFF', fontSize: 18, fontWeight: '800', textAlign: 'center' }}>Camera access needed</Text>
         <Pressable style={{padding:16}} onPress={()=>void Linking.openSettings()}><Text style={{color:'#91C9FF'}}>Open settings</Text></Pressable>
-        <Pressable style={{padding:16}} onPress={()=>void PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.CAMERA).then(setGranted)}><Text style={{color:'white'}}>Check again</Text></Pressable>
+        <Pressable style={{padding:16}} onPress={recheckPermissions}><Text style={{color:'white'}}>Check again</Text></Pressable>
         <Text style={{ color: '#AAA', textAlign: 'center', marginTop: 8 }}>Phone Settings → Apps → Cricket with Moosa → Permissions.</Text>
       </Center>
     );
@@ -2526,13 +2982,33 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
   // off, Pro was inactive, or recording had failed — exactly when the scorer
   // needed the explanation askReplay gives. While playing it is the Skip
   // control, like the split chip and the announcement stack.
+  // Tap = last ball (every ball, dot or boundary — replayCardFor).
+  // The visible ☰ badge beside it opens the ball chooser: FAISAL
+  // (2026-12-19) found the chooser only on the prompt's hamburger,
+  // which is gone once the prompt expires, so every Replay control
+  // on every surface carries its own chooser entry — never
+  // long-press-only, never prompt-only.
   const renderReplayTool = () => (
-    <Tool
-      icon={replayState === 'playing' ? 'play-skip-forward' : 'play-back'}
-      label={replayState === 'playing' ? 'Skip replay' : replayState === 'preparing' ? 'Cancel' : !recordOn?'Replay off':!recordOnly?'Replay':recFailed?'Rec failed':buffering?'Replay · REC':'Starting…'}
-      active={!!replayState}
-      onPress={replayState ? tapStopReplay : tapReplay}
-    />
+    <View style={{ position: 'relative' }}>
+      <Tool
+        icon={replayState === 'playing' ? 'play-skip-forward' : 'play-back'}
+        label={replayState === 'playing' ? 'Skip replay' : replayState === 'preparing' ? 'Cancel' : !recordOn?'Replay off':!recordOnly?'Replay':recFailed?'Rec failed':buffering?'Replay · REC':'Starting…'}
+        active={!!replayState}
+        onPress={replayState ? tapStopReplay : tapReplay}
+        onLongPress={() => openReplayPicker()}
+      />
+      {!mirror && !secondCameraPhone ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Choose a ball to replay"
+          hitSlop={8}
+          onPress={() => { markBack(); openReplayPicker(); }}
+          style={({ pressed }) => ({ position: 'absolute', top: -4, right: -10, width: 24, height: 24, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFC93C', borderWidth: 1.5, borderColor: '#0A1F44', opacity: pressed ? 0.8 : 1 })}
+        >
+          <Ionicons name="list" size={14} color="#0A1F44" />
+        </Pressable>
+      ) : null}
+    </View>
   );
   // The one picture-look control now: the Adjust panel (exposure, brightness,
   // highlights, shadows, contrast, saturation, warmth — lockable). Zoom is
@@ -2546,7 +3022,13 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
       onPress={() => setAdjustOpen(true)}
     />
   );
-  const renderMicTool = () => <Tool icon={mic ? 'mic' : 'mic-off'} label={mic ? 'Mic on' : 'Mic off'} tone={mic ? undefined : RED} onPress={() => changePlan({ mic: !mic })} />;
+  // Mirror: the source's audio IS on (local mic muted by design), so
+  // the tool must not read mic-off/red, and the label must fit the
+  // rail on one line — 'Source audio' wrapped and clipped at the
+  // rail's edge over the black mirror matte (FAISAL, 2026-12-16).
+  const renderMicTool = () => mirror
+    ? <Tool icon="volume-high" label="Source" active onPress={() => changePlan({ mic: !mic })} />
+    : <Tool icon={mic ? 'mic' : 'mic-off'} label={mic ? 'Mic on' : 'Mic off'} tone={mic ? undefined : RED} onPress={() => changePlan({ mic: !mic })} />;
   const renderFlipTool = () => <Tool icon="camera-reverse" label="Flip" onPress={() => setFacing((f) => (f === 'back' ? 'front' : 'back'))} />;
   const renderLensTool = () =>
     facing === 'back' && hasUltra!==false ? (
@@ -2563,9 +3045,13 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
   // finish creating into a screen that was already gone.
   const renderBackTool = () => (
     <Tool
-      icon="chevron-back"
-      label="Back"
+      icon={streaming && Platform.OS === 'android' ? 'arrow-down-outline' : 'chevron-back'}
+      label={streaming && Platform.OS === 'android' ? 'Minimize' : 'Back'}
       onPress={() => {
+        if (streaming && Platform.OS === 'android' && !preparingRef.current) {
+          minimizeRef.current();
+          return;
+        }
         if (preparingRef.current || !claimBack()) return;
         if (router.canGoBack()) router.back(); else router.replace('/'); // 51C: deep-linked camera Back claimed and did nothing
       }}
@@ -2667,7 +3153,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
   const isSecondCamera = feed?.role === 'second' || !!remote?.feederOnly;
   const secondCamera = camState.cameras?.find((c) => c.role === 'second');
   const hasSecondCamera = !!secondCamera || feedState !== 'off';
-  const feedListen = isSecondCamera ? '' : JSON.stringify({ port: FEED_PORT });
+  const feedListen = isSecondCamera || !feedAuth ? '' : JSON.stringify({ port: FEED_PORT, auth: feedAuth });
   // The main phone tells the owner (or, on the owner's own phone, the shared
   // store) which angle is live and how the second link is doing. Stats go at
   // most every 10 s; a lost feed is reported at once so the scorer sees it.
@@ -2729,6 +3215,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
             port={feed?.to?.port ?? FEED_PORT}
             sending
             signal={feedSignalIn}
+            auth={feedAuth}
             onFeedStatus={(e) => {
               const st = e.nativeEvent.state;
               if (st === 'signal') {
@@ -2766,13 +3253,13 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
         // on start/flip and reports each pinch back to be persisted.
         zoomLevels={zoomJson}
         onZoom={({ nativeEvent }) => onZoomEvent(nativeEvent)}
-        overlay={overlayImage || fallbackBar ? JSON.stringify({ ...model, boardBox }) : ''}
-        overlayImage={overlayImage ?? ''}
+        overlay={!mirror && (overlayImage || fallbackBar) ? JSON.stringify({ ...model, boardBox }) : ''}
+        overlayImage={mirror ? '' : overlayImage ?? ''}
         // The graphic's show/hide whooshes: the native side watches this value for
         // changes (the same state every show/hide path funnels through) and plays
         // the bundled whoosh into the stream, unless the host turned them off.
         graphic={mirror ? '' : graphic ?? ''}
-        graphicSounds={adsState.graphicSoundsOn}
+        graphicSounds={!mirror && adsState.graphicSoundsOn}
         // The scoreboard itself on air: its flips (Show score bar toggle,
         // a graphic/ad/slate taking the frame, the board returning after
         // one) animate slide-and-fade with the whoosh natively. Held
@@ -2784,9 +3271,18 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
         onExposure={({ nativeEvent }) => onExposureEvent(nativeEvent)}
         onFocusTap={({ nativeEvent }) => showFocusRing(nativeEvent.x, nativeEvent.y)}
         adVideo={!mirror && activeAd?.kind === 'video' ? JSON.stringify({ id: activeAd.id, uri: activeAd.uri }) : ''}
-        mirror={mirror ? JSON.stringify({ id: mirror.id, url: mirror.url }) : ''}
+        mirror={mirror ? JSON.stringify({ id: mirror.id, url: mirror.url, loop: !mirror.live, userAgent: mirror.userAgent ?? '', audioUrl: mirror.audioUrl ?? '', resume: mirror.resume === true }) : ''}
         onMirror={(e) => {
+          if (!mirrorRef.current || e.nativeEvent.id !== mirrorRef.current.id) return;
           const st = e.nativeEvent.state;
+          if (st === 'reconnecting') {
+            if (!needsRefresh.current) mirrorRecoveringSince.current = Date.now();
+            needsRefresh.current = true;
+          }
+          if (st === 'playing' || st === 'noaudio') {
+            needsRefresh.current = false;
+            mirrorRecoveringSince.current = 0;
+          }
           if (st === 'failed' || st === 'ended') {
             stopMirror();
             if (e.nativeEvent.message) setMessage(e.nativeEvent.message);
@@ -2819,12 +3315,18 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
         // Always empty now: full-screen moments no longer fire live (see the moment
         // effect above); the prop stays because the native view requires it.
         celebration=""
-        record={recordOnly}
-        recordOnly={recordOnly}
-        replayAsk={replayAsk}
+        record={effectiveRecord}
+        recordOnly={effectiveRecord}
+        replayAsk={mirror ? '' : replayAsk}
         onReplay={(e) => {
           const r = e.nativeEvent;
-          if (r.state === 'noaudio') {
+          if (r.state === 'measure-clip' || r.state === 'measure-failed') {
+            // Background speed cut: never a replay state, never a banner.
+            const waiter = measureWaiter.current;
+            measureWaiter.current = null;
+            if (r.state === 'measure-clip' && r.path) waiter?.resolve(r.path);
+            else waiter?.reject(new Error(r.message ?? 'measure failed'));
+          } else if (r.state === 'noaudio') {
             // The replay keeps playing; only its sound could not be
             // read (the ad noaudio word, one caller over). It is not a
             // replay state: landing in the else below would set
@@ -2929,16 +3431,34 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
           if (s.state === 'preview') {
             setPreviewOk(true);
             tries.current = 0;
+          } else if (s.state === 'recovering') {
+            // The native frozen-picture watchdog is reopening the
+            // camera in place: the destinations never disconnected,
+            // so their state (and the YouTube ingest check) must not
+            // move — only the operator message does. A null message
+            // is the picture moving again.
+            if (s.message) setMessage(s.message);
+            else setMessage(old => old?.startsWith('Camera picture') ? null : old);
+          } else if (s.state === 'warning') {
+            // The live keeps running; only the operator message moves
+            // (mic silent / background protection lost). Destination
+            // state and the ingest check must not move for a warning.
+            if (s.message) noteProblem(`live warning: ${s.message}`);
+            if (s.message) setMessage(s.message);
           } else {
             if (streaming && s.state === 'live') connectedOnce.current = true;
             if (s.destination === 'youtube' && s.state !== 'live') {
               ingestEpoch.current++;
-              setIngest(previous => previous === 'ended' ? previous : 'checking');
+              setIngest(previous => previous === 'ended' ? previous : mergeIngest(previous, 'checking'));
             }
             const next = { ...streamStates.current, [s.destination]: s.state };
             updateDestinations(next);
             const active = (['youtube', 'facebook'] as const).filter((_, i) => liveUrls[i]);
-            if (streaming && active.length && active.every((platform) => next[platform] === 'failed' || next[platform] === 'stopped')) {
+            // Every active destination failed/stopped — or none is
+            // active at all (no stream key reached native): leave
+            // Connecting with the failure message and LIVE to tap
+            // again, never hang on it until Stop.
+            if (streaming && (!active.length || active.every((platform) => next[platform] === 'failed' || next[platform] === 'stopped'))) {
               if (connectedOnce.current) setResumeBreak(true);
               setStreaming(false);
             }
@@ -3202,7 +3722,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
           this restores it to full screen the same way. */}
       {splitOpen ? (
         <View style={{ position: 'absolute', top: 0, bottom: 0, right: 0, width: '46%' }}>
-          <ScoringSplit match={match} state={state} streaming={streaming} onClose={() => setScoring(false)} replayState={replayState} onReplay={replayState ? tapStopReplay : tapReplay} {...(remote ? { actions: remote.actions } : {})} />
+          <ScoringSplit match={match} state={state} streaming={streaming} onClose={() => setScoring(false)} replayState={replayState} onReplay={replayState ? tapStopReplay : tapReplay} onReplayBalls={() => openReplayPicker()} {...(remote ? { actions: remote.actions } : {})} />
         </View>
       ) : null}
 
@@ -3227,6 +3747,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
               accessibilityLabel={replayState === 'playing' ? 'Skip replay' : replayState?'Cancel preparation':'Show replay'}
               hitSlop={6}
               onPress={replayState ? tapStopReplay : tapReplay}
+              onLongPress={() => openReplayPicker()}
               style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999, backgroundColor: replayState ? '#D10F25' : '#0A1F44', opacity: pressed ? 0.8 : 1, marginRight: 6 })}
             >
               <Ionicons name={replayState === 'playing' ? 'play-skip-forward' : 'play-back'} size={14} color="#FFFFFF" />
@@ -3234,6 +3755,19 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
                 {replayState === 'playing' ? 'Skip replay' : replayState === 'preparing' ? 'Cancel' : 'Replay'}
               </Text>
             </Pressable>
+            {/* Visible chooser beside the chip (not long-press-only):
+                same ☰ as the prompt, available after it expires. */}
+            {!mirror && !secondCameraPhone ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Choose a ball to replay"
+                hitSlop={6}
+                onPress={() => { markBack(); openReplayPicker(); }}
+                style={({ pressed }) => ({ width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFC93C', opacity: pressed ? 0.8 : 1, marginRight: 6 })}
+              >
+                <Ionicons name="list" size={16} color="#0A1F44" />
+              </Pressable>
+            ) : null}
             <Round icon={panelSide ? 'chevron-forward' : 'chevron-down'} label="Hide scoring" onPress={() => { markBack(); setScoring(false); }} />
           </View>
           <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 12, gap: 10 }}>
@@ -3265,6 +3799,16 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
             could not see his own screen). They now live small in the corner —
             see the corner stack below the announcement stack. */}
         {/* Keep status in the controls and the replay picture clean. */}
+        {replayPickerOpen && !mirror && !secondCameraPhone ? (
+          <ReplayBallPicker
+            match={match}
+            state={state}
+            times={pickerData.times}
+            pieces={pickerData.pieces}
+            onPick={(eventIndex) => askReplayBall(eventIndex)}
+            onClose={() => setReplayPickerOpen(false)}
+          />
+        ) : null}
         {replayState === 'preparing' ? (
           <View style={{ width: 180, alignItems: 'center', backgroundColor: RED, paddingVertical: 8, borderRadius: 999 }}>
             <Text style={{ color: '#FFF', fontWeight: '900', letterSpacing: 2 }}>Preparing replay…</Text><Pressable style={{padding:10}} onPress={tapStopReplay}><Text style={{color:'white'}}>Cancel</Text></Pressable>
@@ -3278,32 +3822,34 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
               <Ionicons name="play-circle" size={20} color="#FFC93C" />
               <Text style={{ color: '#FFF', fontWeight: '800' }}>Show replay?</Text>
             </Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel="Choose a ball to replay" hitSlop={10} onPress={() => { markBack(); openReplayPicker(); }}>
+              <Ionicons name="list" size={18} color="#FFC93C" />
+            </Pressable>
             <Pressable accessibilityRole="button" accessibilityLabel="Dismiss replay prompt" hitSlop={10} onPress={() => { markBack(); clearSuggest(); }}>
               <Ionicons name="close" size={18} color="rgba(255,255,255,0.7)" />
             </Pressable>
           </View>
         ) : null}
-        {lastFailure && !message ? <View style={{backgroundColor:'white',padding:12,borderRadius:14,maxWidth:440}}>
-          <Text style={{color:'#94142B'}}>{lastFailure}</Text>
-          <View style={{flexDirection:'row',gap:6}}>
-            <Pressable onPress={tapReplay} style={{padding:12}}><Text style={{color:'#124C99'}}>Retry</Text></Pressable>
-            <Pressable onPress={() => { shareLink(lastFailure); }} style={{padding:12}}><Text style={{color:'#124C99'}}>Share details</Text></Pressable>
-            <Pressable onPress={()=>setLastFailure(null)} style={{padding:12}}><Text style={{color:'#124C99'}}>Dismiss</Text></Pressable>
-          </View></View>:null}
-        {message ? (() => {
-          // FAISAL: guidance messages (replay off, Camera 2, starting)
-          // must read as friendly info, not a red error. Only real
-          // failures keep the red alert; success stays green.
-          const success = message.startsWith('Live band ho gaya');
-          const info = !success && /^(Lens changed|Instant replay off|Ye phone Camera 2|Live is starting|Live band ho raha)/.test(message);
+        {lastFailure && !message ? (
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: 'rgba(11,18,38,0.88)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.25)', paddingHorizontal: 12, paddingVertical: 7, borderRadius: 999 }}>
+            <Ionicons name="alert-circle" size={15} color="#FF6B6B" />
+            <Text numberOfLines={1} style={{ color: '#FFF', fontWeight: '700', fontSize: 12.5 }}>Replay nahi chala</Text>
+            <Pressable accessibilityRole="button" accessibilityLabel="Retry replay" hitSlop={8} onPress={tapReplay}><Text style={{ color: '#FFC93C', fontWeight: '800', fontSize: 12.5 }}>Retry</Text></Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel="Dismiss" hitSlop={8} onPress={() => { markBack(); setLastFailure(null); }}><Ionicons name="close" size={15} color="rgba(255,255,255,0.7)" /></Pressable>
+          </View>
+        ) : null}
+        {message && !resumeAsk ? (() => {
+          const notice = cameraNotice(message);
           return (
-          <Pressable onPress={() => { markBack(); setMessage(null); }} style={{ width: '100%', maxWidth: info ? 420 : 460, flexDirection: 'row', gap: 10, alignItems: 'flex-start', backgroundColor: success ? '#EAF7EE' : info ? '#EAF2FF' : '#FFF', padding: 14, borderRadius: 16, shadowColor: '#000', shadowOpacity: 0.3, shadowRadius: 12, elevation: 8 }}>
-            <Ionicons name={success ? 'checkmark-circle' : info ? 'information-circle' : 'alert-circle'} size={22} color={success ? '#1E7A4C' : info ? '#1555B5' : RED} />
-            <View style={{ flex: 1 }}>
-              <Text style={{ color: '#1B1B1F', fontWeight: info ? '600' : '700' }}>{message}</Text>
-              <Text style={{ color: '#6B6B73', fontSize: 12, marginTop: 4 }}>Tap to close</Text>
-            </View>
-          </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={message}
+              onPress={() => { markBack(); setMessage(null); }}
+              style={{ flexDirection: 'row', alignItems: 'center', gap: 7, maxWidth: '92%', backgroundColor: 'rgba(11,18,38,0.88)', borderWidth: 1, borderColor: notice.kind === 'error' ? 'rgba(255,107,107,0.55)' : 'rgba(255,255,255,0.25)', paddingHorizontal: 12, paddingVertical: 7, borderRadius: 999 }}
+            >
+              <Ionicons name={notice.kind === 'success' ? 'checkmark-circle' : notice.kind === 'info' ? 'information-circle' : 'alert-circle'} size={15} color={notice.kind === 'success' ? '#4ADE80' : notice.kind === 'info' ? '#7FB3FF' : '#FF6B6B'} />
+              <Text numberOfLines={1} style={{ color: '#FFF', fontWeight: '700', fontSize: 12.5, flexShrink: 1 }}>{notice.pill}</Text>
+            </Pressable>
           );
         })() : null}
         {endFailed && !streaming ? (
@@ -3325,17 +3871,12 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
             accessibilityRole="button"
             accessibilityLabel="Storage low — open Videos to free space"
             onPress={() => { if (claimSheetNav()) router.push('/videos' as never); }}
-            style={{ width: '100%', maxWidth: 460, flexDirection: 'row', gap: 10, alignItems: 'center', backgroundColor: guardLevel === 'critical' ? '#B00020' : '#8A6400', padding: 12, borderRadius: 16, shadowColor: '#000', shadowOpacity: 0.3, shadowRadius: 12, elevation: 8 }}
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 7, backgroundColor: guardLevel === 'critical' ? 'rgba(176,0,32,0.92)' : 'rgba(138,100,0,0.92)', paddingHorizontal: 12, paddingVertical: 7, borderRadius: 999 }}
           >
-            <Ionicons name="warning" size={22} color="#FFF" />
-            <View style={{ flex: 1 }}>
-              <Text style={{ color: '#FFF', fontWeight: '800' }}>
-                {guardLevel === 'critical' ? 'Storage almost full' : 'Storage running low'} — {recordingTimeText(guardMinutes)} of recording left
-              </Text>
-              <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 12, marginTop: 2 }}>
-                {freeBytes != null ? `${formatBytes(freeBytes)} free. ` : ''}Tap to open Videos and free space — nothing is deleted for you.
-              </Text>
-            </View>
+            <Ionicons name="warning" size={15} color="#FFF" />
+            <Text numberOfLines={1} style={{ color: '#FFF', fontWeight: '800', fontSize: 12.5 }}>
+              Storage {guardLevel === 'critical' ? 'bhar gaya' : 'bhar raha hai'} · {recordingTimeText(guardMinutes)} recording bachi
+            </Text>
           </Pressable>
         ) : null}
       </View>
@@ -3347,7 +3888,10 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
       {!adjustOpen && !splitOpen && (graphic || adsState.breakSlate || adsState.activeAdId || mirror) ? (
         <View
           pointerEvents="box-none"
-          style={{ position: 'absolute', top: upright ? insets.top + 66 : video.y + 48, right: upright ? insets.right + 10 : W - video.x - video.w + 10, alignItems: 'flex-end', gap: 6 }}
+          // Below any announcement message: both stacks share the same
+          // top, and a wide message slid under this chip (the mirror
+          // "jud raha hai" message + chip overlapped, 2026-12-16).
+          style={{ position: 'absolute', top: (upright ? insets.top + 66 : video.y + 48) + (message ? 44 : 0), right: upright ? insets.right + 10 : W - video.x - video.w + 10, alignItems: 'flex-end', gap: 6 }}
         >
           {graphic ? (
             <Pressable
@@ -3390,7 +3934,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
       {/* The ticker, grabbable on the picture itself: drag it anywhere and the
           stream's patti follows (the stored spot). Shown only while the ticker is
           on; the stream strip itself is drawn by the overlay capture. */}
-      {!adjustOpen && !splitOpen && !mirror && adsState.tickerOn && adsState.tickerText.trim() ? (
+      {!adjustOpen && !splitOpen && !mirror && adsState.tickerOn && tickerText ? (
         <View
           {...tickerPan.panHandlers}
           style={{
@@ -3413,8 +3957,11 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
           <View style={{ backgroundColor: '#D10F25', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 5 }}>
             <Text style={{ color: '#FFFFFF', fontWeight: '900', fontSize: 11, letterSpacing: 1 }}>LIVE</Text>
           </View>
-          <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 14 }} numberOfLines={1}>
-            {adsState.tickerText.trim()}
+          {/* The composed text the stream shows (tournament scores
+              included), wrapped in full — the old one-line chip cut a
+              long ticker off with an ellipsis (issue 21). */}
+          <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 14, flexShrink: 1 }}>
+            {tickerText}
           </Text>
           <Ionicons name="move" size={14} color="#9FB0C9" />
         </View>
@@ -3433,15 +3980,21 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
       {/* 44C: absorbKey also carries the active ad / sponsor bug — a
           remote pick adds the bug row's 'On the live picture' sub-line,
           shifting every row below it unstamped. */}
-      <Sheet visible={graphicsOpen} title="Graphics, Ads & Ticker" onClose={() => setGraphicsOpen(false)} absorbKey={`${graphicsFor(state).map((g) => g.id).join(',')}|${tableData ? 'table' : ''}|${adsState.ads.map((a) => `${a.id}:${a.kind}:${a.name}`).join(',')}|${model.clashAdjusted ? 'clash' : ''}|${replayState ?? ''}|${adsState.activeAdId ?? ''}|${adsState.sponsorBugAdId ?? ''}|${mirror ? mirrorState ?? 'on' : ''}`}>
+      <Sheet visible={graphicsOpen} title="Graphics, Ads & Ticker" onClose={() => setGraphicsOpen(false)} absorbKey={`${graphicSlotsFor(state).map((g) => `${g.slot}${g.available ? '' : '!'}`).join(',')}|${tableData ? 'table' : ''}|${adsState.ads.map((a) => `${a.id}:${a.kind}:${a.name}`).join(',')}|${model.clashAdjusted ? 'clash' : ''}|${replayState ?? ''}|${adsState.activeAdId ?? ''}|${adsState.sponsorBugAdId ?? ''}|${mirror ? mirrorState ?? 'on' : ''}`}>
         <Group title="Graphics" footer="Tap to show on the live, tap again to hide. Long-press shows for 10 seconds.">
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, padding: 12 }}>
-            {[...graphicsFor(state), ...(tableData ? [{ id: 'table' as const, label: 'Points table', icon: 'podium' as const }] : [])].map((g) => (
+            {/* Fixed slots (FAISAL, 2026-12-18): same buttons, same
+                places after every ball/wicket/over — unavailable
+                graphics (and Points table outside a tournament) stay
+                dimmed in their slot instead of vanishing and letting
+                Replay jump up into the gap. */}
+            {graphicSlotsFor(state, { tableAvailable: !!tableData }).map((g) => (
               <GraphicTile
-                key={g.id}
+                key={g.slot}
                 icon={g.icon}
                 label={g.label+' · hold for 10s'}
                 active={graphic === g.id}
+                disabled={!g.available}
                 onPress={() => { showGraphic(graphic === g.id ? null : g.id); markBack(); setGraphicsOpen(false); }}
                 onLongPress={() => { showGraphic(g.id, 10); markBack(); setGraphicsOpen(false); }}
               />
@@ -3455,6 +4008,12 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
                 preparing), so the replay played twice unasked. */}
             <GraphicTile label={replayState === 'playing' ? 'Skip replay' : replayState === 'preparing' ? 'Cancel' : 'Replay'} active={!!replayState} onPress={() => { markBack(); setGraphicsOpen(false); if (replayState === 'preparing') tapStopReplay(); else if (replayState === 'playing') tapStopReplay(); else askReplay(); }} />
             <GraphicTile label="Hide replay" active={false} onPress={() => { markBack(); setGraphicsOpen(false); stopReplay(); }} />
+            {/* Same fixed order as BroadcastControls/RemoteDesk
+                (Replay, Hide replay, Replay ball): the chooser is
+                on the graphics sheet too, not only on the prompt
+                (FAISAL, 2026-12-19 — update every surface). Close
+                the sheet first so the picker is not behind it. */}
+            <GraphicTile label="Replay ball" active={replayPickerOpen} onPress={() => { markBack(); setGraphicsOpen(false); openReplayPicker(); }} />
           </View>
         </Group>
         <Group title="Score bar">
@@ -3491,35 +4050,40 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
           />
         </Group>
 
-        <Group title="Mirror live (doosra phone)" footer="Ek phone live kare, ye phone usi live ko dikha kar apni live kare — Facebook se YouTube, YouTube se Facebook, ya wahi platform (YouTube se YouTube, Facebook se Facebook) bhi chalega. Scoring ek hi jagah hogi, scoreboard usi picture mein hoga. Pehle doosre phone se live shuru karen, phir us live ka link yahan lagayen.">
+        <Group title="Mirror live / video (doosra phone)" footer="Ek phone live kare, ye phone usi live ko dikha kar apni live kare — Facebook se YouTube, YouTube se Facebook, ya wahi platform (YouTube se YouTube, Facebook se Facebook) bhi chalega. Reel, shorts ya recorded video ka link bhi chalega; video khatam ho kar dobara chalti rahegi, Hide se band hogi. Scoring ek hi jagah hogi, scoreboard usi picture mein hoga. Naya source lagane ke liye Switch source dabayen. Hide se local camera aur pehle wali mic setting wapas aayegi.">
           <Row
             first
             icon="copy-outline"
             colour="#1877F2"
-            title={mirror ? mirror.label : 'Doosre phone ki live dikhayen'}
-            sub={mirror ? (mirrorState === 'playing' ? 'Mirror chal raha hai' : mirrorState === 'reconnecting' ? 'Mirror ruk gaya hai — dobara jud raha hai' : 'Mirror jud raha hai…') : 'Facebook ya YouTube live ka link lagayen'}
+            title={mirror ? mirror.label : 'Doosre phone ki live / video dikhayen'}
+            sub={mirror ? (mirrorState === 'playing' ? 'Mirror chal raha hai' : mirrorState === 'reconnecting' ? 'Mirror ruk gaya hai — dobara jud raha hai' : 'Mirror jud raha hai…') : 'Facebook ya YouTube ki live, reel ya video ka link lagayen'}
             right={
               <RowButton
                 tone={mirror ? 'plain' : 'primary'}
                 label={mirror ? 'Hide' : mirrorBusy ? 'Jud raha hai…' : 'Show'}
                 onPress={() => {
                   if (mirror) stopMirror();
-                  else void startMirror().then(() => { if (mirrorRef.current) { markBack(); setGraphicsOpen(false); } });
+                  else showOrSwitchMirror();
                 }}
               />
             }
             below={
-              mirror ? undefined : (
+              <View style={{ gap: 8 }}>
                 <TextInput
+                  editable={!mirrorBusy}
                   value={mirrorLink}
                   onChangeText={setMirrorLink}
-                  placeholder="https://www.facebook.com/… ya https://youtu.be/…"
+                  placeholder={mirror ? 'Naya live / reel / video link yahan lagayen' : 'https://www.facebook.com/… ya https://youtu.be/…'}
                   placeholderTextColor="#8A8A93"
                   autoCapitalize="none"
                   autoCorrect={false}
                   style={{ borderWidth: 1, borderColor: '#D6D4CC', borderRadius: 10, padding: 10, fontSize: 13, color: '#111', backgroundColor: '#FAF9F5' }}
                 />
-              )
+                {mirror ? (
+                  <RowButton tone="primary" label={mirrorBusy ? 'Jud raha hai…' : 'Switch source'}
+                    onPress={showOrSwitchMirror} />
+                ) : null}
+              </View>
             }
           />
         </Group>
@@ -3614,8 +4178,41 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
             {plan?.facebook === 'account' ? <Row icon="logo-facebook" colour="#1877F2" title="Facebook audience" below={<Choices<FbPrivacy> fill value={plan.fbPrivacy ?? 'EVERYONE'} disabled={streaming} options={[['EVERYONE', 'Public'], ['ALL_FRIENDS', 'Friends'], ['SELF', 'Only me']]} onChange={(v) => changePlan({ fbPrivacy: v })} />} /> : null}
             <Row icon="phone-landscape-outline" colour="#2F6FE4" title="Orientation" value="Landscape" />
             <Row icon="sparkles-outline" colour="#6C4BD8" title="Quality" right={<Choices value={String(quality)} disabled={streaming} options={[['1080', '1080p'], ['720', '720p']]} onChange={(v) => changePlan({ quality: v === '720' ? 720 : 1080 })} />} />
+            {/* Frame rate lived only in main Settings (FAISAL, 2026-12-20):
+                every live-related setting belongs in this sheet too. */}
+            <Row icon="speedometer-outline" colour="#2F6FE4" title="Frame rate" sub="60 needs a strong phone; it drops to 30 by itself if the phone cannot keep up" below={<Choices fill value={String(fps)} disabled={streaming} options={[['30', '30 fps'], ['60', '60 fps']]} onChange={(v) => changePlan({ fps: v === '60' ? 60 : 30 })} />} />
           </Group>
         )}
+
+        {/* Accounts + both long sign-ins, same group as main Settings
+            (FAISAL, 2026-12-20) — owner phone only; a joined camera
+            streams on the owner's account and holds no secrets. */}
+        {remote ? null : <AccountsGroup hideGoLiveTo />}
+
+        <Group title="Scoreboard" footer="Design is match ka hai — badalte hi stream par lag jayega.">
+          {remote ? null : (
+            <Row
+              first
+              icon="color-palette-outline"
+              colour="#6C4BD8"
+              title="Scoreboard design"
+              sub="How the score looks on the stream"
+              value={DESIGNS.find((d) => d.id === designParts(match.designId).style)?.name ?? 'Broadcast'}
+              onPress={() => setDesignOpen(true)}
+            />
+          )}
+          <Row
+            first={!!remote}
+            icon="expand-outline"
+            colour="#E08A1E"
+            title="Overall scoreboard scale"
+            sub="How big the scoreboard itself sits, on the stream and the live page"
+            below={<Choices<ScoreboardSize> fill value={boardSize.size} options={[['small', 'Chhota'], ['normal', 'Normal'], ['large', 'Bara']]} onChange={(v) => void setScoreboardSize(v)} />}
+          />
+          {/* Also in the Graphics sheet's Score bar group — duplicated
+              here so Live settings holds every live choice (2026-12-20). */}
+          <Row icon="albums-outline" colour="#E08A1E" title="Score bar height" sub="Small ▬  ·  Medium ▰" below={<Choices fill value={plan?.barSize ?? 'small'} options={[['small', 'Small'], ['medium', 'Medium']]} onChange={(v) => changePlan({ barSize: v })} />} />
+        </Group>
 
         <Group title="Two cameras" footer={TWO_CAMERAS_SHORT}>
           <Row
@@ -3657,6 +4254,10 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
           <Row icon="megaphone-outline" colour="#E08A1E" title="Commentary" right={<Toggle value={voice.on} onChange={(v) => setVoicePrefs({ on: v })} />} />
           {voice.on ? <Row icon="language-outline" colour="#2F6FE4" title="Language" right={<Choices value={voice.lang} options={[['ur', 'Urdu'], ['en', 'English']]} onChange={(v) => setVoicePrefs({ lang: v })} />} /> : null}
           {voice.on ? <Row icon="chatbubbles-outline" colour="#E08A1E" title="Style" right={<Choices value={voice.style === 'short' ? 'short' : 'full'} options={[['full', 'Full'], ['short', 'Short']]} onChange={(v) => setVoicePrefs({ style: v })} />} /> : null}
+          {voice.on ? <Row icon="list-outline" colour="#8A8A93" title="Every ball" right={<Toggle value={voice.everyBall} onChange={(v) => setVoicePrefs({ everyBall: v })} />} /> : null}
+          {voice.on ? <Row icon="people-outline" colour="#E08A1E" title="Crowd sound" right={<Toggle value={voice.crowd} onChange={(v) => setVoicePrefs({ crowd: v })} />} /> : null}
+          {/* Owner only: pushing a route over a joined camera risks its feed. */}
+          {remote ? null : <Row icon="mic-circle-outline" colour="#6C4BD8" title="My voice clips" onPress={() => { if (!claimSheetNav()) return; setSettings(false); router.push('/voice' as never); }} />}
         </Group>
 
         <Group title="Share" footer="Only you see these, not the live video.">
@@ -3668,12 +4269,53 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
           {remote ? <Row icon="key-outline" colour="#B98A1E" title="Joined code" sub={remote.code} onPress={() => shareLink(remote.code)} /> : null}
         </Group>
 
+        <Group title="Error log" footer="Camera screen par sirf chhota pill aata hai — poori wajah is match ki log file mein likhi jati hai.">
+          <Row
+            first
+            icon="list-outline"
+            colour="#8A8A93"
+            title="Match error log"
+            sub={logCount === null ? 'Is match ke errors ki file' : logCount === 0 ? 'Abhi koi error nahi' : `${logCount} entries — share karne ke liye tap karen`}
+            onPress={() => {
+              void (async () => {
+                const entries = await loadMatchLog(match.setup.id);
+                const uri = await matchLogFileUri(match.setup.id).catch(() => null);
+                if (uri && (await Sharing.isAvailableAsync().catch(() => false))) {
+                  await Sharing.shareAsync(uri, { mimeType: 'text/plain', dialogTitle: 'Match error log' }).catch(() => undefined);
+                } else {
+                  shareLink(formatLog(match.setup.title, entries));
+                }
+              })();
+            }}
+          />
+        </Group>
+
         {remote ? null : (
           <Group title="Match">
             <Row first icon="create-outline" colour={RED} title="Edit match" sub="Overs, players, any ball" onPress={() => { if (!claimSheetNav()) return; setSettings(false); router.push(`/edit/${match.setup.id}` as never); }} />
+            <Row icon="film-outline" colour="#6C4BD8" title="Match videos" sub="Recordings on this phone — watch, share, delete" onPress={() => { if (!claimSheetNav()) return; setSettings(false); router.push('/videos' as never); }} />
             <Row icon="help-circle-outline" colour="#8A8A93" title="Facebook live is private?" sub="Set the app's visibility to Public" onPress={() => void Linking.openURL('https://www.facebook.com/settings/?tab=business_tools').catch(() => setMessage('Facebook settings could not be opened on this phone.'))} />
+            <Row icon="logo-youtube" colour="#FF0000" title="Turn on YouTube live" sub="Channel par live streaming on karen" onPress={() => void Linking.openURL('https://www.youtube.com/features').catch(() => setMessage('YouTube settings could not be opened on this phone.'))} />
           </Group>
         )}
+      </Sheet>
+
+      {/* Scoreboard design for THIS match, from Live settings (FAISAL,
+          2026-12-20): picking applies to the stream at once through the
+          store (updateLook) — no leaving the camera. The standing design
+          for new matches stays in main Settings → Scoreboard design. */}
+      <Sheet visible={designOpen} title="Scoreboard design" onClose={() => setDesignOpen(false)}>
+        <View style={{ height: Math.max(320, winH * 0.72) }}>
+          <DesignPicker
+            designId={match.designId}
+            names={[match.setup.teams[0].name, match.setup.teams[1].name]}
+            shorts={[match.setup.teams[0].short, match.setup.teams[1].short]}
+            colours={match.teamColours}
+            onChange={(id) => {
+              void updateLook(match.setup.id, { designId: id }).catch(() => setMessage('Design save nahi hua — dobara try karen.'));
+            }}
+          />
+        </View>
       </Sheet>
 
       <Modal visible={resumeAsk} transparent animationType="fade" supportedOrientations={['portrait', 'landscape']} onRequestClose={() => { markBack(); setResumeAsk(false); }}>
@@ -3824,9 +4466,9 @@ function RailDivider() {
 }
 
 /** A round control with its name under it. */
-function Tool({ icon, text, label: name, onPress, tone, active }: { icon?: keyof typeof Ionicons.glyphMap; text?: string; label: string; onPress: () => void; tone?: string; active?: boolean }) {
+function Tool({ icon, text, label: name, onPress, onLongPress, tone, active }: { icon?: keyof typeof Ionicons.glyphMap; text?: string; label: string; onPress: () => void; onLongPress?: () => void; tone?: string; active?: boolean }) {
   return (
-    <Pressable accessibilityLabel={name} hitSlop={4} onPress={onPress} style={({ pressed }) => ({ alignItems: 'center', gap: 2, opacity: pressed ? 0.7 : 1 })}>
+    <Pressable accessibilityLabel={name} hitSlop={4} onPress={onPress} onLongPress={onLongPress} style={({ pressed }) => ({ alignItems: 'center', gap: 2, opacity: pressed ? 0.7 : 1 })}>
       <View style={{ width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', backgroundColor: tone ?? (active ? '#FFC93C' : 'rgba(11,18,38,0.6)'), borderWidth: 1, borderColor: 'rgba(255,255,255,0.22)' }}>
         {icon ? <Ionicons name={icon} size={21} color={active && !tone ? '#111' : '#FFF'} /> : <Text style={{ color: active ? '#111' : '#FFF', fontWeight: '800', fontSize: 13 }}>{text}</Text>}
       </View>

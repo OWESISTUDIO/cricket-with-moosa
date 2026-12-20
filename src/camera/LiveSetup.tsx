@@ -14,9 +14,10 @@ import {
 import { markBack } from '@/ui/backClaim';
 import { useOpenClaim } from '@/ui/MatchCards';
 import { KEY_PAGES } from '@/accounts/config';
+import { tokenServiceConfigured } from '@/accounts/tokenService';
 import { accountText, AccountError } from '@/accounts/errors';
 import { planProblem } from '@/accounts/plan';
-import { isFbTargetExpired, type FbTarget } from '@/accounts/facebookApi';
+import { fbSignInLeftText, type FbTarget } from '@/accounts/facebookApi';
 import type { StreamKeys } from '@/store/streamKeys';
 import { Choices, Group, Row, RowButton, Toggle } from '@/ui/SettingsKit';
 import { Text, TextInput } from '@/ui/Text';
@@ -137,7 +138,7 @@ export function LiveSetup({
       // A saved pick that is no longer connected (removed, different account)
       // falls back to the first Page instead of failing at go-live.
       setP((x) => (list.length && !list.some((t) => t.id === x.fbTargetId) ? { ...x, fbTargetId: (list.find((t) => t.kind === 'page') ?? list[0]).id } : x));
-      if (list.some(isFbTargetExpired)) setNote(accountText('Facebook', new AccountError('expired')));
+      if (list.some((t) => fbSignInLeftText(t) === 'sign-in expired')) setNote(accountText('Facebook', new AccountError('expired')));
     });
   }, []);
 
@@ -172,6 +173,7 @@ export function LiveSetup({
         const pick = list.find((t) => t.id === p.fbTargetId) ?? list.find((t) => t.kind === 'page') ?? list[0];
         setP((x) => ({ ...x, fbTargetId: pick.id }));
         if (result.pagesError) setNote(accountText('Facebook', result.pagesError));
+        else if (result.longTokenError) setNote('Facebook connected, lekin long sign-in nahi bana: ' + result.longTokenError);
         else if (result.missingChatPermissions?.length) setNote('Facebook connected, but commenter names/replies need ' + result.missingChatPermissions.join(' + ') + ' in the Meta app login configuration — add them there, then reconnect.');
       }
     } catch (e) {
@@ -253,7 +255,7 @@ export function LiveSetup({
                 <Row icon="link-outline" colour="#FF0000" title="Connect YouTube" sub="Sign in once, no stream key" right={busy === 'yt' ? <ActivityIndicator color={c.primary} /> : <RowButton label="Connect" onPress={() => void linkYouTube()} />} />
               )
             ) : null}
-            {p.youtube === 'key' ? <Row icon="key-outline" colour="#B98A1E" title="Stream key" below={<KeyField editable={!saving} value={yt} onChange={setYt} link={KEY_PAGES.youtube} linkLabel="Get it from YouTube Studio" />} /> : null}
+            {p.youtube === 'key' ? <Row icon="key-outline" colour="#B98A1E" title="Stream key" sub="YouTube Studio mein Auto-stop ON rakhen — key wali live app band nahi kar sakti, warna live ghanton chalta rahega" below={<KeyField editable={!saving} value={yt} onChange={setYt} link={KEY_PAGES.youtube} linkLabel="Get it from YouTube Studio" />} /> : null}
           </Group>
 
           <Group title="Facebook">
@@ -270,7 +272,7 @@ export function LiveSetup({
                         icon={t.kind === 'page' ? 'flag-outline' : 'person-outline'}
                         colour={on ? '#1877F2' : '#B5B5BC'}
                         title={t.name}
-                        sub={`${t.kind === 'page' ? 'Page' : 'Profile — limited live'}${isFbTargetExpired(t) ? ' · sign-in expired' : ''}`}
+                        sub={`${t.kind === 'page' ? 'Page' : 'Profile — limited live'}${fbSignInLeftText(t) ? ` · ${fbSignInLeftText(t)}` : ''}`}
                         onPress={() => { if (!savingRef.current) setP({ ...p, fbTargetId: t.id }); }}
                         right={<Ionicons name={on ? 'radio-button-on' : 'radio-button-off'} size={22} color={on ? c.primary : c.muted} />}
                       />
@@ -278,7 +280,7 @@ export function LiveSetup({
                   })}
                   {/* Reconnect in place: an expired sign-in (or new comment
                       permissions) used to mean Remove, then Connect again. */}
-                  <Row icon="refresh-outline" colour="#1877F2" title="Reconnect Facebook" sub="Fresh sign-in, same Pages" onPress={() => void linkFacebook()} right={busy === 'fb' ? <ActivityIndicator color={c.primary} /> : <View />} />
+                  <Row icon="refresh-outline" colour="#1877F2" title="Reconnect Facebook" sub={tokenServiceConfigured() ? 'Page sign-in expire nahi hoga; profile ~60 din' : 'Live se pehle fresh sign-in karen — Facebook sign-in 1-2 ghante chalta hai'} onPress={() => void linkFacebook()} right={busy === 'fb' ? <ActivityIndicator color={c.primary} /> : <View />} />
                   <Row icon="log-out-outline" colour="#8A8A93" title="Remove Facebook" onPress={() => void removeFacebook()} right={busy === 'fb' ? <ActivityIndicator color={c.primary} /> : <View />} />
                 </>
               ) : (
@@ -294,7 +296,7 @@ export function LiveSetup({
             </View>
           ) : null}
           <Text style={{ color: c.muted, fontSize: 12, textAlign: 'center' }}>
-            Sign-ins and keys stay on this phone.{' '}
+            {tokenServiceConfigured() ? 'Keys stay on this phone. Sign-in is extended by our token service so it does not expire mid-match.' : 'Sign-ins and keys stay on this phone.'}{' '}
             <Text style={{ color: c.muted, fontSize: 12, textDecorationLine: 'underline' }} onPress={() => { if (!savingRef.current && !busyRef.current && claimOpen()) router.push('/privacy'); }}>
               Privacy policy
             </Text>

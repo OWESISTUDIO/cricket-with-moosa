@@ -1,4 +1,3 @@
-import type { Ionicons } from '@expo/vector-icons';
 import type { ReactNode } from 'react';
 import { Image, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -6,60 +5,22 @@ import { chipFor } from '@/design/scoreModel';
 import { designById } from '@/design/themes';
 import { graphicTheme, type GraphicTheme } from './graphicTheme';
 import { GradientCard, GradientChip, GradientFooter, GradientHeader, graphicFont } from './GradientSurface';
-import { chase, oversText } from '@/engine/replay';
+import { chase, inningsQuotaOvers, oversText } from '@/engine/replay';
 import type { BatsmanProfile } from '@/engine/profile';
 import { playerOfTheMatch } from '@/engine/potm';
 import { logoImageSource } from '@/team/defaultLogos';
 import { tossText } from '@/engine/summary';
 import { endOfOverData } from '@/engine/overSummary';
 import { matchupInMatch, matchupLine } from '@/engine/history';
-import { contributionSplit, partnership } from '@/engine/partnership';
+import { contributionSplit, partnership, standContributions } from '@/engine/partnership';
 import type { BatterCard, MatchState } from '@/engine/types';
 import { InningsCard } from '@/scoring/Scorecard';
 import { ScoreImage } from '@/scoring/ShareImage';
 import { Text } from '@/ui/Text';
 import { TeamDot } from '@/ui/kit';
+import type { Graphic } from './graphicSlots';
 
-export type Graphic = 'toss' | 'teams' | 'card' | 'bowling' | 'batter' | 'bowler' | 'partnership' | 'stats' | 'target' | 'summary' | 'potm' | 'over' | 'form' | 'table' | 'profile' | 'profileNS';
-
-/** The graphics that make sense right now: before the toss, while batting, in a chase, at the end. */
-export function graphicsFor(state: MatchState): { id: Graphic; label: string; icon: keyof typeof Ionicons.glyphMap }[] {
-  const inn = state.current;
-  const started = inn.order.length > 0;
-  const firstBall = state.innings.length === 1 && !started;
-  if (state.result) {
-    return [
-      { id: 'summary', label: 'Match result', icon: 'trophy' },
-      { id: 'potm', label: 'Player of the match', icon: 'star' },
-      { id: 'card', label: 'Last innings scorecard', icon: 'list' },
-    ];
-  }
-  if (firstBall) {
-    return [
-      ...(tossText(state.setup) ? [{ id: 'toss' as const, label: 'Toss', icon: 'disc' as const }] : []),
-      { id: 'teams', label: 'Teams', icon: 'people' },
-    ];
-  }
-  if (!started) {
-    // Innings break: the first innings done, the chase not begun.
-    return [
-      { id: 'summary', label: 'Innings summary', icon: 'reader' },
-      { id: 'target', label: 'Target', icon: 'flag' },
-      { id: 'teams', label: 'Teams', icon: 'people' },
-    ];
-  }
-  return [
-    ...(inn.striker ? [{ id: 'batter' as const, label: 'Batter on strike', icon: 'person' as const }] : []),
-    ...(inn.striker ? [{ id: 'form' as const, label: 'Batter form — last 5 innings', icon: 'trending-up' as const }] : []),
-    ...(inn.striker ? [{ id: 'profile' as const, label: 'Batsman profile', icon: 'person-circle' as const }] : []),
-    ...(inn.nonStriker ? [{ id: 'profileNS' as const, label: 'Batsman profile — non-striker', icon: 'person-circle-outline' as const }] : []),
-    ...(inn.bowler ? [{ id: 'bowler' as const, label: 'Bowler', icon: 'baseball' as const }] : []),
-    { id: 'partnership', label: 'Partnership', icon: 'git-merge' },
-    ...(state.target ? [{ id: 'target' as const, label: 'Target and rate needed', icon: 'flag' as const }] : [{ id: 'stats' as const, label: 'Run rate', icon: 'stats-chart' as const }]),
-    { id: 'card', label: 'Batting scorecard', icon: 'list' },
-    { id: 'bowling', label: 'Bowling figures', icon: 'podium' },
-  ];
-}
+export { graphicSlotsFor, graphicsFor, type Graphic, type GraphicSlot } from './graphicSlots';
 
 /**
  * The one panel every lower-third graphic is built with (FAISAL, 2026-12-07:
@@ -390,7 +351,10 @@ export function GraphicView({ state, graphic, colours, designId, animateScorecar
     const pair = [inn.striker, inn.nonStriker]
       .map((id) => inn.batters.find((x) => x.player === id))
       .filter((b): b is BatterCard => b !== undefined);
-    const split = pair.length === 2 ? contributionSplit(pair[0].runs, pair[1].runs) : null;
+    // The bar splits by runs scored in THIS stand, not each batter's whole
+    // innings (item 20): the survivor's earlier runs belong to the last stand.
+    const standRuns = standContributions(inn, pair.map((b) => b.player));
+    const split = pair.length === 2 ? contributionSplit(standRuns[0], standRuns[1]) : null;
     const team = state.setup.teams[inn.batting];
     const ink = t.headerInk(bat);
     const logo = logoImageSource(team.logoUrl);
@@ -432,14 +396,14 @@ export function GraphicView({ state, graphic, colours, designId, animateScorecar
               <LinearGradient colors={t.headerStops(bat)} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={{ flex: split.aFlex, justifyContent: 'center', paddingHorizontal: 18, borderRightWidth: 3, borderRightColor: '#FFFFFF' }}>
                 {split.aLabelled ? (
                   <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6} style={{ color: ink, fontWeight: '900', fontSize: 22 }}>
-                    {`${name(pair[0].player)} · ${String(pair[0].runs)}`}
+                    {`${name(pair[0].player)} · ${String(standRuns[0])}`}
                   </Text>
                 ) : null}
               </LinearGradient>
               <LinearGradient colors={t.footerGradient} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={{ flex: split.bFlex, justifyContent: 'center', paddingHorizontal: 18, alignItems: 'flex-end' }}>
                 {split.bLabelled ? (
                   <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6} style={{ color: '#FFFFFF', fontWeight: '900', fontSize: 22 }}>
-                    {`${name(pair[1].player)} · ${String(pair[1].runs)}`}
+                    {`${name(pair[1].player)} · ${String(standRuns[1])}`}
                   </Text>
                 ) : null}
               </LinearGradient>
@@ -526,7 +490,7 @@ export function GraphicView({ state, graphic, colours, designId, animateScorecar
   }
   // Run rate: the strip's facts as big figures.
   const crr = inn.legalBalls ? ((inn.runs * bpo) / inn.legalBalls).toFixed(2) : '0.00';
-  const projected = inn.legalBalls ? Math.round((inn.runs / inn.legalBalls) * state.setup.overs * bpo) : 0;
+  const projected = inn.legalBalls ? Math.round((inn.runs / inn.legalBalls) * inningsQuotaOvers(state, inn) * bpo) : 0;
   return (
     <PlayerPanel theme={t} colour={bat} kicker={state.setup.teams[inn.batting].name.toUpperCase()} title={`${String(inn.runs)}/${String(inn.wickets)} · ${oversText(inn.legalBalls, bpo)} OV`}>
       <PlayerFigures theme={t}

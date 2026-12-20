@@ -1,6 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { failureText } from './failureText';
+import { cameraNotice } from './cameraNotice';
+import { logMatchNotice } from '@/store/matchErrorLog';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
 import { claimBack, markBack } from '@/ui/backClaim';
@@ -129,6 +131,15 @@ export function CameraStudio({ match }: { match: StoredMatch }) {
   const [facing, setFacing] = useState<'environment' | 'user'>('environment');
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [status, setStatus] = useState<LiveStatus>({ kind: 'off' });
+  const loggedWebError = useRef('');
+  useEffect(() => {
+    const full = cameraError ?? (status.kind === 'error' ? status.message : '');
+    if (full && full !== loggedWebError.current) {
+      loggedWebError.current = full;
+      logMatchNotice(match.setup.id, match.setup.title, 'error', full);
+    }
+    if (!full) loggedWebError.current = '';
+  }, [cameraError, status, match.setup.id, match.setup.title]);
   const [scoring, setScoring] = useState(true);
   const [relay, setRelay] = useState(readRelay);
   const [askRelay, setAskRelay] = useState(false);
@@ -363,7 +374,10 @@ export function CameraStudio({ match }: { match: StoredMatch }) {
   return (
     <View style={{ flex: 1, backgroundColor: '#000' }}>
       <video ref={video} playsInline muted autoPlay style={{ display: 'none' }} />
-      <OverlayCapture state={state} designId={match.designId} teamColours={match.teamColours} upright={false} onImage={onImage} onBoardBox={(box) => { boardBoxRef.current = box; }} barScale={boardSize.factor} />
+      {/* The ticker patti rides the web stream too (issue 21: it was
+          never passed here, so the web picture had no ticker at all);
+          long text pages inside the capture like on the phone. */}
+      <OverlayCapture state={state} designId={match.designId} teamColours={match.teamColours} upright={false} onImage={onImage} onBoardBox={(box) => { boardBoxRef.current = box; }} barScale={boardSize.factor} ticker={adsState.tickerOn && adsState.tickerText.trim() ? { text: adsState.tickerText.trim(), pos: adsState.tickerPos, spot: adsState.tickerSpot } : null} />
       <canvas
         ref={canvas}
         width={OUT.w}
@@ -397,11 +411,17 @@ export function CameraStudio({ match }: { match: StoredMatch }) {
           <Text style={{ color: '#FFF', fontWeight: '600', fontSize: 13 }}>Turn the phone sideways for a better video</Text>
         </View>
       ) : null}
-      {!split && (cameraError || status.kind === 'error') ? (
-        <View style={{ position: 'absolute', top: 60, left: 10, right: 10, backgroundColor: 'rgba(194,65,45,0.92)', padding: 12, borderRadius: 12 }}>
-          <Text style={{ color: '#FFF', fontWeight: '700' }}>{cameraError ?? (status.kind === 'error' ? status.message : '')}</Text>
-        </View>
-      ) : null}
+      {!split && (cameraError || status.kind === 'error') ? (() => {
+        // Same rule as the phone camera (FAISAL, 2026-12-20): a small
+        // pill, never a big red bar; full wording in the match log.
+        const full = cameraError ?? (status.kind === 'error' ? status.message : '');
+        return (
+          <View style={{ position: 'absolute', top: 60, alignSelf: 'center', maxWidth: '92%', flexDirection: 'row', alignItems: 'center', gap: 7, backgroundColor: 'rgba(11,18,38,0.88)', borderWidth: 1, borderColor: 'rgba(255,107,107,0.55)', paddingHorizontal: 12, paddingVertical: 7, borderRadius: 999 }}>
+            <Ionicons name="alert-circle" size={15} color="#FF6B6B" />
+            <Text numberOfLines={1} style={{ color: '#FFF', fontWeight: '700', fontSize: 12.5, flexShrink: 1 }}>{cameraNotice(full).pill}</Text>
+          </View>
+        );
+      })() : null}
 
       {split ? (
         <View style={{ position: 'absolute', top: 0, bottom: 0, right: 0, width: '44%' }}>

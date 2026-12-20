@@ -297,10 +297,6 @@ function drawScoreInner(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: Can
     drawMetalShield(ctx, m, logo);
     return;
   }
-  if (m.layout === 'clay') {
-    drawClay(ctx, m, logo);
-    return;
-  }
   if (m.layout === 'neumorph') {
     drawNeumorph(ctx, m, logo);
     return;
@@ -333,20 +329,8 @@ function drawScoreInner(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: Can
     drawY2k(ctx, m, logo);
     return;
   }
-  if (m.layout === 'retrofuture') {
-    drawRetroFuture(ctx, m, logo);
-    return;
-  }
-  if (m.layout === 'swiss') {
-    drawSwiss(ctx, m, logo);
-    return;
-  }
   if (m.layout === 'memphis') {
     drawMemphis(ctx, m, logo);
-    return;
-  }
-  if (m.layout === 'cyberpunk') {
-    drawCyberpunk(ctx, m, logo);
     return;
   }
   if (m.layout === 'flat3d') {
@@ -421,10 +405,6 @@ function drawScoreInner(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: Can
     drawArrow(ctx, m, logo);
     return;
   }
-  if (m.layout === 'anglesteps') {
-    drawAngleSteps(ctx, m, logo);
-    return;
-  }
   // Designs 31–35 (2026-12-09) each have their own construction too.
   if (m.layout === 'waves') {
     drawWaves(ctx, m, logo);
@@ -432,10 +412,6 @@ function drawScoreInner(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: Can
   }
   if (m.layout === 'versus') {
     drawVersus(ctx, m, logo);
-    return;
-  }
-  if (m.layout === 'cardstack') {
-    drawCardStack(ctx, m, logo);
     return;
   }
   if (m.layout === 'equation') {
@@ -476,24 +452,12 @@ function drawScoreInner(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: Can
     drawAngled(ctx, m, logo);
     return;
   }
-  if (m.layout === 'corner') {
-    drawCorner(ctx, m, logo);
-    return;
-  }
   if (m.layout === 'glass') {
     drawGlassBar(ctx, m, logo);
     return;
   }
   if (m.layout === 'split') {
     drawSplit(ctx, m, logo);
-    return;
-  }
-  if (m.layout === 'stack') {
-    drawStack(ctx, m, logo);
-    return;
-  }
-  if (m.layout === 'minimal') {
-    drawMinimal(ctx, m, logo);
     return;
   }
   if (m.layout === 'tab') {
@@ -514,10 +478,6 @@ function drawScoreInner(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: Can
   }
   if (m.layout === 'badge') {
     drawBadge(ctx, m, logo);
-    return;
-  }
-  if (m.layout === 'bug') {
-    drawBug(ctx, m, logo);
     return;
   }
   if (m.layout === 'lowerthird') {
@@ -670,11 +630,15 @@ if (figures) {
   ctx.fillStyle = p.accent;
   ctx.fillText(figures, bx + nameW + 10, y0 + 30);
 }
+// Every ball of the over, shrinking to fit the bowler block when extras
+// stretch it (a last-eight slice dropped the first balls past eight).
+let chipSize = 30;
+const chipGap = m.chips.length > 8 ? 2 : 6;
+while (chipSize > 8 && chipsWidthC(ctx, m, chipSize, chipGap) > bowlerW - 36) chipSize -= 2;
 let cx = bx;
-const chips = m.chips.slice(-8);
-chips.forEach((c, i) => {
-  const size = i === chips.length - 1 ? 32 : 30;
-  cx += chip(ctx, c, cx, y0 + 44 - (size - 30) / 2, size) + 6;
+m.chips.forEach((c, i) => {
+  const size = i === m.chips.length - 1 ? chipSize + 2 : chipSize;
+  cx += chip(ctx, c, cx, y0 + 44 - (size - 30) / 2, size) + chipGap;
 });
 
 ctx.fillStyle = shine;
@@ -863,6 +827,15 @@ function disc3dC(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: numbe
 }
 
 function ballDiscC(ctx: CanvasRenderingContext2D, c: Chip, cx: number, cy: number, r: number, p: ScoreModel['palette']): void {
+  if (c.kind === 'empty') {
+    // A slot not yet bowled: just its outline (FAISAL, 2026-12-18).
+    ctx.beginPath();
+    ctx.arc(cx, cy, r - 1, 0, Math.PI * 2);
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+    ctx.stroke();
+    return;
+  }
   let bg = 'rgba(255,255,255,0.16)';
   let fg = '#FFFFFF';
   if (c.kind === 'six') {
@@ -896,6 +869,26 @@ function ballDiscC(ctx: CanvasRenderingContext2D, c: Chip, cx: number, cy: numbe
   ctx.fillText(fitText(ctx, c.label, r * 1.72), cx, cy + 1);
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
+}
+
+/**
+ * This over as discs, ALL of them, left to right (FAISAL, 2026-12-18): the
+ * six legal slots stand empty from the start and every extra takes its own
+ * circle, so a wide makes seven. The row was drawn as a last-six slice in most
+ * layouts, which silently dropped the over's first balls once an extra
+ * stretched it past six. Here the step and radius shrink instead, so the
+ * row ends exactly where the designed `slots` discs ended and nothing
+ * already working moves: at or under `slots` balls the geometry is the
+ * layout's own, unchanged.
+ */
+function ballRowC(ctx: CanvasRenderingContext2D, m: ScoreModel, x: number, y: number, step: number, r: number, p: ScoreModel['palette'], slots = 6): void {
+  const n = m.chips.length;
+  if (!n) return;
+  const effStep = n > slots ? (step * (slots - 1)) / (n - 1) : step;
+  const effR = n > slots ? r * (effStep / step) : r;
+  m.chips.forEach((c, i) => {
+    ballDiscC(ctx, c, x + i * effStep, y, effR, p);
+  });
 }
 
 /** The two batters in the 3D designs' shared measure. Returns the columns' right edge. */
@@ -966,10 +959,7 @@ function bowlerC(ctx: CanvasRenderingContext2D, m: ScoreModel, x: number, top: n
     ctx.fillStyle = p.accent;
     ctx.fillText(figures, x, top + 58);
   }
-  const chips = m.chips.slice(-6);
-  chips.forEach((c, i) => {
-    ballDiscC(ctx, c, x + 12 + i * 31, top + 76, 12, p);
-  });
+  ballRowC(ctx, m, x + 12, top + 76, 31, 12, p);
 }
 
 /** One fact in the strip style: the first word pale, the rest in the value colour. */
@@ -1402,371 +1392,13 @@ function drawMetalShield(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: Ca
   sideChipsC(ctx, m, 682, 1112);
 }
 
-/** A clay disc, mirroring ClayDisc in ScoreBar.tsx: a soft socket shade behind
- * the face (the pressed-in seat), the face a pastel-stepped gradient lit from
- * above, then the logo or the initials, and a gloss pool caught at the top. */
-function clayDiscC(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number, colour: string, short: string, logo?: CanvasImageSource | null): void {
-  const c = broadcastColour(colour);
-  ctx.beginPath();
-  ctx.arc(cx, cy + 3, r + 5, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(0,0,0,0.20)';
-  ctx.fill();
-  ctx.save();
-  ctx.shadowColor = 'rgba(0,0,0,0.35)';
-  ctx.shadowBlur = 10;
-  ctx.shadowOffsetY = 4;
-  const g = ctx.createLinearGradient(0, cy - r, 0, cy + r);
-  g.addColorStop(0, shadeHex(c, 0.24));
-  g.addColorStop(0.52, c);
-  g.addColorStop(1, shadeHex(c, -0.1));
-  ctx.beginPath();
-  ctx.arc(cx, cy, r, 0, Math.PI * 2);
-  ctx.fillStyle = g;
-  ctx.fill();
-  ctx.restore();
-  if (logo) {
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(cx, cy, r * 0.72, 0, Math.PI * 2);
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fill();
-    ctx.clip();
-    ctx.drawImage(logo, cx - r * 0.72, cy - r * 0.72, r * 1.44, r * 1.44);
-    ctx.restore();
-  } else {
-    ctx.fillStyle = readableOn(c);
-    ctx.font = font(900, r * 0.56);
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(fitText(ctx, short.toUpperCase(), r * 1.6), cx, cy + 1);
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'alphabetic';
-  }
-  ctx.beginPath();
-  ctx.ellipse(cx, cy - r * 0.52, r * 0.6, r * 0.26, 0, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(255,255,255,0.30)';
-  ctx.fill();
-}
 
-/** One batter on a clay capsule, mirroring the Clay capsules in ScoreBar.tsx:
- * a plump pastel pill that grows with the name — never a cut name. Returns
- * the capsule's width. */
-function clayBatterC(ctx: CanvasRenderingContext2D, b: ScoreModel['batters'][number], x: number, y: number, colour: string): number {
-  const c = broadcastColour(colour);
-  const ink = readableOn(shadeHex(c, 0.28));
-  const name = b.name.toUpperCase();
-  ctx.font = font(800, 22);
-  const nw = ctx.measureText(name).width;
-  const starW = b.onStrike ? ctx.measureText(' *').width : 0;
-  ctx.font = font(900, 24);
-  const rw = ctx.measureText(String(b.runs)).width;
-  ctx.font = font(700, 16);
-  const bw = ctx.measureText(`(${b.balls})`).width;
-  const w = 40 + nw + starW + 10 + rw + 8 + bw;
-  shadowRect(ctx, x, y, w, 40, 20, shadeHex(c, 0.29), 10, 5);
-  gradRect(ctx, x, y, w, 40, 20, shadeHex(c, 0.4), shadeHex(c, 0.29), shadeHex(c, 0.19));
-  rounded(ctx, x + 16, y + 3, w - 32, 5, 2.5);
-  ctx.fillStyle = 'rgba(255,255,255,0.40)';
-  ctx.fill();
-  let tx = x + 20;
-  const base = y + 27;
-  ctx.font = font(b.onStrike ? 900 : 800, 22);
-  ctx.fillStyle = ink;
-  ctx.fillText(name, tx, base);
-  tx += nw;
-  if (b.onStrike) {
-    ctx.font = font(900, 22);
-    ctx.fillStyle = shadeHex(c, -0.3);
-    ctx.fillText(' *', tx, base);
-    tx += starW;
-  }
-  tx += 10;
-  ctx.font = font(900, 24);
-  ctx.fillStyle = ink;
-  ctx.fillText(String(b.runs), tx, base);
-  tx += rw + 8;
-  ctx.font = font(700, 16);
-  ctx.globalAlpha = 0.62;
-  ctx.fillText(`(${b.balls})`, tx, base);
-  ctx.globalAlpha = 1;
-  return w;
-}
 
-/** Clay, mirroring drawClay in ScorePainter.kt. */
-function drawClay(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasImageSource | null): void {
-  const p = m.palette;
-  const tc = broadcastColour(m.team.colour);
-  const oc = broadcastColour(m.opponentColour);
-  const slabInk = readableOn(shadeHex(tc, 0.27));
-  const bowlInk = readableOn(shadeHex(oc, 0.28));
 
-  // The capsules hang below the slab, drawn first: the popped-out score
-  // panel tucks over their tops.
-  let px = 196;
-  for (const b of m.batters) px += clayBatterC(ctx, b, px, 656, m.team.colour) + 12;
-  // The bowler capsule at the right: label and name over the over's balls.
-  const bName = (m.bowler?.name ?? m.opponentName).toUpperCase();
-  const bFig = m.bowler?.figures ?? '';
-  ctx.font = font(900, 22);
-  const bnw = ctx.measureText(bName).width;
-  ctx.font = font(900, 20);
-  const bfw = bFig ? ctx.measureText(bFig).width + 12 : 0;
-  ctx.font = font(800, 10.5);
-  const blw = ctx.measureText('BOWLING').width + 10;
-  const chips = m.chips.slice(-6);
-  const ballsW = chips.length ? chips.length * 27 - 5 : 0;
-  const capW = Math.max(blw + bnw + bfw, ballsW) + 36;
-  const bx = 1234 - capW;
-  shadowRect(ctx, bx, 646, capW, 56, 28, shadeHex(oc, 0.29), 10, 5);
-  gradRect(ctx, bx, 646, capW, 56, 28, shadeHex(oc, 0.4), shadeHex(oc, 0.29), shadeHex(oc, 0.19));
-  rounded(ctx, bx + 16, 649, capW - 32, 5, 2.5);
-  ctx.fillStyle = 'rgba(255,255,255,0.40)';
-  ctx.fill();
-  let btx = bx + 18;
-  ctx.font = font(800, 10.5);
-  ctx.globalAlpha = 0.7;
-  ctx.fillStyle = bowlInk;
-  ctx.fillText('BOWLING', btx, 671);
-  ctx.globalAlpha = 1;
-  btx += blw;
-  ctx.font = font(900, 22);
-  ctx.fillText(bName, btx, 671);
-  if (bFig) {
-    ctx.font = font(900, 20);
-    ctx.fillText(bFig, btx + bnw + 12, 671);
-  }
-  chips.forEach((c, i) => {
-    ballDiscC(ctx, c, bx + 29 + i * 27, 688, 11, p);
-  });
 
-  // The clay slab: a chunky rounded lump in the batting colour's pastel
-  // step, bright along the top, soft shade along the foot.
-  shadowRect(ctx, 46, 540, 1188, 104, 28, shadeHex(tc, 0.28), 26, 12);
-  gradRect(ctx, 46, 540, 1188, 104, 28, shadeHex(tc, 0.37), shadeHex(tc, 0.28), shadeHex(tc, 0.18));
-  ctx.save();
-  rounded(ctx, 46, 540, 1188, 104, 28);
-  ctx.clip();
-  ctx.fillStyle = 'rgba(0,0,0,0.15)';
-  ctx.fillRect(46, 618, 1188, 26);
-  ctx.restore();
-  rounded(ctx, 72, 548, 1136, 12, 6);
-  ctx.fillStyle = 'rgba(255,255,255,0.32)';
-  ctx.fill();
 
-  // The facts on the slab's face, big; the title above them when there is one.
-  if (m.title) {
-    ctx.font = font(800, 14.5);
-    ctx.fillStyle = slabInk;
-    ctx.globalAlpha = 0.85;
-    ctx.fillText(fitText(ctx, m.title.toUpperCase(), 380), 572, 580);
-    ctx.globalAlpha = 1;
-    factLineC(ctx, m, 2, 572, 620, 19, slabInk, slabInk, 950);
-  } else {
-    factLineC(ctx, m, 2, 572, 606, 19, slabInk, slabInk, 950);
-  }
 
-  // The fielding side closing the slab's right end.
-  const oppState = m.opponentScore != null ? `${m.opponentScore} (${m.opponentOvers ?? ''})` : 'YET TO BAT';
-  ctx.textAlign = 'right';
-  ctx.font = font(900, 20);
-  ctx.fillStyle = slabInk;
-  ctx.fillText(fitText(ctx, m.opponentName.toUpperCase(), 210), 1086, 584);
-  ctx.font = font(700, 15.5);
-  ctx.globalAlpha = 0.8;
-  ctx.fillText(oppState, 1086, 610);
-  ctx.globalAlpha = 1;
-  ctx.textAlign = 'left';
 
-  // The clay discs pressed into the slab's ends.
-  clayDiscC(ctx, 126, 592, 57, m.team.colour, m.team.short, logo);
-  clayDiscC(ctx, 1156, 592, 44, m.opponentColour, m.opponent);
-
-  // The popped-out score panel in the full team colour; on a moment it fills
-  // with the event colour and the word rides the flip inside it.
-  shadowRect(ctx, 208, 524, 332, 148, 26, tc, 22, 10);
-  if (m.event) {
-    ctx.save();
-    rounded(ctx, 208, 518, 332, 148, 26);
-    ctx.clip();
-    flipZoneC(ctx, 208, 518, 332, 148, m.event);
-    ctx.restore();
-  } else {
-    gradRect(ctx, 208, 518, 332, 148, 26, shadeHex(tc, 0.13), tc, shadeHex(tc, -0.09));
-    const ink = readableOn(tc);
-    ctx.font = font(800, 17);
-    ctx.fillStyle = ink;
-    ctx.globalAlpha = 0.88;
-    ctx.fillText(fitText(ctx, m.team.name.toUpperCase(), 290), 232, 568);
-    ctx.globalAlpha = 1;
-    ctx.font = font(900, 66);
-    ctx.fillText(slashScore(m), 230, 636);
-    const sw = ctx.measureText(slashScore(m)).width;
-    ctx.font = font(800, 21);
-    ctx.globalAlpha = 0.85;
-    ctx.fillText(`${m.overs.split(' / ')[0]} ov`, 230 + sw + 12, 636);
-    ctx.globalAlpha = 1;
-  }
-  // The clay shading stays over the panel, flip or not.
-  ctx.save();
-  rounded(ctx, 208, 518, 332, 148, 26);
-  ctx.clip();
-  ctx.fillStyle = 'rgba(0,0,0,0.18)';
-  ctx.fillRect(208, 642, 332, 24);
-  ctx.restore();
-  rounded(ctx, 226, 527, 296, 11, 5.5);
-  ctx.fillStyle = 'rgba(255,255,255,0.30)';
-  ctx.fill();
-
-  // The chase banner as a clay tablet in the capsules row.
-  if (m.banner) {
-    const banner = m.banner.toUpperCase();
-    ctx.font = font(900, 15);
-    const tw = ctx.measureText(banner).width + 30;
-    const tx = Math.min(px + 14, 1234 - capW - tw - 16);
-    if (tx > px) {
-      shadowRect(ctx, tx, 660, tw, 32, 12, p.accent, 9, 4);
-      ctx.fillStyle = readableOn(p.accent);
-      ctx.font = font(900, 15);
-      ctx.fillText(banner, tx + 15, 681);
-    }
-  }
-}
-
-/** A parallelogram segment path: (x, y) top-left of the bounding box, top edge
- * leaning right by s. */
-function slantPathC(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, s: number): void {
-  ctx.beginPath();
-  ctx.moveTo(x + s, y);
-  ctx.lineTo(x + w + s, y);
-  ctx.lineTo(x + w, y + h);
-  ctx.lineTo(x, y + h);
-  ctx.closePath();
-}
-
-function slantSegC(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, top: string, mid: string, bot: string, shadow: boolean): void {
-  if (shadow) shadowPathC(ctx, x, y, w, h);
-  const g = ctx.createLinearGradient(0, y, 0, y + h);
-  g.addColorStop(0, top);
-  g.addColorStop(0.52, mid);
-  g.addColorStop(1, bot);
-  slantPathC(ctx, x, y, w, h, 19);
-  ctx.fillStyle = g;
-  ctx.fill();
-  slantTopEdgeC(ctx, x, y, w, 19);
-}
-
-function shadowPathC(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number): void {
-  ctx.save();
-  ctx.shadowColor = 'rgba(0,0,0,0.39)';
-  ctx.shadowBlur = 8;
-  ctx.shadowOffsetY = 5;
-  slantPathC(ctx, x, y, w, h, 19);
-  ctx.fillStyle = '#000000';
-  ctx.fill();
-  ctx.restore();
-}
-
-function slantTopEdgeC(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, s: number): void {
-  ctx.beginPath();
-  ctx.moveTo(x + s, y);
-  ctx.lineTo(x + w + s, y);
-  ctx.lineTo(x + w + s - 1, y + 2);
-  ctx.lineTo(x + s + 1, y + 2);
-  ctx.closePath();
-  ctx.fillStyle = 'rgba(255,255,255,0.25)';
-  ctx.fill();
-}
-
-/** Angle Steps, mirroring drawAngleSteps in ScorePainter.kt. */
-function drawAngleSteps(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasImageSource | null): void {
-  const p = m.palette;
-  // The receding back plate, shifted right so it peeps at the right end as
-  // it does at the start (FAISAL's pencil marks, 2026-12-09).
-  slantSegC(ctx, 74, 566, 1140, 88, shadeHex(p.bg, -0.03), shadeHex(p.bg, -0.03), shadeHex(p.bg, -0.03), false);
-  // Segment 1: the badge block.
-  slantSegC(ctx, 40, 584, 110, 84, shadeHex(m.team.colour, 0.13), m.team.colour, shadeHex(m.team.colour, -0.06), true);
-  if (logo) {
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(104, 618, 26, 0, Math.PI * 2);
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fill();
-    ctx.clip();
-    ctx.drawImage(logo, 104 - 26, 618 - 26, 52, 52);
-    ctx.restore();
-  } else {
-    ctx.fillStyle = m.team.text;
-    ctx.font = font(900, 24);
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(fitText(ctx, m.team.short.toUpperCase(), 62), 104, 619);
-    ctx.textBaseline = 'alphabetic';
-  }
-  ctx.fillStyle = m.team.text;
-  ctx.font = font(800, 14);
-  ctx.textAlign = 'center';
-  ctx.fillText(m.team.short.toUpperCase(), 104, 656);
-  ctx.textAlign = 'left';
-  // Segment 2: the score. The tight cascade (steps 4, 2, 2 and clean 6px
-  // gaps at every joint) matches drawAngleSteps in ScorePainter.kt.
-  if (m.event) {
-    ctx.save();
-    slantPathC(ctx, 156, 588, 311, 84, 19);
-    ctx.clip();
-    flipZoneC(ctx, 156, 588, 330, 84, m.event);
-    ctx.restore();
-    slantTopEdgeC(ctx, 156, 588, 311, 19);
-  } else {
-    slantSegC(ctx, 156, 588, 311, 84, shadeHex(p.panel, 0.11), shadeHex(p.panel, 0.04), p.panel, true);
-    ctx.font = font(800, 13);
-    ctx.fillStyle = p.muted;
-    ctx.fillText(fitText(ctx, m.team.name.toUpperCase(), 250), 188, 614);
-    ctx.font = font(900, 44);
-    ctx.fillStyle = p.text;
-    ctx.fillText(m.score, 188, 649);
-    const sw = ctx.measureText(m.score).width;
-    ctx.font = font(800, 17);
-    ctx.fillStyle = p.muted;
-    ctx.fillText(`${m.overs.split(' / ')[0]} ov`, 188 + sw + 9, 649);
-  }
-  // Segment 3: the batters.
-  slantSegC(ctx, 476, 591, 324, 84, shadeHex(p.bg, 0.07), p.bg, shadeHex(p.bg, -0.04), true);
-  battersC(ctx, m, 506, 621);
-  // Segment 4: the bowler, compact.
-  slantSegC(ctx, 812, 594, 411, 84, shadeHex(p.panel, 0.07), shadeHex(p.panel, 0.02), shadeHex(p.panel, -0.05), true);
-  const bowlerName = (m.bowler?.name ?? m.opponentName).toUpperCase();
-  const figures = m.bowler?.figures ?? '';
-  ctx.font = font(800, 10.5);
-  ctx.fillStyle = '#7898B2';
-  ctx.fillText('B O W L I N G', 842, 616);
-  ctx.font = font(800, 18);
-  ctx.fillStyle = p.text;
-  const shown = fitText(ctx, bowlerName, 190);
-  ctx.fillText(shown, 842, 640);
-  const nw = ctx.measureText(shown).width;
-  if (figures) {
-    ctx.font = font(800, 15);
-    ctx.fillStyle = p.accent;
-    ctx.fillText(figures, 842 + nw + 8, 640);
-  }
-  m.chips.slice(-6).forEach((c, i) => {
-    ballDiscC(ctx, c, 853 + i * 27, 659, 11, p);
-  });
-  // The fact chips and the side chips underneath.
-  const texts = (m.facts.length ? m.facts.map((f) => f.text) : m.strip.map((s) => s.text)).slice(0, 3);
-  let fx = 40;
-  for (const t of texts) {
-    if (!t) continue;
-    ctx.font = font(800, 13.5);
-    const w = ctx.measureText(t).width + 16;
-    rounded(ctx, fx, 690, w, 26, 4);
-    ctx.fillStyle = 'rgba(8,14,22,0.85)';
-    ctx.fill();
-    factC(ctx, t, fx + 8, 707, 13.5, '#E8EEF8', p.accent);
-    fx += w + 8;
-  }
-  sideChipsC(ctx, m, 688, 1240);
-}
 
 /** Designs 31–35 (2026-12-09): canvas mirrors of Waves / Versus / CardStack /
  * Equation / Proud in ScoreBar.tsx, same 1280×720 geometry. No fact-chips or
@@ -1835,21 +1467,30 @@ function bowlerLineC(ctx: CanvasRenderingContext2D, m: ScoreModel, x: number, ri
  * fills its box in its own colour. Returns the x after the last box. */
 function overBoxesC(ctx: CanvasRenderingContext2D, m: ScoreModel, x: number, y: number, size = 19): number {
   const p = m.palette;
-  const chips = m.chips.length > 8 ? m.chips.slice(-8) : m.chips;
+  const chips = m.chips;
   const slots = Math.max(6, chips.length);
-  const boxS = chips.length > 6 ? size - 3 : size;
+  // Every ball gets its box: past the designed eight the boxes (and gap)
+  // shrink to the eight-box span instead of dropping the first balls.
+  const gap = chips.length > 8 ? 2 : 5;
+  const boxS = chips.length > 8 ? (8 * (size - 3) + 7 * 5 - (chips.length - 1) * gap) / chips.length : chips.length > 6 ? size - 3 : size;
   let bx = x;
   for (let i = 0; i < slots; i++) {
     const c = chips[i];
     rounded(ctx, bx, y, boxS, boxS, 5);
     if (c) {
-      ctx.fillStyle = c.kind === 'four' ? p.four : c.kind === 'six' ? p.six : c.kind === 'wicket' ? p.wicket : c.kind === 'extra' ? p.accent : 'rgba(255,255,255,0.15)';
-      ctx.fill();
+      if (c.kind === 'empty') {
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = c.kind === 'four' ? p.four : c.kind === 'six' ? p.six : c.kind === 'wicket' ? p.wicket : c.kind === 'extra' ? p.accent : 'rgba(255,255,255,0.15)';
+        ctx.fill();
+      }
       ctx.fillStyle = c.kind === 'extra' ? readableOn(p.accent) : '#FFFFFF';
       ctx.font = font(900, Math.round(boxS * 0.52));
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(c.label, bx + boxS / 2, y + boxS / 2 + 1);
+      ctx.fillText(fitText(ctx, c.label, boxS), bx + boxS / 2, y + boxS / 2 + 1);
       ctx.textBaseline = 'alphabetic';
       ctx.textAlign = 'left';
     } else {
@@ -1857,7 +1498,7 @@ function overBoxesC(ctx: CanvasRenderingContext2D, m: ScoreModel, x: number, y: 
       ctx.strokeStyle = 'rgba(255,255,255,0.5)';
       ctx.stroke();
     }
-    bx += boxS + 5;
+    bx += boxS + gap;
   }
   return bx;
 }
@@ -1989,9 +1630,7 @@ function drawWaves(ctx: CanvasRenderingContext2D, m: ScoreModel, _logo?: CanvasI
   ctx.fillText('BOWLER', 960, 578);
   ctx.globalAlpha = 1;
   bowlerLineC(ctx, m, 960, 1224, 602, bowlInk, p.accent);
-  m.chips.slice(-6).forEach((c, i) => {
-    ballDiscC(ctx, c, 971 + i * 27, 630, 11, p);
-  });
+  ballRowC(ctx, m, 971, 630, 27, 11, p);
   ctx.restore();
 }
 
@@ -2077,138 +1716,6 @@ function drawVersus(ctx: CanvasRenderingContext2D, m: ScoreModel, _logo?: Canvas
   ctx.restore();
 }
 
-/** Card Stack, mirroring CardStack in ScoreBar.tsx. */
-function drawCardStack(ctx: CanvasRenderingContext2D, m: ScoreModel, _logo?: CanvasImageSource | null): void {
-  const p = m.palette;
-  const bat = broadcastColour(m.team.colour);
-  const ink = readableOn(bat);
-  // Row 1: the long card — teams left, the big score centred, the overs right.
-  ctx.save();
-  ctx.shadowColor = 'rgba(0,0,0,0.45)';
-  ctx.shadowBlur = 14;
-  ctx.shadowOffsetY = 4;
-  rounded(ctx, 40, 462, 1200, 58, 8);
-  ctx.fillStyle = bat;
-  ctx.fill();
-  ctx.restore();
-  ctx.textBaseline = 'alphabetic';
-  ctx.textAlign = 'left';
-  ctx.font = font(900, 18);
-  ctx.fillStyle = ink;
-  ctx.fillText(`${m.team.short.toUpperCase()} v ${m.opponent.toUpperCase()}`, 56, 497);
-  const total = m.overs.split(' / ')[1] ?? '';
-  ctx.font = font(900, 22);
-  const bareW = ctx.measureText(bareOvers(m)).width;
-  ctx.font = font(700, 15);
-  const totalW = total ? ctx.measureText(` / ${total}`).width : 0;
-  let ox = 1224 - bareW - totalW;
-  ctx.font = font(900, 22);
-  ctx.fillText(bareOvers(m), ox, 497);
-  if (total) {
-    ctx.font = font(700, 15);
-    ctx.globalAlpha = 0.65;
-    ctx.fillText(` / ${total}`, ox + bareW, 497);
-    ctx.globalAlpha = 1;
-  }
-  if (m.event) {
-    // The flip rides on a flip-colour rounded rect over the score area only —
-    // the teams and overs stay visible, as in the RN bar.
-    ctx.font = font(900, 36, true);
-    const wordW = ctx.measureText(m.event.label).width;
-    const rw = wordW + 48;
-    rounded(ctx, 640 - rw / 2, 469, rw, 44, 8);
-    ctx.fillStyle = m.event.colour;
-    ctx.fill();
-    ctx.fillStyle = readableOn(m.event.colour);
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(m.event.label, 640, 492);
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'alphabetic';
-  } else {
-    ctx.font = font(900, 36);
-    ctx.fillStyle = ink;
-    ctx.textAlign = 'center';
-    ctx.fillText(slashScore(m), 640, 497);
-    ctx.textAlign = 'left';
-  }
-  // Row 2: the two batter cards and the bowler card, with 6px gaps.
-  const cardXs = [40, 411, 782];
-  const cardWs = [365, 365, 458];
-  cardXs.forEach((cx, i) => {
-    ctx.save();
-    ctx.shadowColor = 'rgba(0,0,0,0.35)';
-    ctx.shadowBlur = 10;
-    ctx.shadowOffsetY = 3;
-    rounded(ctx, cx, 526, cardWs[i] ?? 0, 62, 8);
-    ctx.fillStyle = bat;
-    ctx.fill();
-    ctx.restore();
-  });
-  m.batters.forEach((b, i) => {
-    const cx = cardXs[i] ?? 40;
-    const cw = cardWs[i] ?? 365;
-    batterRowC(ctx, b, cx + 14, cx + cw - 14, 556, ink, p.accent, 18, 20, 14, false, true);
-    ctx.font = font(700, 11);
-    ctx.fillStyle = ink;
-    ctx.globalAlpha = 0.65;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'alphabetic';
-    ctx.fillText(b.onStrike ? 'ON STRIKE' : 'BATTER', cx + 14, 578);
-    ctx.globalAlpha = 1;
-  });
-  ctx.font = font(700, 11);
-  ctx.fillStyle = ink;
-  ctx.globalAlpha = 0.65;
-  ctx.fillText('BOWLING', 796, 548);
-  ctx.globalAlpha = 1;
-  bowlerLineC(ctx, m, 796, 1226, 572, ink, p.accent, 18, 17);
-  // Row 3: THIS OVER, in a card aligned under the bowler card. The label and
-  // the boxes share the row so the card fits its 40px height (the RN card
-  // stacks them; the canvas bar is shorter).
-  ctx.save();
-  ctx.shadowColor = 'rgba(0,0,0,0.35)';
-  ctx.shadowBlur = 10;
-  ctx.shadowOffsetY = 3;
-  rounded(ctx, 782, 594, 458, 40, 8);
-  ctx.fillStyle = bat;
-  ctx.fill();
-  ctx.restore();
-  ctx.font = font(700, 11);
-  ctx.fillStyle = ink;
-  ctx.globalAlpha = 0.65;
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'alphabetic';
-  ctx.fillText('THIS OVER', 796, 619);
-  ctx.globalAlpha = 1;
-  const labelW = ctx.measureText('THIS OVER').width;
-  overBoxesC(ctx, m, 796 + labelW + 14, 604, 18);
-  // Row 4: the centred dark RUN RATE strip.
-  {
-    const rrLabel = 'RUN RATE ';
-    const rrValue = m.crr ?? '—';
-    ctx.font = font(800, 13);
-    const labelW2 = ctx.measureText(rrLabel).width;
-    ctx.font = font(900, 16);
-    const valueW = ctx.measureText(rrValue).width;
-    const stripW = labelW2 + valueW + 40;
-    rounded(ctx, 640 - stripW / 2, 640, stripW, 30, 15);
-    ctx.fillStyle = p.bg;
-    ctx.fill();
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    let sx = 640 - stripW / 2 + 20;
-    ctx.font = font(800, 13);
-    ctx.fillStyle = p.muted;
-    ctx.fillText(rrLabel, sx, 656);
-    sx += labelW2;
-    ctx.font = font(900, 16);
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillText(rrValue, sx, 656);
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'alphabetic';
-  }
-}
 
 /** Equation, mirroring Equation in ScoreBar.tsx. */
 function drawEquation(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasImageSource | null): void {
@@ -2309,55 +1816,69 @@ function drawEquation(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: Canva
   ctx.globalAlpha = 0.65;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
-  ctx.fillText(fitText(ctx, (m.venue ?? m.title ?? '').toUpperCase(), 370), 710, 622);
+  ctx.fillText(fitText(ctx, (m.venue ?? m.title ?? '').toUpperCase(), 370), 710, 614);
   ctx.globalAlpha = 1;
+  // This over's six circles, like every other design (FAISAL, 2026-12-18).
+  ballRowC(ctx, m, 718, 634, 21, 8.5, p, 8);
   // The ringed discs at both edges, over the bar.
   ringDiscC(ctx, 94, 604, 27, m.team.colour, m.team.short, logo);
   ringDiscC(ctx, 1186, 604, 27, m.opponentColour, m.opponent);
   ctx.restore();
 }
 
-/** One Proud badge: a block taller than the bar, in the team's own colour —
- * the logo large on a white plate, the short name beneath; the short name
- * stands big where the logo would be. */
-function proudBadgeC(ctx: CanvasRenderingContext2D, x: number, colour: string, short: string, logo?: CanvasImageSource | null): void {
-  const ink = readableOn(colour);
+/** One end's crest medallion (PSL / Proud, FAISAL 2026-12-20: the old tall
+ * rectangular name/logo cards looked wrong): a round team-colour ring with
+ * a white inner disc carrying the logo large, or the short name ONCE, big,
+ * in the team colour — never repeated under itself. Mirrors CrestBadge in
+ * ScoreBar.tsx. */
+function crestBadgeC(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number, colour: string, short: string, logo?: CanvasImageSource | null): void {
   ctx.save();
   ctx.shadowColor = 'rgba(0,0,0,0.45)';
   ctx.shadowBlur = 14;
   ctx.shadowOffsetY = 4;
-  rounded(ctx, x, 550, 88, 108, 10);
-  ctx.fillStyle = colour;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  const grad = ctx.createLinearGradient(cx, cy - r, cx, cy + r);
+  grad.addColorStop(0, shadeHex(colour, 0.16));
+  grad.addColorStop(0.55, colour);
+  grad.addColorStop(1, shadeHex(colour, -0.14));
+  ctx.fillStyle = grad;
   ctx.fill();
   ctx.restore();
-  rounded(ctx, x, 550, 88, 108, 10);
+  ctx.beginPath();
+  ctx.arc(cx, cy, r - 1.5, 0, Math.PI * 2);
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+  ctx.stroke();
+  const inner = r * 0.78;
+  ctx.beginPath();
+  ctx.arc(cx, cy, inner, 0, Math.PI * 2);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fill();
   ctx.lineWidth = 1.5;
-  ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+  ctx.strokeStyle = shadeHex(colour, -0.2);
   ctx.stroke();
   if (logo) {
-    rounded(ctx, x + 12, 560, 64, 64, 8);
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fill();
     ctx.save();
-    rounded(ctx, x + 12, 560, 64, 64, 8);
+    ctx.beginPath();
+    ctx.arc(cx, cy, inner - 1, 0, Math.PI * 2);
     ctx.clip();
-    ctx.drawImage(logo, x + 12, 560, 64, 64);
+    const d = inner * 1.84;
+    ctx.drawImage(logo, cx - d / 2, cy - d / 2, d, d);
     ctx.restore();
   } else {
-    ctx.fillStyle = ink;
-    ctx.font = font(900, 26);
+    ctx.fillStyle = shadeHex(colour, -0.08);
+    ctx.font = font(900, r * 0.6);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(fitText(ctx, short.toUpperCase(), 76), x + 44, 592);
+    ctx.fillText(fitText(ctx, short.toUpperCase(), inner * 1.8), cx, cy + 1);
     ctx.textAlign = 'left';
     ctx.textBaseline = 'alphabetic';
   }
-  ctx.fillStyle = ink;
-  ctx.font = font(800, 13);
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'alphabetic';
-  ctx.fillText(fitText(ctx, short.toUpperCase(), 80), x + 44, 650);
-  ctx.textAlign = 'left';
+}
+
+function proudBadgeC(ctx: CanvasRenderingContext2D, x: number, colour: string, short: string, logo?: CanvasImageSource | null): void {
+  crestBadgeC(ctx, x + 48, 604, 48, colour, short, logo);
 }
 
 /** Proud, mirroring Proud in ScoreBar.tsx. */
@@ -2456,7 +1977,7 @@ function drawProud(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasIm
   ctx.restore();
   // The protruding badges last, over the bar (and over the band).
   proudBadgeC(ctx, 40, m.team.colour, m.team.short, logo);
-  proudBadgeC(ctx, 1152, m.opponentColour, m.opponent);
+  proudBadgeC(ctx, 1144, m.opponentColour, m.opponent);
 }
 
 const easeOut = (t: number) => 1 - (1 - t) ** 3;
@@ -2581,12 +2102,13 @@ function drawTvBug(ctx: CanvasRenderingContext2D, m: ScoreModel): void {
   }
   let cx = bx;
   // Every ball of the over, shrinking to fit before the bowling badge
-  // (slice(-6) silently dropped the over's first balls with extras).
+  // (a last-six slice silently dropped the over's first balls with extras).
   let chipSize = 30;
-  while (chipSize > 16 && chipsWidthC(ctx, m, chipSize) > x0 + w - 96 - bx) chipSize -= 2;
+  const chipGap = m.chips.length > 8 ? 2 : 6;
+  while (chipSize > 8 && chipsWidthC(ctx, m, chipSize, chipGap) > x0 + w - 96 - bx) chipSize -= 2;
   m.chips.forEach((c, i) => {
     const size = i === m.chips.length - 1 ? chipSize + 2 : chipSize;
-    cx += chip(ctx, c, cx, y0 + 44 - (size - 30) / 2, size) + 6;
+    cx += chip(ctx, c, cx, y0 + 44 - (size - 30) / 2, size) + chipGap;
   });
 
   badge(x0 + w - 46, m.opponentColour, m.opponent, 'BOWLING');
@@ -2622,7 +2144,6 @@ function drawPsl(ctx: CanvasRenderingContext2D, m: ScoreModel): void {
   const w = FRAME.w - 80;
   const badgeW = 104;
   const badgeUp = 16;
-  const badgeDown = 20;
   const spacerW = 78;
   const mainH = 74;
   const pillH = 40;
@@ -2706,9 +2227,10 @@ function drawPsl(ctx: CanvasRenderingContext2D, m: ScoreModel): void {
 
   // Batsmen: two dark pills hanging under the bar.
   const pillY = barTop + mainH - pillOverlap;
-  const pillW = (mainW - 8) / 2;
+  const pillX0 = mainX + 34;
+  const pillW = (mainX + mainW - pillX0 - 8) / 2;
   m.batters.slice(0, 2).forEach((b, i) => {
-    const px = mainX + i * (pillW + 8);
+    const px = pillX0 + i * (pillW + 8);
     rounded(ctx, px, pillY, pillW, pillH, pillH / 2);
     ctx.fillStyle = '#0A1230';
     ctx.fill();
@@ -2795,48 +2317,12 @@ function drawPsl(ctx: CanvasRenderingContext2D, m: ScoreModel): void {
   ctx.fillStyle = '#FFFFFF';
   ctx.font = font(800, 13);
   ctx.fillText('THIS OVER', navX + 14, row3Y + 19);
-  const chips = m.chips.length > 8 ? m.chips.slice(-8) : m.chips;
-  const slots = Math.max(6, chips.length);
-  const boxS = chips.length > 6 ? 18 : 21;
-  let bx = navX + 100;
-  for (let i = 0; i < slots; i++) {
-    const c = chips[i];
-    rounded(ctx, bx, row3Y + 4, boxS, boxS, 5);
-    if (c) {
-      ctx.fillStyle = c.kind === 'four' ? p.four : c.kind === 'six' ? p.six : c.kind === 'wicket' ? p.wicket : c.kind === 'extra' ? p.accent : 'rgba(255,255,255,0.15)';
-      ctx.fill();
-      ctx.fillStyle = c.kind === 'extra' ? readableOn(p.accent) : '#FFFFFF';
-      ctx.font = font(900, Math.round(boxS * 0.52));
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(c.label, bx + boxS / 2, row3Y + 4 + boxS / 2 + 1);
-      ctx.textBaseline = 'alphabetic';
-    } else {
-      ctx.lineWidth = 1.5;
-      ctx.strokeStyle = 'rgba(255,255,255,0.5)';
-      ctx.stroke();
-    }
-    bx += boxS + 5;
-  }
+  overBoxesC(ctx, m, navX + 100, row3Y + 4, 21);
 
-  // Badges last, over the joints: shields in each side's own colour, taller
-  // than the whole assembly, the short name standing big on them.
-  const badge = (x: number, colour: string, ink: string, short: string) => {
-    rounded(ctx, x, y0, badgeW, assemblyH + badgeUp + badgeDown, 11);
-    ctx.fillStyle = colour;
-    ctx.fill();
-    ctx.lineWidth = 1.5;
-    ctx.strokeStyle = 'rgba(255,255,255,0.4)';
-    ctx.stroke();
-    ctx.fillStyle = ink;
-    ctx.font = font(900, 30, true);
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(short.toUpperCase(), x + badgeW / 2, barTop + mainH / 2 + 1);
-    ctx.textBaseline = 'alphabetic';
-  };
-  badge(x0, teamColour, teamInk, m.team.short);
-  badge(x0 + w - badgeW, oppColour, readableOn(oppColour), m.opponent);
+  // Badges last, over the joints: crest medallions in each side's own
+  // colour, centred on the main bar and standing proud of it.
+  crestBadgeC(ctx, x0 + badgeW / 2, barTop + mainH / 2, badgeW / 2, teamColour, m.team.short);
+  crestBadgeC(ctx, x0 + w - badgeW / 2, barTop + mainH / 2, badgeW / 2, oppColour, m.opponent);
 }
 /**
  * Full-width sweep for FOUR / SIX / WICKET / FIFTY / HUNDRED. t runs 0 → 1 over its life: the
@@ -3075,8 +2561,7 @@ function drawNeumorph(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: Canva
   const bnw = ctx.measureText(bName).width;
   ctx.font = font(900, 18);
   const bfw = bFig ? ctx.measureText(bFig).width : 0;
-  const chips = m.chips.slice(-6);
-  const cw = chips.length ? chips.length * 22 - 3 : 0;
+  const cw = m.chips.length ? Math.min(m.chips.length, 6) * 22 - 3 : 0;
   const bw2 = 30 + lw + 10 + bnw + (bFig ? 9 + bfw : 0) + (cw ? 10 + cw : 0);
   const bx = 1234 - bw2;
   neuPillC(ctx, bx, 656, bw2, 36, p.bg);
@@ -3096,9 +2581,7 @@ function drawNeumorph(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: Canva
     ctx.fillText(bFig, btx, 680);
     btx += bfw;
   }
-  chips.forEach((c, i) => {
-    ballDiscC(ctx, c, btx + 10 + 9.5 + i * 22, 674, 9.5, p);
-  });
+  ballRowC(ctx, m, btx + 10 + 9.5, 674, 22, 9.5, p);
   // The chase banner on a raised accent pill.
   if (m.banner) {
     const banner = m.banner.toUpperCase();
@@ -3437,8 +2920,7 @@ function drawSkeuo(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasIm
   const bnw = ctx.measureText(bName).width;
   ctx.font = font(900, 17.5);
   const bfw = bFig ? ctx.measureText(bFig).width : 0;
-  const chips = m.chips.slice(-6);
-  const cw = chips.length ? chips.length * 21 - 2 : 0;
+  const cw = m.chips.length ? Math.min(m.chips.length, 6) * 21 - 2 : 0;
   const bw2 = 30 + lw + 10 + bnw + (bFig ? 9 + bfw : 0) + (cw ? 10 + cw : 0);
   const bx = 1234 - bw2;
   shadowRect(ctx, bx, 656, bw2, 38, 7, p.panel, 9, 4);
@@ -3463,9 +2945,7 @@ function drawSkeuo(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasIm
     ctx.fillText(bFig, btx, 681);
     btx += bfw;
   }
-  chips.forEach((c, i) => {
-    ballDiscC(ctx, c, btx + 10 + 9 + i * 21, 675, 9, p);
-  });
+  ballRowC(ctx, m, btx + 10 + 9, 675, 21, 9, p);
   // The chase banner on a brass pill in the tabs row.
   if (m.banner) {
     const banner = m.banner.toUpperCase();
@@ -3665,9 +3145,7 @@ function drawBrutal(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasI
     ctx.fillText(m.bowler.figures, 1218, 684);
     ctx.textAlign = 'left';
   }
-  m.chips.slice(-6).forEach((c, i) => {
-    ballDiscC(ctx, c, 757.5 + i * 20, 701, 8.5, p);
-  });
+  ballRowC(ctx, m, 757.5, 701, 20, 8.5, p);
 }
 
 /** A minimalist badge (canvas): a hairline ring in the team's colour, the
@@ -3773,14 +3251,13 @@ function drawSlim(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasIma
     ctx.fillText(`  ${m.bowler.figures}`, bx, 627);
     bx += ctx.measureText(`  ${m.bowler.figures}`).width;
   }
-  const slimChips = m.chips.slice(-6);
-  const slimStep = slimChips.length > 1 ? Math.min(19, Math.max(13, (1172 - bx - 20) / (slimChips.length - 1))) : 19;
-  slimChips.forEach((c, i) => {
-    ballDiscC(ctx, c, bx + 20 + i * slimStep, 619, Math.min(8, slimStep / 2 - 1), p);
+  const slimStep = m.chips.length > 1 ? Math.min(19, Math.max(4, (1172 - bx - 20) / (m.chips.length - 1))) : 19;
+  m.chips.forEach((c, i) => {
+    ballDiscC(ctx, c, bx + 20 + i * slimStep, 619, Math.max(2.5, Math.min(8, slimStep / 2 - 1)), p);
   });
   // The fielding side: name and a miniature ring — the name only when
   // the balls leave it room; the ring always stays.
-  if (bx + 20 + slimChips.length * slimStep < 1046) {
+  if (bx + 20 + m.chips.length * slimStep < 1046) {
     ctx.font = font(700, 13.5);
     ctx.fillStyle = p.text;
     ctx.textAlign = 'right';
@@ -3865,9 +3342,7 @@ function drawMaximal(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: Canvas
   ctx.fillRect(836, 552, 2, 52);
   ctx.globalAlpha = 1;
   bowlerC(ctx, m, 856, 552, p.muted, 10, 16.5, 15.5);
-  m.chips.slice(-6).forEach((c, i) => {
-    ballDiscC(ctx, c, 865 + i * 21, 606, 9, p);
-  });
+  ballRowC(ctx, m, 865, 606, 21, 9, p);
   // The opponent panel and disc.
   rounded(ctx, 990, 544, 190, 68, 12);
   ctx.fillStyle = oc;
@@ -4059,9 +3534,7 @@ function drawFlat3d(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasI
     ctx.fillStyle = p.accent;
     ctx.fillText(m.bowler.figures, 742 + bw2 + 10, 694);
   }
-  m.chips.slice(-6).forEach((c, i) => {
-    ballDiscC(ctx, c, 1020 + i * 20, 686, 8.5, p);
-  });
+  ballRowC(ctx, m, 1020, 686, 20, 8.5, p);
 }
 
 /** An isometric box (canvas): front face, lit top face, shaded right
@@ -4219,9 +3692,7 @@ function drawIsometric(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: Canv
     ctx.fillStyle = p.accent;
     ctx.fillText(m.bowler.figures, 742 + bw2 + 10, 694);
   }
-  m.chips.slice(-6).forEach((c, i) => {
-    ballDiscC(ctx, c, 1020 + i * 20, 686, 8.5, p);
-  });
+  ballRowC(ctx, m, 1020, 686, 20, 8.5, p);
 }
 
 /** A liquid cell (canvas): translucent glass, wet top edge. */
@@ -4386,9 +3857,7 @@ function drawLiquid(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasI
     ctx.fillStyle = '#4DE8FF';
     ctx.fillText(m.bowler.figures, 725 + bw2 + 10, 686);
   }
-  m.chips.slice(-6).forEach((c, i) => {
-    ballDiscC(ctx, c, 1020 + i * 20, 678, 8.5, p);
-  });
+  ballRowC(ctx, m, 1020, 678, 20, 8.5, p);
 }
 
 /** An organic cell (canvas): a sculpted pebble of leaf-green with a
@@ -4574,9 +4043,7 @@ function drawOrganic(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: Canvas
     ctx.fillStyle = ochre;
     ctx.fillText(m.bowler.figures, 725 + bw2 + 10, 686);
   }
-  m.chips.slice(-6).forEach((c, i) => {
-    ballDiscC(ctx, c, 1020 + i * 20, 678, 8.5, p);
-  });
+  ballRowC(ctx, m, 1020, 678, 20, 8.5, p);
 }
 
 /** The holographic spectrum (canvas). */
@@ -4765,9 +4232,7 @@ function drawHolographic(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: Ca
     ctx.fillStyle = cyan;
     ctx.fillText(m.bowler.figures, 725 + bw2 + 10, 686);
   }
-  m.chips.slice(-6).forEach((c, i) => {
-    ballDiscC(ctx, c, 1020 + i * 20, 678, 8.5, p);
-  });
+  ballRowC(ctx, m, 1020, 678, 20, 8.5, p);
 }
 
 /** A metallic plate (canvas): black glass rimmed in chrome. */
@@ -4951,9 +4416,7 @@ function drawMetallic3d(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: Can
     ctx.fillStyle = gold;
     ctx.fillText(m.bowler.figures, 725 + bw2 + 10, 686);
   }
-  m.chips.slice(-6).forEach((c, i) => {
-    ballDiscC(ctx, c, 1020 + i * 20, 678, 8.5, p);
-  });
+  ballRowC(ctx, m, 1020, 678, 20, 8.5, p);
 }
 
 /** A HUD panel (canvas): deep-space glass framed by targeting
@@ -5145,9 +4608,7 @@ function drawHud(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasImag
     ctx.fillStyle = cyan;
     ctx.fillText(m.bowler.figures, 725 + bw2 + 10, 686);
   }
-  m.chips.slice(-6).forEach((c, i) => {
-    ballDiscC(ctx, c, 1020 + i * 20, 678, 8.5, p);
-  });
+  ballRowC(ctx, m, 1020, 678, 20, 8.5, p);
 }
 
 /** A Material card (canvas): white, rounded, its own elevation
@@ -5293,9 +4754,7 @@ function drawMaterial(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: Canva
     ctx.fillStyle = surface;
     ctx.fillText(m.bowler.figures, 725 + bw2 + 10, 686);
   }
-  m.chips.slice(-6).forEach((c, i) => {
-    ballDiscC(ctx, c, 1020 + i * 20, 678, 8.5, p);
-  });
+  ballRowC(ctx, m, 1020, 678, 20, 8.5, p);
 }
 
 /** A deco panel (canvas): dark glass in a double gold frame. */
@@ -5509,9 +4968,7 @@ function drawArtDeco(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: Canvas
     ctx.fillStyle = gold;
     ctx.fillText(m.bowler.figures, 725 + bw2 + 10, 686);
   }
-  m.chips.slice(-6).forEach((c, i) => {
-    ballDiscC(ctx, c, 1020 + i * 20, 678, 8.5, p);
-  });
+  ballRowC(ctx, m, 1020, 678, 20, 8.5, p);
 }
 
 /** A vaporwave panel (canvas): dusk glass framed in neon. */
@@ -5673,9 +5130,7 @@ function drawVaporwave(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: Canv
     ctx.fillStyle = pink;
     ctx.fillText(m.bowler.figures, 725 + bw2 + 10, 686);
   }
-  m.chips.slice(-6).forEach((c, i) => {
-    ballDiscC(ctx, c, 1020 + i * 20, 678, 8.5, p);
-  });
+  ballRowC(ctx, m, 1020, 678, 20, 8.5, p);
 }
 
 /** A synthwave panel (canvas): deep violet glass, magenta edge. */
@@ -5862,9 +5317,7 @@ function drawSynthwave(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: Canv
     ctx.fillStyle = magenta;
     ctx.fillText(m.bowler.figures, 725 + bw2 + 10, 686);
   }
-  m.chips.slice(-6).forEach((c, i) => {
-    ballDiscC(ctx, c, 1020 + i * 20, 678, 8.5, p);
-  });
+  ballRowC(ctx, m, 1020, 678, 20, 8.5, p);
 }
 
 /** A neobrutalist block (canvas): a candy fill in a thick black
@@ -6002,9 +5455,7 @@ function drawNeobrutal(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: Canv
     ctx.font = font(900, 15.5);
     ctx.fillText(m.bowler.figures, 723 + bw2 + 10, 686);
   }
-  m.chips.slice(-6).forEach((c, i) => {
-    ballDiscC(ctx, c, 1020 + i * 20, 678, 8.5, p);
-  });
+  ballRowC(ctx, m, 1020, 678, 20, 8.5, p);
 }
 
 /** A glass-neon panel (canvas): barely-there glass, neon outline. */
@@ -6161,9 +5612,7 @@ function drawGlassNeon(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: Canv
     ctx.fillStyle = violet;
     ctx.fillText(m.bowler.figures, 725 + bw2 + 10, 686);
   }
-  m.chips.slice(-6).forEach((c, i) => {
-    ballDiscC(ctx, c, 1020 + i * 20, 678, 8.5, p);
-  });
+  ballRowC(ctx, m, 1020, 678, 20, 8.5, p);
 }
 
 /** An editorial panel (canvas): white paper in a black double rule. */
@@ -6320,9 +5769,7 @@ function drawEditorial(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: Canv
     ctx.font = font(900, 15.5);
     ctx.fillText(m.bowler.figures, 725 + bw2 + 10, 686);
   }
-  m.chips.slice(-6).forEach((c, i) => {
-    ballDiscC(ctx, c, 1020 + i * 20, 678, 8.5, p);
-  });
+  ballRowC(ctx, m, 1020, 678, 20, 8.5, p);
 }
 
 /** A retro broadcast block (canvas): a bold primary fill with a
@@ -6488,9 +5935,7 @@ function drawRetroBroadcast(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?:
     ctx.font = font(900, 15.5, true);
     ctx.fillText(m.bowler.figures, 725 + bw2 + 10, 686);
   }
-  m.chips.slice(-6).forEach((c, i) => {
-    ballDiscC(ctx, c, 1020 + i * 20, 678, 8.5, p);
-  });
+  ballRowC(ctx, m, 1020, 678, 20, 8.5, p);
 }
 
 /** A modern broadcast panel (canvas): charcoal glass with a lit top
@@ -6664,9 +6109,7 @@ function drawModernBroadcast(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?
     ctx.fillStyle = oc;
     ctx.fillText(m.bowler.figures, 725 + bw2 + 10, 686);
   }
-  m.chips.slice(-6).forEach((c, i) => {
-    ballDiscC(ctx, c, 1020 + i * 20, 678, 8.5, p);
-  });
+  ballRowC(ctx, m, 1020, 678, 20, 8.5, p);
 }
 
 /** An LED panel (canvas): near-black glass with a steel edge and
@@ -6844,9 +6287,7 @@ function drawLed(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasImag
     ctx.fillStyle = amber;
     ctx.fillText(m.bowler.figures, 725 + bw2 + 10, 686);
   }
-  m.chips.slice(-6).forEach((c, i) => {
-    ballDiscC(ctx, c, 1020 + i * 20, 678, 8.5, p);
-  });
+  ballRowC(ctx, m, 1020, 678, 20, 8.5, p);
 }
 
 /** An Arrow end-cap (canvas): a pointed hexagon in the team's
@@ -7069,172 +6510,7 @@ function drawArrow(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasIm
   ctx.textAlign = 'left';
 }
 
-/** A Cyberpunk end plate (canvas): a skewed parallelogram in the team
- * colour, ringed with neon, the badge at its centre. */
-function cyberPlateC(ctx: CanvasRenderingContext2D, x: number, y: number, colour: string, neon: string, short: string, logo?: CanvasImageSource | null): void {
-  ctx.beginPath();
-  ctx.moveTo(x + 12, y);
-  ctx.lineTo(x + 84, y);
-  ctx.lineTo(x + 72, y + 88);
-  ctx.lineTo(x, y + 88);
-  ctx.closePath();
-  ctx.fillStyle = colour;
-  ctx.fill();
-  ctx.lineWidth = 2;
-  ctx.strokeStyle = neon;
-  ctx.stroke();
-  disc3dC(ctx, x + 42, y + 44, 27, colour, short, logo);
-}
 
-/** Cyberpunk, mirroring drawCyberpunk in ScorePainter.kt. */
-function drawCyberpunk(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasImageSource | null): void {
-  const p = m.palette;
-  const tc = broadcastColour(m.team.colour);
-  const oc = broadcastColour(m.opponentColour);
-  const cyan = '#00F0FF';
-  const pink = '#FF2E88';
-  // The gunmetal bar with a neon cast glow.
-  ctx.save();
-  ctx.shadowColor = 'rgba(0,240,255,0.40)';
-  ctx.shadowBlur = 22;
-  ctx.shadowOffsetY = 6;
-  rounded(ctx, 46, 532, 1188, 176, 8);
-  ctx.fillStyle = p.bg;
-  ctx.fill();
-  ctx.restore();
-  rounded(ctx, 46, 532, 1188, 176, 8);
-  ctx.lineWidth = 1.5;
-  ctx.strokeStyle = 'rgba(0,240,255,0.5)';
-  ctx.stroke();
-  // Top row: plate | score | fact | fielding | plate.
-  cyberPlateC(ctx, 58, 544, tc, cyan, m.team.short, logo);
-  if (m.event) {
-    ctx.save();
-    rounded(ctx, 156, 544, 360, 88, 4);
-    ctx.clip();
-    flipZoneC(ctx, 156, 544, 360, 88, m.event);
-    ctx.restore();
-  } else {
-    ctx.fillStyle = '#16161F';
-    ctx.fillRect(156, 544, 360, 88);
-    ctx.fillStyle = cyan;
-    ctx.fillRect(156, 544, 2, 88);
-    ctx.font = font(900, 11);
-    ctx.fillText(fitText(ctx, m.team.name.toUpperCase(), 320), 172, 574);
-    ctx.save();
-    ctx.shadowColor = 'rgba(0,240,255,0.75)';
-    ctx.shadowBlur = 13;
-    ctx.font = font(900, 44);
-    ctx.fillStyle = '#FFFFFF';
-    const st = slashScore(m);
-    ctx.fillText(st, 172, 616);
-    ctx.restore();
-    const sw = ctx.measureText(st).width;
-    ctx.font = font(800, 13.5);
-    ctx.fillStyle = pink;
-    ctx.fillText(`${m.overs.split(' / ')[0]} OV`, 172 + sw + 8, 616);
-    ctx.save();
-    ctx.shadowColor = pink;
-    ctx.shadowBlur = 6;
-    ctx.fillStyle = pink;
-    ctx.fillRect(172, 624, 300, 2.5);
-    ctx.restore();
-  }
-  // The neon fact cell.
-  const chase = m.target != null && !!m.banner;
-  ctx.fillStyle = '#101018';
-  ctx.fillRect(532, 544, 320, 88);
-  ctx.lineWidth = 1;
-  ctx.strokeStyle = chase ? 'rgba(255,46,136,0.55)' : 'rgba(0,240,255,0.4)';
-  ctx.strokeRect(532, 544, 320, 88);
-  {
-    let label: string;
-    let value: string;
-    let sub: string | null = null;
-    const rrrF = m.facts.find((f) => f.key === 'rrr');
-    if (chase) {
-      label = `TARGET ${m.target}`;
-      value = m.banner!.toUpperCase();
-      sub = rrrF ? `RRR ${rrrF.value}` : null;
-    } else {
-      const rf = rotFactC(m);
-      if (rf) {
-        label = rf.label.toUpperCase();
-        value = rf.value.toUpperCase();
-      } else if (m.strip.length) {
-        label = 'LIVE';
-        value = (m.strip[0]?.text ?? '').toUpperCase();
-      } else {
-        label = 'MATCH';
-        value = `${m.team.short.toUpperCase()} v ${m.opponent.toUpperCase()}`;
-      }
-    }
-    ctx.font = font(900, 10.5);
-    ctx.fillStyle = chase ? pink : cyan;
-    ctx.fillText(fitText(ctx, label, 170), 548, 574);
-    if (sub) {
-      ctx.font = font(800, 10.5);
-      ctx.fillStyle = pink;
-      ctx.fillText(fitText(ctx, sub, 110), 548 + ctx.measureText(fitText(ctx, label, 170)).width + 10, 574);
-    }
-    let vs = 36;
-    ctx.font = font(900, vs);
-    while (vs > 17 && ctx.measureText(value).width > 288) {
-      vs -= 1.5;
-      ctx.font = font(900, vs);
-    }
-    ctx.save();
-    ctx.shadowColor = chase ? 'rgba(255,46,136,0.65)' : 'rgba(0,240,255,0.6)';
-    ctx.shadowBlur = 11;
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillText(fitText(ctx, value, 288), 548, 616);
-    ctx.restore();
-  }
-  ctx.font = font(900, 14);
-  ctx.fillStyle = '#FFFFFF';
-  ctx.fillText(fitText(ctx, m.opponentName.toUpperCase(), 150), 868, 584);
-  ctx.font = font(700, 11.5);
-  ctx.fillStyle = p.muted;
-  ctx.fillText(m.opponentScore != null ? `${m.opponentScore} (${m.opponentOvers ?? ''})` : 'YET TO BAT', 868, 606);
-  cyberPlateC(ctx, 1056, 544, oc, pink, m.opponent);
-  // The neon divider and the bottom row.
-  ctx.fillStyle = 'rgba(0,240,255,0.30)';
-  ctx.fillRect(58, 643, 1164, 1);
-  m.batters.forEach((b, i) => {
-    const y = 676 + i * 23;
-    ctx.font = font(b.onStrike ? 900 : 600, 15.5);
-    ctx.fillStyle = '#FFFFFF';
-    const nm = b.name.toUpperCase() + (b.onStrike ? ' *' : '');
-    ctx.fillText(fitText(ctx, nm, 380), 62, y);
-    ctx.font = font(600, 12);
-    ctx.fillStyle = p.muted;
-    ctx.textAlign = 'right';
-    ctx.fillText(`(${b.balls})`, 690, y);
-    const bw = ctx.measureText(`(${b.balls})`).width;
-    ctx.font = font(900, 16.5);
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillText(String(b.runs), 690 - bw - 8, y);
-    ctx.textAlign = 'left';
-  });
-  ctx.fillStyle = 'rgba(255,46,136,0.35)';
-  ctx.fillRect(706, 656, 1, 40);
-  ctx.font = font(900, 8.5);
-  ctx.fillStyle = pink;
-  ctx.fillText('BOWLING', 722, 666);
-  ctx.font = font(800, 15.5);
-  ctx.fillStyle = '#FFFFFF';
-  const bn = (m.bowler?.name ?? m.opponentName).toUpperCase();
-  ctx.fillText(fitText(ctx, bn, 300), 722, 690);
-  if (m.bowler) {
-    const bw2 = ctx.measureText(fitText(ctx, bn, 300)).width;
-    ctx.font = font(900, 14.5);
-    ctx.fillStyle = cyan;
-    ctx.fillText(m.bowler.figures, 722 + bw2 + 10, 690);
-  }
-  m.chips.slice(-6).forEach((c, i) => {
-    ballDiscC(ctx, c, 1080 + i * 20, 678, 8.5, p);
-  });
-}
 
 /** A Memphis block (canvas): solid black twin offset down-right, the
  * colour block with a black edge on top. */
@@ -7395,139 +6671,9 @@ function drawMemphis(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: Canvas
     ctx.fillStyle = '#FF5964';
     ctx.fillText(m.bowler.figures, 727 + bw2 + 10, 684);
   }
-  m.chips.slice(-6).forEach((c, i) => {
-    ballDiscC(ctx, c, 1020 + i * 20, 676, 8.5, p);
-  });
+  ballRowC(ctx, m, 1020, 676, 20, 8.5, p);
 }
 
-/** Swiss Style, mirroring drawSwiss in ScorePainter.kt. */
-function drawSwiss(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasImageSource | null): void {
-  const hair = 'rgba(17,17,17,0.16)';
-  // The grey backing plate, offset down-right; the white slab raised on it.
-  rounded(ctx, 52, 549, 1188, 150, 3);
-  ctx.fillStyle = '#D8D8D2';
-  ctx.fill();
-  shadowRect(ctx, 46, 542, 1188, 150, 3, '#FFFFFF', 16, 8);
-  // Top row: badge frame | score | fact | fielding.
-  ctx.strokeStyle = hair;
-  ctx.lineWidth = 1;
-  ctx.strokeRect(62, 566, 64, 64);
-  disc3dC(ctx, 94, 598, 27, m.team.colour, m.team.short, logo);
-  ctx.fillStyle = hair;
-  ctx.fillRect(140, 554, 1, 88);
-  if (m.event) {
-    ctx.save();
-    rounded(ctx, 156, 554, 330, 88, 2);
-    ctx.clip();
-    flipZoneC(ctx, 156, 554, 330, 88, m.event);
-    ctx.restore();
-  } else {
-    ctx.font = font(800, 11.5);
-    ctx.fillStyle = '#111111';
-    ctx.fillText(fitText(ctx, m.team.name.toUpperCase(), 300), 156, 574);
-    ctx.font = font(900, 44);
-    const st = slashScore(m);
-    ctx.fillText(st, 156, 616);
-    const sw = ctx.measureText(st).width;
-    ctx.font = font(700, 13.5);
-    ctx.fillStyle = '#5A5A5A';
-    ctx.fillText(`${m.overs.split(' / ')[0]} OV`, 156 + sw + 8, 616);
-    ctx.fillStyle = '#E30613';
-    ctx.fillRect(156, 624, 300, 4);
-  }
-  ctx.fillStyle = hair;
-  ctx.fillRect(502, 554, 1, 88);
-  // The fact block: red label line, the value in big black type.
-  {
-    let label: string;
-    let value: string;
-    let sub: string | null = null;
-    const rrrF = m.facts.find((f) => f.key === 'rrr');
-    if (m.target != null && m.banner) {
-      label = `TARGET ${m.target}`;
-      value = m.banner.toUpperCase();
-      sub = rrrF ? `RRR ${rrrF.value}` : null;
-    } else if (m.facts.length) {
-      const f0 = rotFactC(m)!;
-      label = f0.label.toUpperCase();
-      value = f0.value.toUpperCase();
-    } else if (m.strip.length) {
-      label = 'LIVE';
-      value = (m.strip[0]?.text ?? '').toUpperCase();
-    } else {
-      label = 'MATCH';
-      value = `${m.team.short.toUpperCase()} v ${m.opponent.toUpperCase()}`;
-    }
-    ctx.font = font(900, 10.5);
-    ctx.fillStyle = '#E30613';
-    let lx = 518;
-    ctx.fillText(fitText(ctx, label, 170), lx, 574);
-    lx += ctx.measureText(fitText(ctx, label, 170)).width + 10;
-    if (sub) {
-      ctx.font = font(800, 10.5);
-      ctx.fillText(fitText(ctx, sub, 110), lx, 574);
-      lx += ctx.measureText(fitText(ctx, sub, 110)).width + 10;
-    }
-    if (m.title) {
-      ctx.font = font(700, 10.5);
-      ctx.fillStyle = '#5A5A5A';
-      ctx.fillText(fitText(ctx, m.title.toUpperCase(), 130), lx, 574);
-    }
-    let vs = 36;
-    ctx.font = font(900, vs);
-    while (vs > 17 && ctx.measureText(value).width > 320) {
-      vs -= 1.5;
-      ctx.font = font(900, vs);
-    }
-    ctx.fillStyle = '#111111';
-    ctx.fillText(fitText(ctx, value, 320), 518, 616);
-  }
-  ctx.fillStyle = hair;
-  ctx.fillRect(862, 554, 1, 88);
-  ctx.textAlign = 'right';
-  ctx.font = font(900, 13);
-  ctx.fillStyle = '#111111';
-  ctx.fillText(fitText(ctx, m.opponentName.toUpperCase(), 130), 1150, 588);
-  ctx.font = font(700, 11.5);
-  ctx.fillStyle = '#5A5A5A';
-  ctx.fillText(m.opponentScore != null ? `${m.opponentScore} (${m.opponentOvers ?? ''})` : 'YET TO BAT', 1150, 608);
-  ctx.textAlign = 'left';
-  ctx.strokeStyle = hair;
-  ctx.strokeRect(1162, 570, 56, 56);
-  disc3dC(ctx, 1190, 598, 24, m.opponentColour, m.opponent);
-  // The rule between the rows.
-  ctx.fillStyle = hair;
-  ctx.fillRect(62, 648, 1156, 1);
-  // Bottom row: batters | bowler, black grotesque type.
-  m.batters.forEach((b, i) => {
-    const y = 670 + i * 20;
-    ctx.font = font(b.onStrike ? 900 : 600, 15.5);
-    ctx.fillStyle = '#111111';
-    const nm = b.name.toUpperCase() + (b.onStrike ? ' *' : '');
-    ctx.fillText(fitText(ctx, nm, 300), 62, y);
-    const nw = ctx.measureText(fitText(ctx, nm, 300)).width;
-    ctx.font = font(900, 16.5);
-    ctx.fillText(String(b.runs), 62 + nw + 10, y);
-    const rw = ctx.measureText(String(b.runs)).width;
-    ctx.font = font(600, 12);
-    ctx.fillStyle = '#5A5A5A';
-    ctx.fillText(`(${b.balls})`, 62 + nw + 10 + rw + 6, y);
-  });
-  ctx.fillStyle = hair;
-  ctx.fillRect(700, 656, 1, 30);
-  ctx.font = font(900, 8.5);
-  ctx.fillStyle = '#E30613';
-  ctx.fillText('B O W L I N G', 716, 666);
-  ctx.font = font(800, 15.5);
-  ctx.fillStyle = '#111111';
-  const bn = (m.bowler?.name ?? m.opponentName).toUpperCase();
-  ctx.fillText(fitText(ctx, bn, 300), 716, 688);
-  if (m.bowler) {
-    const bw = ctx.measureText(fitText(ctx, bn, 300)).width;
-    ctx.font = font(900, 14.5);
-    ctx.fillText(m.bowler.figures, 716 + bw + 10, 688);
-  }
-}
 
 /** Bento Grid, mirroring drawBento in ScorePainter.kt. */
 function drawBento(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasImageSource | null): void {
@@ -7644,9 +6790,7 @@ function drawBento(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasIm
     ctx.fillText(m.bowler.figures, 1212, 679);
     ctx.textAlign = 'left';
   }
-  m.chips.slice(-6).forEach((c, i) => {
-    ballDiscC(ctx, c, 774 + i * 20, 692, 8, p);
-  });
+  ballRowC(ctx, m, 774, 692, 20, 8, p);
 }
 
 /** A Y2K badge (canvas): the logo or initials in a chrome ring. */
@@ -7766,9 +6910,7 @@ function drawY2k(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasImag
     ctx.fillStyle = p.accent;
     ctx.fillText(m.bowler.figures, 846, 610);
   }
-  m.chips.slice(-6).forEach((c, i) => {
-    ballDiscC(ctx, c, 970 + i * 19, 602, 8, p);
-  });
+  ballRowC(ctx, m, 970, 602, 19, 8, p);
   rounded(ctx, 1058, 552, 104, 74, 10);
   ctx.fillStyle = oc;
   ctx.fill();
@@ -7795,144 +6937,7 @@ function drawY2k(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasImag
   }
 }
 
-/** A retro-future badge (canvas): the logo or initials inside a double
- * ring — cream outside, teal inside. */
-function retroDiscC(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number, colour: string, short: string, logo?: CanvasImageSource | null): void {
-  ctx.beginPath();
-  ctx.arc(cx, cy, r, 0, Math.PI * 2);
-  ctx.fillStyle = colour;
-  ctx.fill();
-  ctx.lineWidth = 3;
-  ctx.strokeStyle = '#FFF6E5';
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(cx, cy, r - 5.5, 0, Math.PI * 2);
-  ctx.lineWidth = 2;
-  ctx.strokeStyle = '#1B4A47';
-  ctx.stroke();
-  const ir = r - 9;
-  if (logo) {
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(cx, cy, ir, 0, Math.PI * 2);
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fill();
-    ctx.clip();
-    ctx.drawImage(logo, cx - ir, cy - ir, ir * 2, ir * 2);
-    ctx.restore();
-  } else {
-    ctx.fillStyle = readableOn(colour);
-    ctx.font = font(900, ir * 0.66);
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(fitText(ctx, short.toUpperCase(), ir * 1.75), cx, cy + 1);
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'alphabetic';
-  }
-}
 
-/** Retrofuturism, mirroring drawRetroFuture in ScorePainter.kt. */
-function drawRetroFuture(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasImageSource | null): void {
-  const p = m.palette;
-  // The teal capsule with its cream pinstripes.
-  ctx.save();
-  ctx.shadowColor = 'rgba(0,0,0,0.4)';
-  ctx.shadowBlur = 13;
-  ctx.shadowOffsetY = 7;
-  const g = ctx.createLinearGradient(0, 536, 0, 628);
-  g.addColorStop(0, p.panel);
-  g.addColorStop(1, p.bg);
-  rounded(ctx, 40, 536, 1200, 92, 46);
-  ctx.fillStyle = g;
-  ctx.fill();
-  ctx.restore();
-  ctx.fillStyle = 'rgba(255,246,229,0.5)';
-  ctx.fillRect(88, 545, 1104, 1.5);
-  ctx.fillRect(88, 618, 1104, 1.5);
-  retroDiscC(ctx, 112, 582, 33, m.team.colour, m.team.short, logo);
-  // The score zone; the flip fills it.
-  if (m.event) {
-    ctx.save();
-    rounded(ctx, 160, 550, 290, 64, 12);
-    ctx.clip();
-    flipZoneC(ctx, 160, 550, 290, 64, m.event);
-    ctx.restore();
-  } else {
-    ctx.font = font(800, 12);
-    ctx.fillStyle = '#FFF6E5';
-    ctx.fillText(fitText(ctx, m.team.name.toUpperCase(), 262), 168, 568);
-    ctx.save();
-    ctx.shadowColor = 'rgba(255,179,71,0.55)';
-    ctx.shadowBlur = 9;
-    ctx.font = font(900, 42);
-    ctx.fillStyle = '#FFB347';
-    ctx.fillText(slashScore(m), 166, 614);
-    ctx.restore();
-    const sw = ctx.measureText(slashScore(m)).width;
-    ctx.font = font(700, 13);
-    ctx.fillStyle = '#FFF6E5';
-    ctx.fillText(`${m.overs.split(' / ')[0]} OV`, 168 + sw + 9, 614);
-  }
-  // The digital window with the facts in amber.
-  rounded(ctx, 478, 556, 360, 52, 9);
-  ctx.fillStyle = '#0A2422';
-  ctx.fill();
-  wellLinesC(ctx, 478, 556, 360, 52, 9);
-  factLineC(ctx, m, 1, 494, 589, 16, '#FFB347', '#FFB347', 824);
-  // The fielding side and its badge.
-  ctx.font = font(800, 15);
-  ctx.fillStyle = p.text;
-  ctx.textAlign = 'right';
-  ctx.fillText(fitText(ctx, m.opponentName.toUpperCase(), 240), 1128, 578);
-  ctx.font = font(700, 12.5);
-  ctx.fillStyle = p.muted;
-  ctx.fillText(m.opponentScore != null ? `${m.opponentScore} (${m.opponentOvers ?? ''})` : 'YET TO BAT', 1128, 600);
-  ctx.textAlign = 'left';
-  retroDiscC(ctx, 1184, 582, 27, m.opponentColour, m.opponent);
-  // The curved strip underneath: batters on one line, the bowler after.
-  shadowRect(ctx, 40, 636, 1200, 58, 29, p.panel, 10, 4);
-  let tx = 70;
-  m.batters.forEach((b, i) => {
-    if (i > 0) {
-      ctx.font = font(600, 14.5);
-      ctx.fillStyle = p.muted;
-      ctx.fillText('  ·  ', tx, 672);
-      tx += ctx.measureText('  ·  ').width;
-    }
-    ctx.font = font(b.onStrike ? 800 : 600, 15.5);
-    ctx.fillStyle = b.onStrike ? p.text : p.muted;
-    ctx.fillText(b.name.toUpperCase(), tx, 672);
-    tx += ctx.measureText(b.name.toUpperCase()).width;
-    if (b.onStrike) {
-      ctx.fillStyle = p.accent;
-      ctx.fillText(' *', tx, 672);
-      tx += ctx.measureText(' *').width;
-    }
-    ctx.font = font(900, 16.5);
-    ctx.fillStyle = p.text;
-    ctx.fillText(` ${b.runs}`, tx, 672);
-    tx += ctx.measureText(` ${b.runs}`).width;
-    ctx.font = font(600, 13);
-    ctx.fillStyle = p.muted;
-    ctx.fillText(` (${b.balls})`, tx, 672);
-    tx += ctx.measureText(` (${b.balls})`).width;
-  });
-  let bx = tx + 34;
-  ctx.font = font(800, 15.5);
-  ctx.fillStyle = p.text;
-  const bname = fitText(ctx, (m.bowler?.name ?? m.opponentName).toUpperCase(), 200);
-  ctx.fillText(bname, bx, 672);
-  bx += ctx.measureText(bname).width;
-  if (m.bowler) {
-    ctx.font = font(900, 15.5);
-    ctx.fillStyle = p.accent;
-    ctx.fillText(`  ${m.bowler.figures}`, bx, 672);
-    bx += ctx.measureText(`  ${m.bowler.figures}`).width;
-  }
-  m.chips.slice(-6).forEach((c, i) => {
-    ballDiscC(ctx, c, bx + 16 + i * 20, 665, 8.5, p);
-  });
-}
 
 /* -------------------------------------------------------------------------------------------
  * The legacy set (designs 1–25, 2026-12-09 stream-parity fix): canvas mirrors of the
@@ -8097,10 +7102,10 @@ function bowlerLineLegacyC(
 }
 
 /** This over's chips right-aligned to end at rightX (top edge y). */
-function chipsWidthC(ctx: CanvasRenderingContext2D, m: ScoreModel, size: number): number {
+function chipsWidthC(ctx: CanvasRenderingContext2D, m: ScoreModel, size: number, gap = 5): number {
   if (!m.chips.length) return 0;
   ctx.font = font(900, size * 0.5);
-  return m.chips.reduce((a, c) => a + Math.max(size, ctx.measureText(c.label).width + size * 0.5), 0) + (m.chips.length - 1) * 5;
+  return m.chips.reduce((a, c) => a + Math.max(size, ctx.measureText(c.label).width + size * 0.5), 0) + (m.chips.length - 1) * gap;
 }
 
 function chipsRightC(ctx: CanvasRenderingContext2D, m: ScoreModel, rightX: number, y: number, size = 26, minX = 0): number {
@@ -8108,15 +7113,16 @@ function chipsRightC(ctx: CanvasRenderingContext2D, m: ScoreModel, rightX: numbe
   if (!chips.length) return rightX;
   // The row shrinks to its budget instead of marching left over the
   // bowler's name when an over stretches with extras.
+  const gap = chips.length > 8 ? 2 : 5;
   let eff = size;
-  while (eff > 14 && minX > 0 && chipsWidthC(ctx, m, eff) > rightX - minX) eff -= 2;
+  while (eff > 8 && minX > 0 && chipsWidthC(ctx, m, eff, gap) > rightX - minX) eff -= 2;
   ctx.font = font(900, eff * 0.5);
   const widths = chips.map((c) => Math.max(eff, ctx.measureText(c.label).width + eff * 0.5));
-  let x = rightX - widths.reduce((a, b) => a + b, 0) - (chips.length - 1) * 5;
+  let x = rightX - widths.reduce((a, b) => a + b, 0) - (chips.length - 1) * gap;
   const left = x;
   chips.forEach((c, i) => {
     chip(ctx, c, x, y + (size - eff) / 2, eff);
-    x += (widths[i] ?? eff) + 5;
+    x += (widths[i] ?? eff) + gap;
   });
   return left;
 }
@@ -8385,98 +7391,6 @@ function drawAngled(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasI
   if (hasStrip) stripLegacyC(ctx, m, 40, y0 + segH + 17, FRAME.w - 80);
 }
 
-/** Compact corner box (Clean White): a small card that leaves the picture clear —
- * a team-colour header, the play, and a facts footer. No separate strip. Mirrors Corner. */
-function drawCorner(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasImageSource | null): void {
-  const p = m.palette;
-  const cardW = 404;
-  const x0 = 40;
-  const footItems = m.facts.length
-    ? factWindowC(m, 2).map((f) => ({ text: f.text, hot: f.key === 'need' || f.urgent }))
-    : m.strip.map((s) => ({ text: s.text, hot: s.hot }));
-  const footH = footItems.length ? 36 : 0;
-  const bodyH = 188;
-  const cardH = 46 + bodyH + footH;
-  const y0 = FRAME.h - 28 - cardH;
-  const tc = broadcastColour(m.team.colour);
-
-  shadowRect(ctx, x0, y0, cardW, cardH, 16, p.bg, 16, 7);
-  // Header on the team colour.
-  ctx.save();
-  rounded(ctx, x0, y0, cardW, cardH, 16);
-  ctx.clip();
-  ctx.fillStyle = tc;
-  ctx.fillRect(x0, y0, cardW, 46);
-  ctx.fillStyle = 'rgba(0,0,0,0.18)';
-  ctx.fillRect(x0, y0 + 43.5, cardW, 2.5);
-  ctx.restore();
-  let hx = x0 + 16;
-  if (logo) {
-    legacyDiscC(ctx, hx + 17, y0 + 23, 17, tc, m.team.short, logo);
-    hx += 42;
-  }
-  ctx.fillStyle = readableOn(tc);
-  ctx.font = font(900, 19);
-  ctx.fillText(`${m.team.short.toUpperCase()} v ${m.opponent.toUpperCase()}`, hx, y0 + 30);
-  ctx.beginPath();
-  ctx.arc(x0 + cardW - 18, y0 + 23, 4.5, 0, Math.PI * 2);
-  ctx.fillStyle = readableOn(tc);
-  ctx.globalAlpha = 0.85;
-  ctx.fill();
-  ctx.globalAlpha = 1;
-
-  // The play.
-  const bodyY = y0 + 46;
-  const ev = m.event;
-  ctx.font = font(900, 40);
-  const scoreW = ctx.measureText(m.score).width;
-  if (ev) {
-    flipZoneC(ctx, x0 + 10, bodyY + 6, scoreW + 130, 48, ev);
-  } else {
-    ctx.fillStyle = p.text;
-    ctx.fillText(m.score, x0 + 16, bodyY + 46);
-    ctx.fillStyle = p.muted;
-    ctx.font = font(700, 17);
-    ctx.fillText(`${m.overs} OV`, x0 + 16 + scoreW + 10, bodyY + 46);
-  }
-  battersLegacyC(ctx, m, x0 + 16, cardW - 32, bodyY + 82, 19, 20, 15, 27);
-  if (m.bowler) {
-    ctx.font = font(700, 16);
-    ctx.fillStyle = p.muted;
-    const bn = m.bowler.name.toUpperCase();
-    ctx.fillText(bn, x0 + 16, bodyY + 82 + 27 + 22);
-    ctx.font = font(900, 16);
-    ctx.fillStyle = p.accent;
-    ctx.fillText(` ${m.bowler.figures}`, x0 + 16 + ctx.measureText(bn).width, bodyY + 82 + 27 + 22);
-  }
-  let cx = x0 + 16;
-  m.chips.forEach((c) => {
-    cx += chip(ctx, c, cx, bodyY + bodyH - 40, 26) + 5;
-  });
-
-  // The facts footer on the panel.
-  if (footH) {
-    ctx.save();
-    rounded(ctx, x0, y0, cardW, cardH, 16);
-    ctx.clip();
-    ctx.fillStyle = p.panel;
-    ctx.fillRect(x0, y0 + cardH - footH, cardW, footH);
-    ctx.restore();
-    ctx.save();
-    rounded(ctx, x0, y0, cardW, cardH, 16);
-    ctx.clip();
-    let fx = x0 + 16;
-    ctx.font = font(800, 15);
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'alphabetic';
-    for (const s of footItems) {
-      ctx.fillStyle = s.hot ? p.accent : p.text;
-      ctx.fillText(s.text, fx, y0 + cardH - 13);
-      fx += ctx.measureText(s.text).width + 14;
-    }
-    ctx.restore();
-  }
-}
 
 /** Frosted glass (Glass / Frost): one soft translucent bar with a thin light edge —
  * badge, score, batters, bowler + over between hairline dividers, the strip
@@ -8606,133 +7520,7 @@ function drawSplit(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasIm
   if (hasStrip) stripLegacyC(ctx, m, 40, y0 + barH + 6, FRAME.w - 80);
 }
 
-/** Stack: an upright card in the corner, one fact per line, the picture left clear.
- * No separate strip — the fact closes the card. Mirrors Stack. */
-function drawStack(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasImageSource | null): void {
-  const p = m.palette;
-  const cardW = 420;
-  const x0 = 40;
-  const headerH = 74;
-  const bandH = 68;
-  const lowerH = 106;
-  const cardH = headerH + bandH + lowerH;
-  const y0 = FRAME.h - 28 - cardH;
-  const tc = broadcastColour(m.team.colour);
-  shadowRect(ctx, x0, y0, cardW, cardH, 16, p.bg, 12, 6);
-  ctx.save();
-  rounded(ctx, x0, y0, cardW, cardH, 16);
-  ctx.clip();
-  ctx.fillStyle = tc;
-  ctx.fillRect(x0, y0, 8, cardH);
-  ctx.fillStyle = p.panel;
-  ctx.fillRect(x0, y0 + headerH, cardW, bandH);
-  ctx.restore();
 
-  let hx = x0 + 18;
-  if (logo) {
-    legacyDiscC(ctx, hx + 22, y0 + 37, 22, tc, m.team.short, logo);
-    hx += 52;
-  }
-  ctx.fillStyle = p.muted;
-  ctx.font = font(800, 17);
-  const shortText = m.team.short.toUpperCase();
-  ctx.fillText(shortText, hx, y0 + 42);
-  const shortW = ctx.measureText(shortText).width;
-  const ev = m.event;
-  ctx.font = font(900, 48);
-  const scoreW = ctx.measureText(m.score).width;
-  if (ev) {
-    flipZoneC(ctx, hx + shortW + 6, y0 + 34, scoreW + 96, 38, ev);
-  } else {
-    ctx.fillStyle = p.text;
-    ctx.font = font(900, 48);
-    ctx.fillText(m.score, hx + shortW + 10, y0 + 58);
-    ctx.fillStyle = p.accent;
-    ctx.font = font(800, 18);
-    ctx.fillText(m.overs, hx + shortW + 10 + scoreW + 10, y0 + 58);
-  }
-  battersLegacyC(ctx, m, x0 + 18, cardW - 36, y0 + headerH + 30, 20, 21, 16, 29);
-  bowlerLineLegacyC(ctx, m, x0 + 18, y0 + headerH + bandH + 32, 17);
-  let cx = x0 + 18;
-  m.chips.forEach((c) => {
-    cx += chip(ctx, c, cx, y0 + headerH + bandH + 44, 26) + 5;
-  });
-  const fact = factWindowC(m, 1)[0];
-  const factText = fact ? fact.text : m.strip.map((s) => s.text).join('  ·  ');
-  if (factText) {
-    ctx.font = font(700, 15);
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'alphabetic';
-    ctx.fillStyle = fact && (fact.key === 'need' || fact.urgent) ? p.accent : p.muted;
-    ctx.fillText(fitText(ctx, factText, cardW - 36), x0 + 18, y0 + cardH - 12);
-  }
-}
-
-/** Minimal: one quiet pill on a soft shade; the video stays the hero. No strip. */
-function drawMinimal(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasImageSource | null): void {
-  const p = m.palette;
-  const pillH = 66;
-  const y0 = FRAME.h - 28 - pillH;
-  const tc = broadcastColour(m.team.colour);
-  // Measure first: the pill hugs its content.
-  ctx.font = font(900, 36);
-  const headW = ctx.measureText(`${m.team.short.toUpperCase()} ${m.score}`).width;
-  ctx.font = font(700, 20);
-  const oversW = ctx.measureText(` (${m.overs.split(' ')[0]})`).width;
-  const striker = m.batters.find((b) => b.onStrike);
-  ctx.font = font(700, 23);
-  const strikerText = striker ? `${striker.name.toUpperCase()} ${striker.runs}*` : '';
-  const strikerW = striker ? ctx.measureText(strikerText).width : 0;
-  const lastChips = m.chips.slice(-3);
-  ctx.font = font(900, 13);
-  const chipsW = lastChips.reduce((a, c) => a + Math.max(26, ctx.measureText(c.label).width + 13), 0) + Math.max(0, lastChips.length - 1) * 5;
-  const logoW = logo ? 42 : 13;
-  const pillW = 24 + logoW + 16 + headW + oversW + (striker ? 18 + strikerW : 0) + (lastChips.length ? 16 + chipsW : 0) + 24;
-  shadowRect(ctx, 40, y0, pillW, pillH, pillH / 2, p.bg, 16, 7);
-  ctx.fillStyle = 'rgba(255,255,255,0.35)';
-  ctx.fillRect(40 + 24, y0, pillW - 48, 1.5);
-  ctx.fillStyle = 'rgba(0,0,0,0.18)';
-  ctx.fillRect(40 + 24, y0 + pillH - 2, pillW - 48, 2);
-
-  let tx = 40 + 24;
-  if (logo) {
-    legacyDiscC(ctx, tx + 21, y0 + pillH / 2, 21, tc, m.team.short, logo);
-    tx += 42;
-  } else {
-    ctx.beginPath();
-    ctx.arc(tx + 6.5, y0 + pillH / 2, 6.5, 0, Math.PI * 2);
-    ctx.fillStyle = tc;
-    ctx.fill();
-    tx += 13;
-  }
-  tx += 16;
-  const ev = m.event;
-  if (ev) {
-    flipZoneC(ctx, tx - 6, y0 + 8, headW + oversW + 12, pillH - 16, ev);
-  } else {
-    ctx.font = font(900, 36);
-    ctx.fillStyle = p.text;
-    const head = `${m.team.short.toUpperCase()} ${m.score}`;
-    ctx.fillText(head, tx, y0 + 45);
-    ctx.font = font(700, 20);
-    ctx.fillStyle = p.muted;
-    ctx.fillText(` (${m.overs.split(' ')[0]})`, tx + headW, y0 + 45);
-  }
-  tx += headW + oversW;
-  if (striker) {
-    tx += 18;
-    ctx.font = font(700, 23);
-    ctx.fillStyle = p.text;
-    ctx.fillText(strikerText, tx, y0 + 43);
-    tx += strikerW;
-  }
-  if (lastChips.length) {
-    tx += 16;
-    lastChips.forEach((c) => {
-      tx += chip(ctx, c, tx, y0 + pillH / 2 - 13, 26) + 5;
-    });
-  }
-}
 
 /** Tab: a slim full-width strip with the score standing up from it like a folder tab,
  * the strip underneath. Mirrors Tab. */
@@ -9020,7 +7808,7 @@ function drawBlocks(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasI
   });
   tile(tx, overTileW, p.bg, 'THIS OVER', p.text);
   let chipSize = 26;
-  while (chipSize > 14 && chipsWidthC(ctx, m, chipSize) > overTileW - 28) chipSize -= 2;
+  while (chipSize > 8 && chipsWidthC(ctx, m, chipSize, m.chips.length > 8 ? 2 : 5) > overTileW - 28) chipSize -= 2;
   let cx = tx + 16;
   m.chips.forEach((c) => {
     cx += chip(ctx, c, cx, y0 + 40 + (26 - chipSize) / 2, chipSize) + 5;
@@ -9089,103 +7877,6 @@ function drawBadge(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasIm
   }
 }
 
-/** Score bug: a small centred bug, team v team with the score between, the
- * batters and this over on a line underneath. No strip. Mirrors Bug. */
-function drawBug(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasImageSource | null): void {
-  const p = m.palette;
-  const tc = broadcastColour(m.team.colour);
-  const oc = broadcastColour(m.opponentColour);
-  const topH = 66;
-  const lineH = 38;
-  const y0 = FRAME.h - 28 - topH - lineH;
-  // Measure the three cells.
-  ctx.font = font(900, 24);
-  const shortW = ctx.measureText(m.team.short.toUpperCase()).width;
-  const cell1W = 20 + (logo ? 48 : 0) + shortW + 20;
-  ctx.font = font(900, 40);
-  const scoreW = ctx.measureText(m.score).width;
-  const cell2W = scoreW + 44;
-  ctx.font = font(800, 21);
-  const vsW = ctx.measureText(`v ${m.opponent.toUpperCase()}`).width;
-  const cell3W = 20 + (m.opponentLogo ? 42 : 0) + vsW + 20;
-  const totalW = cell1W + cell2W + cell3W;
-  const x0 = (FRAME.w - totalW) / 2;
-  ctx.save();
-  ctx.shadowColor = 'rgba(0,0,0,0.35)';
-  ctx.shadowBlur = 12;
-  ctx.shadowOffsetY = 6;
-  rounded(ctx, x0, y0, totalW, topH, 13);
-  ctx.fillStyle = p.bg;
-  ctx.fill();
-  ctx.restore();
-  ctx.save();
-  rounded(ctx, x0, y0, totalW, topH, 13);
-  ctx.clip();
-  ctx.fillStyle = tc;
-  ctx.fillRect(x0, y0, cell1W, topH);
-  ctx.fillStyle = p.panel;
-  ctx.fillRect(x0 + cell1W + cell2W, y0, cell3W, topH);
-  ctx.fillStyle = 'rgba(255,255,255,0.28)';
-  ctx.fillRect(x0, y0, totalW, 2);
-  ctx.restore();
-  let tx = x0 + 20;
-  if (logo) {
-    legacyDiscC(ctx, tx + 19, y0 + topH / 2, 19, tc, m.team.short, logo);
-    tx += 48;
-  }
-  ctx.fillStyle = readableOn(tc);
-  ctx.font = font(900, 24);
-  ctx.fillText(m.team.short.toUpperCase(), tx, y0 + 42);
-  const ev = m.event;
-  if (ev) {
-    flipZoneC(ctx, x0 + cell1W + 3, y0 + 4, cell2W - 6, topH - 8, ev);
-  } else {
-    ctx.fillStyle = p.text;
-    ctx.font = font(900, 40);
-    ctx.textAlign = 'center';
-    ctx.fillText(m.score, x0 + cell1W + cell2W / 2, y0 + 41);
-    ctx.fillStyle = p.accent;
-    ctx.font = font(800, 15);
-    ctx.fillText(`${m.overs} OV`, x0 + cell1W + cell2W / 2, y0 + 59);
-    ctx.textAlign = 'left';
-  }
-  let ox = x0 + cell1W + cell2W + 20;
-  if (m.opponentLogo) {
-    // The canvas carries only the batting logo; the fielding badge is its
-    // colour disc with the short name, like the PSL canvas bar's far badge.
-    legacyDiscC(ctx, ox + 16, y0 + topH / 2, 16, oc, m.opponent, null);
-    ox += 42;
-  }
-  ctx.fillStyle = p.muted;
-  ctx.font = font(800, 21);
-  ctx.fillText(`v ${m.opponent.toUpperCase()}`, ox, y0 + 42);
-
-  // The line underneath: the batters inline, this over at the end.
-  ctx.font = font(800, 18);
-  const batSegs = m.batters.map((b) => `${b.name.toUpperCase()} ${b.runs}${b.onStrike ? '*' : ''}`);
-  const batW = batSegs.reduce((a, s) => a + ctx.measureText(s).width, 0) + Math.max(0, batSegs.length - 1) * 14;
-  const lastChips = m.chips.slice(-4);
-  ctx.font = font(900, 12);
-  const chipsW = lastChips.reduce((a, c) => a + Math.max(24, ctx.measureText(c.label).width + 12), 0) + Math.max(0, lastChips.length - 1) * 5;
-  const lineW = 18 + batW + (lastChips.length ? 14 + chipsW : 0) + 18;
-  const lineX = (FRAME.w - lineW) / 2;
-  ctx.globalAlpha = 0.95;
-  ctx.beginPath();
-  ctx.roundRect(lineX, y0 + topH, lineW, lineH, [0, 0, 10, 10]);
-  ctx.fillStyle = p.bg;
-  ctx.fill();
-  ctx.globalAlpha = 1;
-  let lx = lineX + 18;
-  m.batters.forEach((b, i) => {
-    ctx.font = font(b.onStrike ? 800 : 500, 18);
-    ctx.fillStyle = p.text;
-    ctx.fillText(batSegs[i] ?? '', lx, y0 + topH + 26);
-    lx += ctx.measureText(batSegs[i] ?? '').width + 14;
-  });
-  lastChips.forEach((c) => {
-    lx += chip(ctx, c, lx, y0 + topH + 7, 24) + 5;
-  });
-}
 
 /** Lower third: a light plate with a dark tag on top and a red edge, like a news
  * strap, the strip underneath. Mirrors LowerThird. */
@@ -9497,12 +8188,7 @@ function drawProBug(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasI
   ctx.font = font(900, 12);
   ctx.fillStyle = '#8FA3C4';
   ctx.fillText('THIS OVER', bowlX + 16, y0 + 70);
-  let cx = bowlX + 16 + labelW + 12 + 12;
-  const from = Math.max(0, m.chips.length - shown);
-  for (let i = from; i < m.chips.length; i++) {
-    ballDiscC(ctx, m.chips[i]!, cx, y0 + 66, 12, p);
-    cx += 30;
-  }
+  ballRowC(ctx, m, bowlX + 16 + labelW + 12 + 12, y0 + 66, 30, 12, p);
 
   // Fact chips underneath: the rotating facts, else the strip.
   const chipFacts = m.facts.length ? factWindowC(m, 3).map((f) => f.text) : m.strip.slice(0, 3).map((s) => s.text);
@@ -9592,12 +8278,7 @@ function drawGlassLeague(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: Ca
     ctx.fillStyle = accent;
     ctx.fillText(figures, bowlX, top + 55);
   }
-  let bcx = bowlX + 13;
-  const bfrom = Math.max(0, m.chips.length - shown);
-  for (let i = bfrom; i < m.chips.length; i++) {
-    ballDiscC(ctx, m.chips[i]!, bcx, top + 80, 13, p);
-    bcx += 32;
-  }
+  ballRowC(ctx, m, bowlX + 13, top + 80, 32, 13, p);
 
   // Fielding side, right-aligned against its disc.
   const oppState = m.opponentScore ? `${m.opponentScore} (${m.opponentOvers ?? ''})` : 'YET TO BAT';
@@ -9751,12 +8432,7 @@ function drawGrand(ctx: CanvasRenderingContext2D, m: ScoreModel, logo?: CanvasIm
   ctx.fillText('THIS OVER', w - 34, py + 24);
   ctx.textAlign = 'left';
   const shown = Math.min(m.chips.length, 6);
-  let cx = w - 34 - (shown * 32 - 6) + 13;
-  const from = Math.max(0, m.chips.length - shown);
-  for (let i = from; i < m.chips.length; i++) {
-    ballDiscC(ctx, m.chips[i]!, cx, py + 44, 13, p);
-    cx += 32;
-  }
+  ballRowC(ctx, m, w - 34 - (shown * 32 - 6) + 13, py + 44, 32, 13, p);
   const facts = factWindowC(m, 2);
   if (facts.length) {
     // The rotating pair, labels pale and values white, right-aligned as one line.

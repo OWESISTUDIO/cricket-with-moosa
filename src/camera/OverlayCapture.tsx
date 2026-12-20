@@ -12,6 +12,7 @@ import type { BatsmanProfile } from '@/engine/profile';
 import { overlaySignature, sizeChanged } from './overlaySignature';
 import { barGeometry, captureBarTransform, type BoardBox } from '@/design/scoreboardSize';
 import { deliveries, scoreModel } from '@/design/scoreModel';
+import { paginateTicker, tickerCapacity } from './tickerPages';
 
 /** A TV graphic shown on the live video, only when the scorer chooses. */
 export type { Graphic } from './Graphics';
@@ -201,13 +202,34 @@ export function OverlayCapture({
   }, [ballCount]);
   /* eslint-enable react-hooks/set-state-in-effect */
   const flipShown = flipBall === ballCount && flipBall !== null;
-  const [tickerPhase, setTickerPhase] = useState(0);
+  const [tickerTick, setTickerTick] = useState({ text: '', tick: 0 });
   const tickerText = ticker?.text;
   useEffect(() => {
     if (!tickerText) return;
-    const t = setInterval(() => setTickerPhase((p) => (p + 1) % 4), 1200);
+    const t = setInterval(
+      () => setTickerTick((p) => ({ text: tickerText, tick: p.text === tickerText ? p.tick + 1 : 1 })),
+      1200,
+    );
     return () => clearInterval(t);
   }, [tickerText]);
+  const tickerTickNow = tickerTick.text === tickerText ? tickerTick.tick : 0;
+  // Long text pages (issue 21): the old one-line patti ellipsised
+  // everything past the frame — with tournament scores joined in, half
+  // of them never showed. Pages are sized to the width actually
+  // available (a parked spot leaves only what is right of it), each
+  // page holds two ticks so it can be read, and the signature below
+  // only changes when the visible page does, so paging costs no extra
+  // captures. Short text is one page and keeps the slide loop exactly.
+  // A spot parked at the frame's right edge would push the patti off
+  // the picture and clip its text; clamp the anchor so a readable page
+  // always fits on frame.
+  const tickerSpotLeft = ticker?.spot ? Math.min(Math.max(0, ticker.spot.x * w), Math.max(0, w - 420)) : 0;
+  const tickerPages = ticker?.text
+    ? paginateTicker(ticker.text, tickerCapacity(ticker.spot ? w - tickerSpotLeft : w))
+    : [];
+  const tickerPaged = tickerPages.length > 1;
+  const tickerPage = tickerPaged ? tickerPages[Math.floor(tickerTickNow / 2) % tickerPages.length] : ticker?.text;
+  const tickerPhase = tickerTickNow % 4;
 
   useEffect(() => {
     if (graphic && !natural) return; // wait until the graphic has been measured
@@ -226,7 +248,7 @@ export function OverlayCapture({
       tickerText: ticker?.text,
       tickerPos: ticker?.pos,
       tickerSpot: ticker?.spot ?? null,
-      tickerPhase: ticker?.text ? tickerPhase : undefined,
+      tickerPhase: ticker?.text ? (tickerPaged ? 100 + (Math.floor(tickerTickNow / 2) % tickerPages.length) : tickerPhase) : undefined,
       adImageUri: adShown,
       adLoaded: !adShown || loadedImage === adShown,
       breakTitle: breakSlate?.title,
@@ -263,12 +285,15 @@ export function OverlayCapture({
       turn.current += 1;
       clearTimeout(t);
     };
-  }, [state, designId, teamColours, upright, w, h, scale, graphic, natural, hideBar, badge, ticker?.text, ticker?.pos, ticker?.spot, tickerPhase, adShown, loadedImage, breakSlate?.title, breakSlate?.score, bugSig, tLogoShown, formSig, tableSig, profileSig, barScale, flipShown]);
+  }, [state, designId, teamColours, upright, w, h, scale, graphic, natural, hideBar, badge, ticker?.text, ticker?.pos, ticker?.spot, tickerPhase, tickerPaged, tickerTickNow, tickerPages.length, adShown, loadedImage, breakSlate?.title, breakSlate?.score, bugSig, tLogoShown, formSig, tableSig, profileSig, barScale, flipShown]);
 
   // The loop's still for this phase: entering slides from the left and fades in,
   // leaving slides to the right and fades out; the two middle phases hold it still.
-  const tickerAnim =
-    tickerPhase === 0
+  // Paged text stays up and turns its pages; sliding out between pages
+  // would hide half of every page's reading time.
+  const tickerAnim = tickerPaged
+    ? { opacity: 1, transform: [{ translateX: 0 }] }
+    : tickerPhase === 0
       ? { opacity: 0, transform: [{ translateX: -26 }] }
       : tickerPhase === 3
         ? { opacity: 0, transform: [{ translateX: 26 }] }
@@ -300,7 +325,7 @@ export function OverlayCapture({
         <Text style={{ color: theme.headerInk(theme.accent), fontWeight: '900', fontSize: 12, letterSpacing: 1 }}>LIVE</Text>
       </LinearGradient>
       <Text style={{ ...graphicFont(theme), color: theme.ink, fontWeight: '800', fontSize: 16, flex: ticker?.spot ? 0 : 1 }} numberOfLines={1}>
-        {ticker.text}
+        {tickerPage}
       </Text>
     </LinearGradient>
   ) : null;
@@ -351,7 +376,7 @@ export function OverlayCapture({
           </View>
         ) : null}
         {tickerNode && ticker?.spot ? (
-          <View style={{ position: 'absolute', left: Math.max(0, ticker.spot.x * w), top: Math.max(0, ticker.spot.y * h), maxWidth: w - 36 }}>{tickerNode}</View>
+          <View style={{ position: 'absolute', left: tickerSpotLeft, top: Math.max(0, ticker.spot.y * h), maxWidth: w - 36 }}>{tickerNode}</View>
         ) : tickerNode && ticker?.pos === 'top' ? (
           <View style={{ position: 'absolute', top: 16, left: 18, right: 18 }}>{tickerNode}</View>
         ) : null}
