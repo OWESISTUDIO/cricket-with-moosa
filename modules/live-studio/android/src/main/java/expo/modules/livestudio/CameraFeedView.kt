@@ -78,6 +78,9 @@ class CameraFeedView(context: Context, appContext: AppContext) : ExpoView(contex
    *  Camera 2 kept dialling the old address until toggled. */
   private var sendingHost = ""
   private var sendingPort = 0
+  /** Join-secret-derived LAN feed key, and the one the running loop proved with. */
+  private var auth = ""
+  private var sendingAuth = ""
 
   init {
     // Guarded: a view-construction throw here was the app exit on
@@ -93,6 +96,14 @@ class CameraFeedView(context: Context, appContext: AppContext) : ExpoView(contex
   fun setSignal(json: String) {
     if (released) return
     try { sender.setSignal(json) } catch (_: Throwable) {}
+  }
+
+  /** The LAN feed key (issue 12): late arrival or a changed secret restarts the loop. */
+  fun setAuth(value: String) {
+    if (released) return
+    auth = value.trim()
+    try { sender.setAuthKey(auth) } catch (_: Throwable) {}
+    if (host.isNotEmpty() && wantSending && previewReady) startSendingNow()
   }
 
   fun setHost(value: String) {
@@ -120,6 +131,7 @@ class CameraFeedView(context: Context, appContext: AppContext) : ExpoView(contex
     if (!on) {
       sendingHost = ""
       sendingPort = 0
+      sendingAuth = ""
       try { sender.stopSending() } catch (_: Throwable) {}
       return
     }
@@ -132,13 +144,15 @@ class CameraFeedView(context: Context, appContext: AppContext) : ExpoView(contex
     // No LAN address known (different internet): the sender takes
     // the WebRTC road instead of failing — both networks work.
 
-    if (sendingHost.isNotEmpty() && (sendingHost != host || sendingPort != port)) {
-      // Endpoint changed under a running loop: stop it first, or
-      // startSending no-ops and the old address keeps being dialled.
+    if (sendingHost.isNotEmpty() && (sendingHost != host || sendingPort != port || sendingAuth != auth)) {
+      // Endpoint (or the feed key) changed under a running loop: stop
+      // it first, or startSending no-ops and the old address — or a
+      // proof under the old secret — keeps being used.
       try { sender.stopSending() } catch (_: Throwable) {}
     }
     sendingHost = host
     sendingPort = port
+    sendingAuth = auth
     try { sender.startSending(host, port) } catch (_: Throwable) {
       try { onFeedStatus(mapOf("state" to "failed", "message" to "Camera 2 could not start on this phone")) } catch (_: Throwable) {}
     }
@@ -181,6 +195,7 @@ class CameraFeedView(context: Context, appContext: AppContext) : ExpoView(contex
     previewReady = false
     sendingHost = ""
     sendingPort = 0
+    sendingAuth = ""
     try { sender.stop() } catch (_: Throwable) {}
   }
 }

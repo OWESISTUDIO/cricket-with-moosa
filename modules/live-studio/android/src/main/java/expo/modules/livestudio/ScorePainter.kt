@@ -113,6 +113,56 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
   /** A badge's bitmap: the view-resolved logo when there is one, else the model's local file. */
   private fun badgeBitmap(path: String?, resolved: Bitmap?): Bitmap? = resolved ?: logoBitmap(path)
 
+  /**
+   * One end's crest medallion (PSL / Proud, FAISAL 2026-12-20: the old tall
+   * rectangular name/logo cards looked wrong): a round team-colour ring with
+   * a white inner disc carrying the gallery logo large, or — with no logo —
+   * the short name ONCE, big, in the team colour, never repeated under
+   * itself. Mirrors CrestBadge in ScoreBar.tsx / crestBadgeC in drawScore.ts.
+   */
+  private fun crestBadge(cx: Float, cy: Float, r: Float, colour: Int, short: String, logoPath: String?, resolved: Bitmap?) {
+    paint.reset()
+    paint.isAntiAlias = true
+    paint.shader = LinearGradient(
+      cx, cy - r, cx, cy + r,
+      intArrayOf(shade(colour, 0.16f), colour, shade(colour, -0.14f)),
+      floatArrayOf(0f, 0.55f, 1f),
+      Shader.TileMode.CLAMP,
+    )
+    paint.setShadowLayer(14f, 0f, 4f, Color.argb(115, 0, 0, 0))
+    canvas.drawCircle(cx, cy, r, paint)
+    paint.clearShadowLayer()
+    paint.shader = null
+    paint.style = Paint.Style.STROKE
+    paint.strokeWidth = 3f
+    paint.color = Color.argb(230, 255, 255, 255)
+    canvas.drawCircle(cx, cy, r - 1.5f, paint)
+    val inner = r * 0.78f
+    fill(Color.WHITE)
+    canvas.drawCircle(cx, cy, inner, paint)
+    paint.reset()
+    paint.isAntiAlias = true
+    paint.style = Paint.Style.STROKE
+    paint.strokeWidth = 1.5f
+    paint.color = shade(colour, -0.2f)
+    canvas.drawCircle(cx, cy, inner, paint)
+    val bmp = badgeBitmap(logoPath, resolved)
+    if (bmp != null) {
+      val d = inner * 1.84f
+      val plate = RectF(cx - d / 2, cy - d / 2, cx + d / 2, cy + d / 2)
+      canvas.save()
+      canvas.clipPath(Path().apply { addCircle(cx, cy, inner - 1f, Path.Direction.CW) })
+      paint.reset()
+      paint.isAntiAlias = true
+      paint.isFilterBitmap = true
+      canvas.drawBitmap(bmp, null, plate, paint)
+      canvas.restore()
+    } else {
+      text(r * 0.6f, heavy, shade(colour, -0.08f), Paint.Align.CENTER)
+      canvas.drawText(fit(short.uppercase(), inner * 1.8f), cx, cy + r * 0.21f, paint)
+    }
+  }
+
   private fun logoBitmap(path: String?): Bitmap? {
     if (path.isNullOrBlank() || path.length > 4096) return null
     if (!logoCache.containsKey(path)) {
@@ -585,17 +635,13 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       "pills" -> floatArrayOf(40f, 584f, 1240f, 692f)
       "ticker" -> floatArrayOf(40f, 567f, 1240f, 692f)
       "angled" -> floatArrayOf(40f, 565f, 1232f, 692f)
-      "corner" -> floatArrayOf(40f, 422f, 444f, 692f)
       "glass" -> floatArrayOf(40f, 576f, 1240f, 692f)
       "split" -> floatArrayOf(40f, 558f, 1240f, 692f)
-      "stack" -> floatArrayOf(40f, 444f, 460f, 692f)
-      "minimal" -> floatArrayOf(40f, 626f, 692f, 692f)
       "tab" -> floatArrayOf(40f, 528f, 1240f, 692f)
       "ribbon" -> floatArrayOf(40f, 528f, 1240f, 692f)
       "neonline" -> floatArrayOf(40f, 576f, 1240f, 692f)
       "blocks" -> floatArrayOf(40f, 612f, 1240f, 692f)
       "badge" -> floatArrayOf(40f, 584f, 1240f, 700f)
-      "bug" -> floatArrayOf(366f, 588f, 914f, 692f)
       "lowerthird" -> floatArrayOf(40f, 540f, 1240f, 692f)
       "gradient" -> floatArrayOf(40f, 576f, 1240f, 692f)
       "probug" -> floatArrayOf(36f, 592f, 1244f, 708f)
@@ -605,11 +651,8 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       "depth3d" -> floatArrayOf(42f, 571f, 1238f, 696f)
       "glassstack" -> floatArrayOf(28f, 558f, 1252f, 700f)
       "metalshield" -> floatArrayOf(58f, 573f, 1222f, 700f)
-      "clay" -> floatArrayOf(46f, 518f, 1234f, 702f)
-      "anglesteps" -> floatArrayOf(40f, 566f, 1242f, 702f)
       "waves" -> floatArrayOf(40f, 560f, 1240f, 648f)
       "versus" -> floatArrayOf(40f, 556f, 1240f, 648f)
-      "cardstack" -> floatArrayOf(40f, 462f, 1240f, 670f)
       "equation" -> floatArrayOf(40f, 560f, 1240f, 648f)
       "proud" -> floatArrayOf(40f, 550f, 1240f, 658f)
       "neumorph" -> floatArrayOf(39f, 533f, 1241f, 696f)
@@ -620,10 +663,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       "maximal" -> floatArrayOf(46f, 520f, 1246f, 668f)
       "bento" -> floatArrayOf(40f, 524f, 1240f, 700f)
       "y2k" -> floatArrayOf(40f, 530f, 1240f, 681f)
-      "retrofuture" -> floatArrayOf(40f, 536f, 1240f, 694f)
-      "swiss" -> floatArrayOf(46f, 542f, 1240f, 700f)
       "memphis" -> floatArrayOf(46f, 532f, 1234f, 700f)
-      "cyberpunk" -> floatArrayOf(46f, 532f, 1234f, 700f)
       "flat3d" -> floatArrayOf(46f, 540f, 1234f, 700f)
       "isometric" -> floatArrayOf(46f, 535f, 1234f, 700f)
       "liquid" -> floatArrayOf(46f, 532f, 1234f, 700f)
@@ -674,7 +714,6 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
         "depth3d" -> return drawDepth3d(m)
         "glassstack" -> return drawGlassStack(m)
         "metalshield" -> return drawMetalShield(m)
-        "clay" -> return drawClay(m)
         "neumorph" -> return drawNeumorph(m)
         "glassmorph" -> return drawGlassMorph(m)
         "skeuo" -> return drawSkeuo(m)
@@ -683,10 +722,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
         "maximal" -> return drawMaximal(m)
         "bento" -> return drawBento(m)
         "y2k" -> return drawY2k(m)
-        "retrofuture" -> return drawRetroFuture(m)
-        "swiss" -> return drawSwiss(m)
         "memphis" -> return drawMemphis(m)
-        "cyberpunk" -> return drawCyberpunk(m)
         "flat3d" -> return drawFlat3d(m)
         "isometric" -> return drawIsometric(m)
         "liquid" -> return drawLiquid(m)
@@ -705,10 +741,8 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
         "modernbroadcast" -> return drawModernBroadcast(m)
         "led" -> return drawLed(m)
         "arrow" -> return drawArrow(m)
-        "anglesteps" -> return drawAngleSteps(m)
         "waves" -> return drawWaves(m)
         "versus" -> return drawVersus(m)
-        "cardstack" -> return drawCardStack(m)
         "equation" -> return drawEquation(m)
         "proud" -> return drawProud(m)
         // The legacy set (designs 1–25): bespoke painters too — the stream must
@@ -719,17 +753,13 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
         "pills" -> return drawPills(m)
         "ticker" -> return drawTicker(m)
         "angled" -> return drawAngled(m)
-        "corner" -> return drawCorner(m)
         "glass" -> return drawGlassBar(m)
         "split" -> return drawSplit(m)
-        "stack" -> return drawStack(m)
-        "minimal" -> return drawMinimal(m)
         "tab" -> return drawTab(m)
         "ribbon" -> return drawRibbon(m)
         "neonline" -> return drawNeonLine(m)
         "blocks" -> return drawBlocks(m)
         "badge" -> return drawBadge(m)
-        "bug" -> return drawBugBar(m)
         "lowerthird" -> return drawLowerThird(m)
         "gradient" -> return drawGradient(m)
       }
@@ -873,6 +903,16 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
    */
   private fun ballDisc(c: JSONObject, cx: Float, cy: Float, r: Float, ring: Boolean, plain: Int, p: JSONObject) {
     val kind = c.optString("kind")
+    if (kind == "empty") {
+      // A slot not yet bowled: just its outline (FAISAL, 2026-12-18).
+      paint.reset()
+      paint.isAntiAlias = true
+      paint.style = Paint.Style.STROKE
+      paint.strokeWidth = 2f
+      paint.color = Color.argb(115, 255, 255, 255)
+      canvas.drawCircle(cx, cy, r - 1f, paint)
+      return
+    }
     val bgc = when (kind) {
       "four" -> color(p.optString("four"), Color.rgb(37, 99, 168))
       "six" -> color(p.optString("six"), Color.rgb(126, 63, 216))
@@ -893,6 +933,43 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     text(max(7f, r * 0.92f), heavy, if (kind == "extra") readableOn(bgc) else Color.WHITE, Paint.Align.CENTER)
     // The label lives inside its disc ("Nb+2" bled over neighbours).
     canvas.drawText(fit(c.optString("label"), r * 1.72f), cx, cy + r * 0.33f, paint)
+  }
+
+  /**
+   * This over as discs, ALL of them, left to right (FAISAL, 2026-12-18): the
+   * six legal slots stand empty from the start and every extra takes its own
+   * circle, so a wide makes seven. Most layouts drew only the last six,
+   * silently dropping the over's first balls once an extra stretched it.
+   * Here the step and radius shrink instead, so the row ends exactly where
+   * the designed `slots` discs ended: at or under `slots` balls the
+   * geometry is the layout's own, unchanged. Mirrors ballRowC in drawScore.ts.
+   */
+  private fun ballRow(m: JSONObject, x: Float, y: Float, step: Float, r: Float, plain: Int, p: JSONObject, slots: Int = 6) {
+    val chips = m.optJSONArray("chips") ?: return
+    val n = chips.length()
+    if (n == 0) return
+    val effStep = if (n > slots) step * (slots - 1) / (n - 1) else step
+    val effR = if (n > slots) r * (effStep / step) else r
+    for (i in 0 until n) {
+      ballDisc(chips.getJSONObject(i), x + i * effStep, y, effR, i == n - 1, plain, p)
+    }
+  }
+
+  /**
+   * This over as pill chips, ALL of them, left to right, shrinking the chip
+   * size to fit `maxW` when extras stretch the over (the RN Chips rule).
+   * Returns the x after the last chip. Mirrors chipRowC in drawScore.ts.
+   */
+  private fun chipRow(m: JSONObject, x: Float, y: Float, size: Float, maxW: Float): Float {
+    val chips = m.optJSONArray("chips") ?: return x
+    val gap = if (chips.length() > 8) 2f else 5f
+    var eff = size
+    while (eff > 8f && chipsWidthLegacy(m, eff, gap) > maxW) eff -= 2f
+    var cx = x
+    for (i in 0 until chips.length()) {
+      cx += chip(chips.getJSONObject(i), cx, y + (size - eff) / 2f, eff) + gap
+    }
+    return cx
   }
 
   /**
@@ -1193,15 +1270,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       text(figuresSize, heavy, accent)
       canvas.drawText(figures, x, top + 58f, paint)
     }
-    val chips = m.optJSONArray("chips")
-    val n = chips?.length() ?: 0
-    val shown = min(n, 6)
-    var cx = x + 12f
-    val from = max(0, n - shown)
-    for (i in from until n) {
-      ballDisc(chips!!.getJSONObject(i), cx, top + 76f, 12f, i == n - 1, Color.argb(41, 255, 255, 255), p)
-      cx += 31f
-    }
+    ballRow(m, x + 12f, top + 76f, 31f, 12f, Color.argb(41, 255, 255, 255), p)
   }
 
   /** Up to `slots` rotating facts on one line from (x, baseline) — label pale, value
@@ -1398,13 +1467,16 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       text(19f, heavy, accent)
       canvas.drawText(figures, bx + vSlide + nameW + 10f, y0 + 30f, paint)
     }
+    // Every ball of the over, shrinking to fit before the bowling badge.
+    var chipSize = 30f
+    val chipGap = if ((m.optJSONArray("chips")?.length() ?: 0) > 8) 2f else 6f
+    while (chipSize > 8f && chipsWidthLegacy(m, chipSize, chipGap) > x0 + w - 96f - bx) chipSize -= 2f
     var cx = bx
     val chips = m.optJSONArray("chips")
     val n = chips?.length() ?: 0
-    val from = max(0, n - 6)
-    for (i in from until n) {
-      val size = if (i == n - 1) 32f else 30f
-      cx += chip(chips!!.getJSONObject(i), cx, y0 + 44f - (size - 30f) / 2f, size) + 6f
+    for (i in 0 until n) {
+      val size = if (i == n - 1) chipSize + 2f else chipSize
+      cx += chip(chips!!.getJSONObject(i), cx, y0 + 44f - (size - 30f) / 2f, size) + chipGap
     }
 
     badge(x0 + w - 46f, oppColour, m.optString("opponent"), "BOWLING")
@@ -1471,8 +1543,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     }
     text(12f, heavy, Color.WHITE)
     val labelW = paint.measureText("THIS OVER")
-    val chips = m.optJSONArray("chips")
-    val n = chips?.length() ?: 0
+    val n = m.optJSONArray("chips")?.length() ?: 0
     val shown = min(n, 6)
     bowlW = max(bowlW, labelW + 12f + shown * 30f)
     bowlW = max(238f, bowlW + 30f)
@@ -1567,12 +1638,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     canvas.drawText(fit(bowlerName, bowlW - 44f - figW2), bowlX + 16f + bSlide, y0 + 36f, paint)
     text(12f, heavy, Color.rgb(143, 163, 196))
     canvas.drawText("THIS OVER", bowlX + 16f, y0 + 70f, paint)
-    var cx = bowlX + 16f + labelW + 12f + 12f
-    val from = max(0, n - shown)
-    for (i in from until n) {
-      ballDisc(chips!!.getJSONObject(i), cx, y0 + 66f, 12f, i == n - 1, Color.rgb(34, 51, 92), p)
-      cx += 30f
-    }
+    ballRow(m, bowlX + 16f + labelW + 12f + 12f, y0 + 66f, 30f, 12f, Color.rgb(34, 51, 92), p)
 
     // Rate chips underneath: the rotating facts when the model carries them, else the strip.
     val chipFacts = rotFacts(m, 3) ?: strip
@@ -1690,8 +1756,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     val bowler = m.optJSONObject("bowler")
     val bowlerName = (bowler?.optString("name") ?: optStr(m, "opponentName") ?: "").uppercase()
     val figures = (bowler?.optString("figures") ?: "").replace(")", " ov)")
-    val chips = m.optJSONArray("chips")
-    val n = chips?.length() ?: 0
+    val n = m.optJSONArray("chips")?.length() ?: 0
     val shown = min(n, 6)
     text(18f, heavy, Color.WHITE)
     var bowlW = paint.measureText(bowlerName)
@@ -1712,12 +1777,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       text(15f, heavy, accent)
       canvas.drawText(figures, bowlX, top + 55f, paint)
     }
-    var cx = bowlX + 13f
-    val from = max(0, n - shown)
-    for (i in from until n) {
-      ballDisc(chips!!.getJSONObject(i), cx, top + 80f, 13f, i == n - 1, Color.argb(41, 255, 255, 255), p)
-      cx += 32f
-    }
+    ballRow(m, bowlX + 13f, top + 80f, 32f, 13f, Color.argb(41, 255, 255, 255), p)
 
     // Fielding side: name + state right-aligned against its disc, left of the bowler.
     val oppScore = optStr(m, "opponentScore")
@@ -1900,15 +1960,9 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     text(11f, heavy, Color.rgb(126, 146, 180), Paint.Align.RIGHT)
     paint.letterSpacing = 0.18f
     canvas.drawText("THIS OVER", w - 34f, py + 24f, paint)
-    val chips = m.optJSONArray("chips")
-    val n = chips?.length() ?: 0
+    val n = m.optJSONArray("chips")?.length() ?: 0
     val shown = min(n, 6)
-    var cx = w - 34f - (shown * 32f - 6f) + 13f
-    val from = max(0, n - shown)
-    for (i in from until n) {
-      ballDisc(chips!!.getJSONObject(i), cx, py + 44f, 13f, i == n - 1, Color.rgb(34, 51, 92), p)
-      cx += 32f
-    }
+    ballRow(m, w - 34f - (shown * 32f - 6f) + 13f, py + 44f, 32f, 13f, Color.rgb(34, 51, 92), p)
     val crr = optStr(m, "crr")
     val pship = optStr(m, "partnership")
     val grandFacts = rotFacts(m, 2)
@@ -2290,395 +2344,12 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     return 573f
   }
 
-  /** A clay disc, mirroring ClayDisc in ScoreBar.tsx: a soft socket shade
-   * behind the face (the pressed-in seat), the face a pastel-stepped gradient
-   * lit from above, then the logo or the initials, and a gloss pool at the top. */
-  private fun clayDisc(cx: Float, cy: Float, r: Float, colour: Int, short: String, logoPath: String?, resolved: Bitmap?) {
-    val c = broadcast(colour)
-    fill(Color.argb(51, 0, 0, 0))
-    canvas.drawCircle(cx, cy + 3f, r + 5f, paint)
-    paint.reset()
-    paint.isAntiAlias = true
-    paint.setShadowLayer(10f, 0f, 4f, Color.argb(89, 0, 0, 0))
-    paint.shader = LinearGradient(cx, cy - r, cx, cy + r, intArrayOf(shade(c, 0.24f), c, shade(c, -0.10f)), null, Shader.TileMode.CLAMP)
-    canvas.drawCircle(cx, cy, r, paint)
-    paint.shader = null
-    paint.clearShadowLayer()
-    val bmp = badgeBitmap(logoPath, resolved)
-    if (bmp != null) drawLogo(bmp, cx, cy, r * 0.72f) else {
-      text(r * 0.56f, heavy, readableOn(c), Paint.Align.CENTER)
-      canvas.drawText(fit(short.uppercase(), r * 1.6f), cx, cy + r * 0.20f, paint)
-    }
-    paint.reset()
-    paint.isAntiAlias = true
-    fill(Color.argb(77, 255, 255, 255))
-    canvas.drawOval(RectF(cx - r * 0.60f, cy - r * 0.78f, cx + r * 0.60f, cy - r * 0.26f), paint)
-    paint.reset()
-    paint.isAntiAlias = true
-  }
 
-  /** One batter on a clay capsule, mirroring the Clay capsules in ScoreBar.tsx:
-   * a plump pastel pill that grows with the name — never a cut name. Returns
-   * the capsule's width. */
-  private fun clayBatter(b: JSONObject, x: Float, y: Float, colour: Int): Float {
-    val c = broadcast(colour)
-    val ink = readableOn(shade(c, 0.28f))
-    val onStrike = b.optBoolean("onStrike")
-    val name = b.optString("name").uppercase()
-    text(22f, heavy, ink)
-    val nw = paint.measureText(name)
-    val starW = if (onStrike) paint.measureText(" *") else 0f
-    text(24f, heavy, ink)
-    val rw = paint.measureText(b.optInt("runs").toString())
-    text(16f, heavy, ink)
-    val bw = paint.measureText("(${b.optInt("balls")})")
-    val w = 40f + nw + starW + 10f + rw + 8f + bw
-    val rect = RectF(x, y, x + w, y + 40f)
-    fill(shade(c, 0.29f))
-    paint.setShadowLayer(10f, 0f, 5f, Color.argb(128, 0, 0, 0))
-    canvas.drawRoundRect(rect, 20f, 20f, paint)
-    paint.clearShadowLayer()
-    gradRoundRect(rect, 20f, shade(c, 0.40f), shade(c, 0.29f), shade(c, 0.19f))
-    fill(Color.argb(102, 255, 255, 255))
-    canvas.drawRoundRect(RectF(x + 16f, y + 3f, x + w - 16f, y + 8f), 2.5f, 2.5f, paint)
-    var tx = x + 20f
-    val base = y + 27f
-    text(22f, heavy, ink)
-    canvas.drawText(name, tx, base, paint)
-    tx += nw
-    if (onStrike) {
-      text(22f, heavy, shade(c, -0.30f))
-      canvas.drawText(" *", tx, base, paint)
-      tx += starW
-    }
-    tx += 10f
-    text(24f, heavy, ink)
-    canvas.drawText(b.optInt("runs").toString(), tx, base, paint)
-    tx += rw + 8f
-    text(16f, heavy, ink)
-    paint.alpha = 158
-    canvas.drawText("(${b.optInt("balls")})", tx, base, paint)
-    paint.alpha = 255
-    return w
-  }
 
-  /**
-   * Clay: a claymorphism bar — the replacement for the Prism FAISAL rejected
-   * (2026-12-09), built to his word: a clay scoreboard with the text big. The
-   * bar is one chunky, generously rounded clay slab in the batting team's
-   * colour softened a pastel step, lit by a bright inner highlight along its
-   * top edge and a soft deep shade along its foot. The team badges are thick
-   * clay discs pressed into the slab's ends; the score rides a popped-out
-   * clay panel in the full team colour at the left (the flip zone — the clay
-   * shading stays over the flip); the facts ride the slab's face in big type;
-   * the fielding side closes the right end. The batters and the bowler hang
-   * below on clay capsules tucked under the slab, the chase banner on a clay
-   * tablet in the capsules row. Mirrors Clay in ScoreBar.tsx.
-   */
-  private fun drawClay(m: JSONObject): Float {
-    val p = m.optJSONObject("palette") ?: return 0f
-    val accent = color(p.optString("accent"), Color.rgb(255, 201, 60))
-    val team = m.optJSONObject("team")
-    val teamColour = color(team?.optString("colour"), Color.RED)
-    val oppColour = color(m.optString("opponentColour"), Color.RED)
-    val tc = broadcast(teamColour)
-    val oc = broadcast(oppColour)
-    val slabInk = readableOn(shade(tc, 0.27f))
-    val bowlInk = readableOn(shade(oc, 0.28f))
 
-    // The capsules hang below the slab, drawn first: the popped-out score
-    // panel tucks over their tops.
-    val batters = m.optJSONArray("batters")
-    var px = 196f
-    for (i in 0 until (batters?.length() ?: 0)) {
-      px += clayBatter(batters!!.getJSONObject(i), px, 656f, teamColour) + 12f
-    }
-    // The bowler capsule at the right: label and name over the over's balls.
-    val bowler = m.optJSONObject("bowler")
-    val bName = (bowler?.optString("name") ?: optStr(m, "opponentName") ?: "").uppercase()
-    val bFig = bowler?.optString("figures") ?: ""
-    text(22f, heavy, bowlInk)
-    val bnw = paint.measureText(bName)
-    text(20f, heavy, bowlInk)
-    val bfw = if (bFig.isNotEmpty()) paint.measureText(bFig) + 12f else 0f
-    text(10.5f, heavy, bowlInk)
-    val blw = paint.measureText("BOWLING") + 10f
-    val chips = m.optJSONArray("chips")
-    val nChips = chips?.length() ?: 0
-    val shown = min(nChips, 6)
-    val ballsW = if (shown > 0) shown * 27f - 5f else 0f
-    val capW = max(blw + bnw + bfw, ballsW) + 36f
-    val bx = 1234f - capW
-    val capRect = RectF(bx, 646f, 1234f, 702f)
-    fill(shade(oc, 0.29f))
-    paint.setShadowLayer(10f, 0f, 5f, Color.argb(128, 0, 0, 0))
-    canvas.drawRoundRect(capRect, 28f, 28f, paint)
-    paint.clearShadowLayer()
-    gradRoundRect(capRect, 28f, shade(oc, 0.40f), shade(oc, 0.29f), shade(oc, 0.19f))
-    fill(Color.argb(102, 255, 255, 255))
-    canvas.drawRoundRect(RectF(bx + 16f, 649f, 1234f - 16f, 654f), 2.5f, 2.5f, paint)
-    var btx = bx + 18f
-    text(10.5f, heavy, bowlInk)
-    paint.alpha = 179
-    canvas.drawText("BOWLING", btx, 671f, paint)
-    paint.alpha = 255
-    btx += blw
-    text(22f, heavy, bowlInk)
-    canvas.drawText(bName, btx, 671f, paint)
-    if (bFig.isNotEmpty()) {
-      text(20f, heavy, bowlInk)
-      canvas.drawText(bFig, btx + bnw + 12f, 671f, paint)
-    }
-    var ccx = bx + 29f
-    for (i in max(0, nChips - shown) until nChips) {
-      ballDisc(chips!!.getJSONObject(i), ccx, 688f, 11f, i == nChips - 1, Color.argb(41, 255, 255, 255), p)
-      ccx += 27f
-    }
 
-    // The clay slab: a chunky rounded lump in the batting colour's pastel
-    // step, bright along the top, soft shade along the foot.
-    val slab = RectF(46f, 540f, 1234f, 644f)
-    fill(shade(tc, 0.28f))
-    paint.setShadowLayer(26f, 0f, 12f, Color.argb(128, 0, 0, 0))
-    canvas.drawRoundRect(slab, 28f, 28f, paint)
-    paint.clearShadowLayer()
-    gradRoundRect(slab, 28f, shade(tc, 0.37f), shade(tc, 0.28f), shade(tc, 0.18f))
-    canvas.save()
-    canvas.clipPath(Path().apply { addRoundRect(slab, 28f, 28f, Path.Direction.CW) })
-    fill(Color.argb(38, 0, 0, 0))
-    canvas.drawRect(RectF(46f, 618f, 1234f, 644f), paint)
-    canvas.restore()
-    fill(Color.argb(82, 255, 255, 255))
-    canvas.drawRoundRect(RectF(72f, 548f, 1208f, 560f), 6f, 6f, paint)
 
-    // The facts on the slab's face, big; the title above them when there is one.
-    val title = optStr(m, "title")
-    if (title != null) {
-      text(14.5f, heavy, slabInk)
-      paint.alpha = 217
-      canvas.drawText(fit(title.uppercase(), 380f), 572f, 580f, paint)
-      paint.alpha = 255
-      factLine(m, 2, 572f, 620f, 19f, slabInk, slabInk, 950f)
-    } else {
-      factLine(m, 2, 572f, 606f, 19f, slabInk, slabInk, 950f)
-    }
 
-    // The fielding side closing the slab's right end.
-    val oppState = if (!m.isNull("opponentScore")) "${m.optString("opponentScore")} (${optStr(m, "opponentOvers") ?: ""})" else "YET TO BAT"
-    text(20f, heavy, slabInk, Paint.Align.RIGHT)
-    canvas.drawText(fit((optStr(m, "opponentName") ?: "").uppercase(), 210f), 1086f, 584f, paint)
-    text(15.5f, heavy, slabInk, Paint.Align.RIGHT)
-    paint.alpha = 204
-    canvas.drawText(oppState, 1086f, 610f, paint)
-    paint.alpha = 255
-
-    // The clay discs pressed into the slab's ends.
-    clayDisc(126f, 592f, 57f, teamColour, team?.optString("short") ?: "", team?.optString("logo"), logoTeamBmp)
-    clayDisc(1156f, 592f, 44f, oppColour, m.optString("opponent"), optStr(m, "opponentLogo"), logoOppBmp)
-
-    // The popped-out score panel in the full team colour; on a moment it
-    // fills with the event colour and the word rides the flip inside it.
-    val panel = RectF(208f, 518f, 540f, 666f)
-    fill(tc)
-    paint.setShadowLayer(22f, 0f, 10f, Color.argb(128, 0, 0, 0))
-    canvas.drawRoundRect(RectF(208f, 524f, 540f, 672f), 26f, 26f, paint)
-    paint.clearShadowLayer()
-    val ev = flipEvent(m)
-    if (ev != null) {
-      canvas.save()
-      canvas.clipPath(Path().apply { addRoundRect(panel, 26f, 26f, Path.Direction.CW) })
-      flipWord(panel, ev)
-      canvas.restore()
-    } else {
-      gradRoundRect(panel, 26f, shade(tc, 0.20f), tc, shade(tc, -0.15f))
-      val ink = readableOn(tc)
-      text(17f, heavy, ink)
-      paint.alpha = 224
-      canvas.drawText(fit((team?.optString("name") ?: "").uppercase(), 290f), 232f, 568f, paint)
-      paint.alpha = 255
-      val scoreText = m.optString("score").replace('-', '/')
-      text(66f, heavy, ink)
-      canvas.drawText(scoreText, 230f, 636f, paint)
-      val sw = paint.measureText(scoreText)
-      text(21f, heavy, ink)
-      paint.alpha = 217
-      canvas.drawText("${m.optString("overs").substringBefore(" / ")} ov", 230f + sw + 12f, 636f, paint)
-      paint.alpha = 255
-    }
-    // The clay shading stays over the panel, flip or not.
-    canvas.save()
-    canvas.clipPath(Path().apply { addRoundRect(panel, 26f, 26f, Path.Direction.CW) })
-    fill(Color.argb(46, 0, 0, 0))
-    canvas.drawRect(RectF(208f, 642f, 540f, 666f), paint)
-    canvas.restore()
-    fill(Color.argb(77, 255, 255, 255))
-    canvas.drawRoundRect(RectF(226f, 527f, 522f, 538f), 5.5f, 5.5f, paint)
-
-    // The chase banner as a clay tablet in the capsules row.
-    val banner = optStr(m, "banner")
-    if (banner != null) {
-      val bannerUp = banner.uppercase()
-      text(15f, heavy, readableOn(accent))
-      val tw = paint.measureText(bannerUp) + 30f
-      val tx = min(px + 14f, 1234f - capW - tw - 16f)
-      if (tx > px) {
-        fill(accent)
-        paint.setShadowLayer(9f, 0f, 4f, Color.argb(100, 0, 0, 0))
-        canvas.drawRoundRect(RectF(tx, 660f, tx + tw, 692f), 12f, 12f, paint)
-        paint.clearShadowLayer()
-        text(15f, heavy, readableOn(accent))
-        canvas.drawText(bannerUp, tx + 15f, 681f, paint)
-      }
-    }
-    return 518f
-  }
-
-  /**
-   * Angle Steps: four slanted segments stepped down across the frame over a
-   * receding back plate — the team-colour badge block, the score segment, the
-   * batters, the bowler — each at its own height with its own shadow and a lit top
-   * edge; the fact chips and side chips in a row underneath. Mirrors AngleSteps in
-   * ScoreBar.tsx.
-   */
-  private fun drawAngleSteps(m: JSONObject): Float {
-    val p = m.optJSONObject("palette") ?: return 0f
-    val bg = color(p.optString("bg"), Color.rgb(14, 34, 51))
-    val panel = color(p.optString("panel"), Color.rgb(23, 51, 74))
-    val ink = color(p.optString("text"))
-    val muted = color(p.optString("muted"), Color.rgb(156, 201, 222))
-    val accent = color(p.optString("accent"), Color.rgb(77, 232, 194))
-    val team = m.optJSONObject("team")
-    val teamColour = color(team?.optString("colour"), Color.RED)
-
-    // The receding back plate, peeking above the segments. Shifted right
-    // (FAISAL's pencil marks, 2026-12-09): it used to lag behind the last
-    // segment at the right end while sitting close at the start.
-    slantSeg(74f, 566f, 1140f, 88f, shade(bg, -0.06f), shade(bg, -0.06f), shade(bg, -0.06f), shadow = false)
-
-    // Segment 1: the badge block in the batting side's colour.
-    slantSeg(40f, 584f, 110f, 84f, shade(teamColour, 0.26f), teamColour, shade(teamColour, -0.11f), shadow = true)
-    val bmp = badgeBitmap(team?.optString("logo"), logoTeamBmp)
-    if (bmp != null) drawLogo(bmp, 104f, 618f, 26f) else {
-      text(24f, heavy, readableOn(teamColour), Paint.Align.CENTER)
-      canvas.drawText(fit((team?.optString("short") ?: "").uppercase(), 62f), 104f, 618f + 9f, paint)
-    }
-    text(14f, heavy, readableOn(teamColour), Paint.Align.CENTER)
-    paint.letterSpacing = 0.1f
-    canvas.drawText((team?.optString("short") ?: "").uppercase(), 104f, 656f, paint)
-
-    // Segment 2: the score, on the lightest panel; the flip fills it and the
-    // parallelogram clip keeps its slanted shape. The staircase is the tight
-    // cascade FAISAL asked for (2026-12-09): steps of 4, 2, 2 down from the
-    // badge block, and every joint a clean 6px gap — no segment rides over
-    // its neighbour (his pencil marks) — the RN bar and the web canvas match.
-    val ev = flipEvent(m)
-    if (ev != null) {
-      canvas.save()
-      canvas.clipPath(slantPath(156f, 588f, 311f, 84f, 19f))
-      flipWord(RectF(156f, 588f, 486f, 672f), ev)
-      canvas.restore()
-      slantTopEdge(156f, 588f, 311f, 19f)
-    } else {
-      slantSeg(156f, 588f, 311f, 84f, shade(panel, 0.22f), shade(panel, 0.08f), panel, shadow = true)
-      text(13f, heavy, muted)
-      paint.letterSpacing = 0.14f
-      canvas.drawText(fit((team?.optString("name") ?: "").uppercase(), 250f), 188f, 614f, paint)
-      val scoreText = m.optString("score").replace('-', '/')
-      text(44f, heavy, ink)
-      canvas.drawText(scoreText, 188f, 649f, paint)
-      val sw = paint.measureText(scoreText)
-      text(17f, heavy, muted)
-      canvas.drawText("${m.optString("overs").substringBefore(" / ")} ov", 188f + sw + 9f, 649f, paint)
-    }
-
-    // Segment 3: the batters.
-    slantSeg(476f, 591f, 324f, 84f, shade(bg, 0.13f), bg, shade(bg, -0.08f), shadow = true)
-    batters3d(m, 506f, 621f, accent)
-
-    // Segment 4: the bowler, compact.
-    slantSeg(812f, 594f, 411f, 84f, shade(panel, 0.13f), shade(panel, 0.03f), shade(panel, -0.10f), shadow = true)
-    val bowler = m.optJSONObject("bowler")
-    val bowlerName = (bowler?.optString("name") ?: optStr(m, "opponentName") ?: "").uppercase()
-    val figures = bowler?.optString("figures") ?: ""
-    text(10.5f, heavy, Color.rgb(120, 152, 178))
-    paint.letterSpacing = 0.18f
-    canvas.drawText("BOWLING", 842f, 616f, paint)
-    text(18f, heavy, ink)
-    val nameFit = fit(bowlerName, 190f)
-    canvas.drawText(nameFit, 842f, 640f, paint)
-    val nw = paint.measureText(nameFit)
-    if (figures.isNotEmpty()) {
-      text(15f, heavy, accent)
-      canvas.drawText(figures, 842f + nw + 8f, 640f, paint)
-    }
-    val chips = m.optJSONArray("chips")
-    val n = chips?.length() ?: 0
-    val shown = min(n, 6)
-    var cx = 853f
-    val from = max(0, n - shown)
-    for (i in from until n) {
-      ballDisc(chips!!.getJSONObject(i), cx, 659f, 11f, i == n - 1, Color.argb(41, 255, 255, 255), p)
-      cx += 27f
-    }
-
-    // The fact chips and the side chips underneath.
-    val facts = rotFacts(m, 3) ?: factsAsStrip(m, 3)
-    if (facts != null) {
-      var fx = 40f
-      for (i in 0 until facts.length()) {
-        val t = facts.getJSONObject(i).optString("text")
-        if (t.isEmpty()) continue
-        val w = factW(t, 13.5f) + 16f
-        fill(Color.argb(217, 8, 14, 22))
-        canvas.drawRoundRect(RectF(fx, 690f, fx + w, 716f), 4f, 4f, paint)
-        drawFact(t, fx + 8f, 707f, 13.5f, Color.rgb(232, 238, 248), accent)
-        fx += w + 8f
-      }
-    }
-    sideChips(m, 688f, 1240f, accent, muted)
-    return 566f
-  }
-
-  /** A parallelogram segment: (x, y) is its bottom-left corner's top — the top edge
-   * leans right by `s` — lit from above, with its own shadow when asked, and a lit
-   * strip along the top edge. */
-  private fun slantPath(x: Float, y: Float, w: Float, h: Float, s: Float): Path = Path().apply {
-    moveTo(x + s, y)
-    lineTo(x + w + s, y)
-    lineTo(x + w, y + h)
-    lineTo(x, y + h)
-    close()
-  }
-
-  private fun slantSeg(x: Float, y: Float, w: Float, h: Float, top: Int, mid: Int, bot: Int, shadow: Boolean) {
-    if (shadow) {
-      fill(mid)
-      paint.setShadowLayer(8f, 0f, 5f, Color.argb(100, 0, 0, 0))
-      canvas.drawPath(slantPath(x, y, w, h, 19f), paint)
-      paint.clearShadowLayer()
-    }
-    paint.reset()
-    paint.isAntiAlias = true
-    paint.shader = LinearGradient(x, y, x, y + h, intArrayOf(top, mid, bot), floatArrayOf(0f, 0.52f, 1f), Shader.TileMode.CLAMP)
-    canvas.drawPath(slantPath(x, y, w, h, 19f), paint)
-    paint.shader = null
-    slantTopEdge(x, y, w, 19f)
-  }
-
-  /** The lit strip along a segment's slanted top edge. */
-  private fun slantTopEdge(x: Float, y: Float, w: Float, s: Float) {
-    fill(Color.argb(64, 255, 255, 255))
-    canvas.drawPath(
-      Path().apply {
-        moveTo(x + s, y)
-        lineTo(x + w + s, y)
-        lineTo(x + w + s - 1f, y + 2f)
-        lineTo(x + s + 1f, y + 2f)
-        close()
-      },
-      paint,
-    )
-  }
 
   private fun broadcast(c: Int): Int {
     val r = Color.red(c) / 255f
@@ -2842,10 +2513,11 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     // Batsmen: two dark pills hanging under the bar, tucked against its bottom edge.
     val batters = m.optJSONArray("batters")
     val pillY = barTop + mainH - pillOverlap
-    val pillW = (mainW - 8f) / 2
+    val pillX0 = mainX + 34f
+    val pillW = (mainX + mainW - pillX0 - 8f) / 2
     for (i in 0 until min(2, batters?.length() ?: 0)) {
       val b = batters!!.getJSONObject(i)
-      val px = mainX + i * (pillW + 8f)
+      val px = pillX0 + i * (pillW + 8f)
       val pillRect = RectF(px, pillY, px + pillW, pillY + pillH)
       fill(Color.rgb(10, 18, 48))
       canvas.drawRoundRect(pillRect, pillH / 2, pillH / 2, paint)
@@ -2930,75 +2602,12 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     val row3Y = barTop + tabH + row2H
     text(13f, heavy, Color.WHITE)
     canvas.drawText("THIS OVER", navX + 14f, row3Y + 19f, paint)
-    val chips = m.optJSONArray("chips")
-    val nAll = chips?.length() ?: 0
-    val from = max(0, nAll - 8)
-    val nBowled = nAll - from
-    val slots = max(6, nBowled)
-    val boxS = if (nBowled > 6) 18f else 21f
-    var bx = navX + 100f
-    for (i in 0 until slots) {
-      val boxRect = RectF(bx, row3Y + 4f, bx + boxS, row3Y + 4f + boxS)
-      if (i < nBowled) {
-        val c = chips!!.getJSONObject(from + i)
-        val kind = c.optString("kind")
-        val bgc = when (kind) {
-          "four" -> color(p.optString("four"), Color.rgb(37, 99, 168))
-          "six" -> color(p.optString("six"), Color.rgb(126, 63, 216))
-          "wicket" -> color(p.optString("wicket"), Color.rgb(215, 38, 61))
-          "extra" -> accent
-          else -> Color.argb(38, 255, 255, 255)
-        }
-        fill(bgc)
-        canvas.drawRoundRect(boxRect, 5f, 5f, paint)
-        text(boxS * 0.52f, heavy, if (kind == "extra") readableOn(bgc) else Color.WHITE, Paint.Align.CENTER)
-        canvas.drawText(c.optString("label"), bx + boxS / 2, row3Y + 4f + boxS * 0.72f, paint)
-      } else {
-        paint.reset()
-        paint.isAntiAlias = true
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 1.5f
-        paint.color = Color.argb(128, 255, 255, 255)
-        canvas.drawRoundRect(boxRect, 5f, 5f, paint)
-      }
-      bx += boxS + 5f
-    }
+    overBoxes(m, navX + 100f, row3Y + 4f, 21f, p)
 
-    // Badges last, over the joints: shields in each side's own colour, taller
-    // than the whole assembly — the gallery logo large on a white plate, the
-    // short name beneath; with no logo, the short name stands big instead.
-    fun badge(x: Float, colour: Int, short: String, logoPath: String?, resolved: Bitmap?) {
-      val rect = RectF(x, y0, x + badgeW, assemblyBottom + badgeDown)
-      fill(colour)
-      canvas.drawRoundRect(rect, 11f, 11f, paint)
-      paint.reset()
-      paint.isAntiAlias = true
-      paint.style = Paint.Style.STROKE
-      paint.strokeWidth = 1.5f
-      paint.color = Color.argb(102, 255, 255, 255)
-      canvas.drawRoundRect(rect, 11f, 11f, paint)
-      val bmp = badgeBitmap(logoPath, resolved)
-      if (bmp != null) {
-        val iw = badgeW * 0.76f
-        val plate = RectF(x + (badgeW - iw) / 2, barTop + 6f, x + (badgeW + iw) / 2, barTop + 6f + iw)
-        fill(Color.WHITE)
-        canvas.drawRoundRect(plate, 6f, 6f, paint)
-        canvas.save()
-        canvas.clipRect(plate)
-        paint.reset()
-        paint.isAntiAlias = true
-        paint.isFilterBitmap = true
-        canvas.drawBitmap(bmp, null, plate, paint)
-        canvas.restore()
-        text(13f, heavy, readableOn(colour), Paint.Align.CENTER)
-        canvas.drawText(fit(short.uppercase(), badgeW - 8f), x + badgeW / 2, assemblyBottom + badgeDown - 7f, paint)
-      } else {
-        text(30f, heavyItalic, readableOn(colour), Paint.Align.CENTER)
-        canvas.drawText(fit(short.uppercase(), badgeW - 10f), x + badgeW / 2, barTop + mainH / 2 + 10f, paint)
-      }
-    }
-    badge(x0, teamColour, team?.optString("short") ?: "", team?.optString("logo"), logoTeamBmp)
-    badge(x0 + w - badgeW, oppColour, m.optString("opponent"), m.optString("opponentLogo"), logoOppBmp)
+    // Badges last, over the joints: crest medallions in each side's own
+    // colour, centred on the main bar and standing proud of it.
+    crestBadge(x0 + badgeW / 2, barTop + mainH / 2, badgeW / 2, teamColour, team?.optString("short") ?: "", team?.optString("logo"), logoTeamBmp)
+    crestBadge(x0 + w - badgeW / 2, barTop + mainH / 2, badgeW / 2, oppColour, m.optString("opponent"), m.optString("opponentLogo"), logoOppBmp)
 
     // One rotating fact under the assembly, when the model carries facts.
     val fact = rotFacts(m, 1)
@@ -3078,28 +2687,38 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
    */
   private fun overBoxes(m: JSONObject, x: Float, y: Float, size: Float, p: JSONObject): Float {
     val chips = m.optJSONArray("chips")
-    val nAll = chips?.length() ?: 0
-    val from = max(0, nAll - 8)
-    val nBowled = nAll - from
+    val nBowled = chips?.length() ?: 0
     val slots = max(6, nBowled)
-    val boxS = if (nBowled > 6) size - 3f else size
+    // Every ball gets its box: past the designed eight the boxes (and gap)
+    // shrink to the eight-box span instead of dropping the first balls.
+    val gap = if (nBowled > 8) 2f else 5f
+    val boxS = if (nBowled > 8) (8f * (size - 3f) + 7f * 5f - (nBowled - 1) * gap) / nBowled else if (nBowled > 6) size - 3f else size
     var bx = x
     for (i in 0 until slots) {
       val boxRect = RectF(bx, y, bx + boxS, y + boxS)
       if (i < nBowled) {
-        val c = chips!!.getJSONObject(from + i)
+        val c = chips!!.getJSONObject(i)
         val kind = c.optString("kind")
         val bgc = when (kind) {
           "four" -> color(p.optString("four"), Color.rgb(37, 99, 168))
           "six" -> color(p.optString("six"), Color.rgb(126, 63, 216))
           "wicket" -> color(p.optString("wicket"), Color.rgb(215, 38, 61))
           "extra" -> color(p.optString("accent"), Color.rgb(255, 201, 60))
+          "empty" -> Color.TRANSPARENT
           else -> Color.argb(38, 255, 255, 255)
         }
         fill(bgc)
         canvas.drawRoundRect(boxRect, 5f, 5f, paint)
+        if (kind == "empty") {
+          paint.reset()
+          paint.isAntiAlias = true
+          paint.style = Paint.Style.STROKE
+          paint.strokeWidth = 1.5f
+          paint.color = Color.argb(128, 255, 255, 255)
+          canvas.drawRoundRect(boxRect, 5f, 5f, paint)
+        }
         text(boxS * 0.52f, heavy, if (kind == "extra") readableOn(bgc) else Color.WHITE, Paint.Align.CENTER)
-        canvas.drawText(c.optString("label"), bx + boxS / 2, y + boxS * 0.72f, paint)
+        canvas.drawText(fit(c.optString("label"), boxS), bx + boxS / 2, y + boxS * 0.72f, paint)
       } else {
         paint.reset()
         paint.isAntiAlias = true
@@ -3108,7 +2727,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
         paint.color = Color.argb(128, 255, 255, 255)
         canvas.drawRoundRect(boxRect, 5f, 5f, paint)
       }
-      bx += boxS + 5f
+      bx += boxS + gap
     }
     return bx
   }
@@ -3227,14 +2846,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       text(13.5f, heavy, accent, Paint.Align.RIGHT)
       canvas.drawText(figures, 1224f, 607f, paint)
     }
-    val chips = m.optJSONArray("chips")
-    val n = chips?.length() ?: 0
-    val from = max(0, n - 8)
-    var cx = 960f + 9f
-    for (i in from until n) {
-      ballDisc(chips!!.getJSONObject(i), cx, 621f, 9f, i == n - 1, Color.rgb(34, 51, 92), p)
-      cx += 24f
-    }
+    ballRow(m, 960f + 9f, 621f, 24f, 9f, Color.rgb(34, 51, 92), p, 8)
     return 560f
   }
 
@@ -3326,114 +2938,6 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     return 556f
   }
 
-  /**
-   * Card Stack: one long card on top with the teams, the big score and the total
-   * overs; below it two cards for the two players; on the right one long card
-   * with the bowler's name and figures; below that This Over; below everything
-   * a centred dark strip with RUN RATE. The cards sit in the batting side's
-   * colour; the strip stays dark. The top card's score is the flip zone — the
-   * word rides its own flip-coloured card over the score area, the teams and
-   * overs staying visible around it. Mirrors CardStack in ScoreBar.tsx.
-   */
-  private fun drawCardStack(m: JSONObject): Float {
-    val p = m.optJSONObject("palette") ?: return 0f
-    val bg = color(p.optString("bg"), Color.rgb(16, 24, 46))
-    val muted = color(p.optString("muted"), Color.rgb(159, 176, 201))
-    val accent = color(p.optString("accent"), Color.rgb(255, 201, 60))
-    val team = m.optJSONObject("team")
-    val bat = broadcast(color(team?.optString("colour"), Color.RED))
-    val ink = readableOn(bat)
-    val sub = Color.argb(166, 255, 255, 255)
-    val overs = m.optString("overs").substringBefore(" / ")
-    val total = m.optString("overs").substringAfter(" / ", "")
-
-    // Row 1: the teams, the big score and the total overs on one long card.
-    val row1 = RectF(40f, 462f, 1240f, 520f)
-    fill(bat)
-    canvas.drawRoundRect(row1, 8f, 8f, paint)
-    text(14f, heavy, ink)
-    canvas.drawText("${(team?.optString("short") ?: "").uppercase()} v ${m.optString("opponent").uppercase()}", 56f, 497f, paint)
-    if (total.isNotEmpty()) {
-      text(12f, heavy, sub, Paint.Align.RIGHT)
-      canvas.drawText(" / $total", 1224f, 497f, paint)
-      val totalW = paint.measureText(" / $total")
-      text(17f, heavy, ink, Paint.Align.RIGHT)
-      canvas.drawText(overs, 1224f - totalW, 497f, paint)
-    } else {
-      text(17f, heavy, ink, Paint.Align.RIGHT)
-      canvas.drawText(overs, 1224f, 497f, paint)
-    }
-    val ev = flipEvent(m)
-    if (ev != null) {
-      val zone = RectF(520f, 466f, 760f, 516f)
-      canvas.save()
-      canvas.clipPath(Path().apply { addRoundRect(zone, 8f, 8f, Path.Direction.CW) })
-      flipWord(zone, ev)
-      canvas.restore()
-    } else {
-      text(30f, heavy, ink, Paint.Align.CENTER)
-      canvas.drawText(m.optString("score").replace('-', '/'), 640f, 501f, paint)
-    }
-
-    // Row 2: the two batter cards and the bowler card.
-    val batters = m.optJSONArray("batters")
-    if (batters != null) {
-      for (i in 0 until min(2, batters.length())) {
-        val b = batters.getJSONObject(i)
-        val card = RectF(40f + i * 371f, 526f, 40f + i * 371f + 365f, 588f)
-        fill(bat)
-        canvas.drawRoundRect(card, 8f, 8f, paint)
-        batterRow(b, card.left + 14f, 556f, card.right - 14f, 13.5f, 16f, 11.5f, ink, sub, accent, 0, star = true)
-        text(9f, heavy, sub)
-        paint.letterSpacing = 0.2f
-        canvas.drawText(if (b.optBoolean("onStrike")) "ON STRIKE" else "BATTER", card.left + 14f, 575f, paint)
-      }
-    }
-    val bowlerCard = RectF(782f, 526f, 1240f, 588f)
-    fill(bat)
-    canvas.drawRoundRect(bowlerCard, 8f, 8f, paint)
-    text(8.5f, heavy, sub)
-    paint.letterSpacing = 0.23f
-    canvas.drawText("BOWLING", 796f, 552f, paint)
-    val bowler = m.optJSONObject("bowler")
-    val bowlerName = (bowler?.optString("name") ?: optStr(m, "opponentName") ?: "").uppercase()
-    val figures = bowler?.optString("figures") ?: ""
-    text(13.5f, heavy, accent)
-    val figW = if (figures.isNotEmpty()) paint.measureText(figures) else 0f
-    text(14f, heavy, ink)
-    canvas.drawText(fit(bowlerName, 1226f - 796f - figW - 9f), 796f, 573f, paint)
-    if (figures.isNotEmpty()) {
-      text(13.5f, heavy, accent, Paint.Align.RIGHT)
-      canvas.drawText(figures, 1226f, 573f, paint)
-    }
-
-    // Row 3: This Over under the bowler card.
-    val overCard = RectF(782f, 594f, 1240f, 636f)
-    fill(bat)
-    canvas.drawRoundRect(overCard, 8f, 8f, paint)
-    text(8.5f, heavy, sub)
-    paint.letterSpacing = 0.23f
-    canvas.drawText("THIS OVER", 796f, 609f, paint)
-    overBoxes(m, 796f, 614f, 18f, p)
-
-    // Row 4: the centred dark RUN RATE strip.
-    val crr = optStr(m, "crr") ?: "—"
-    text(11f, heavy, muted)
-    paint.letterSpacing = 0.16f
-    val rrW = paint.measureText("RUN RATE ")
-    text(13.5f, heavy, Color.WHITE)
-    val crrW = paint.measureText(crr)
-    val stripW = rrW + crrW + 40f
-    val strip = RectF(640f - stripW / 2, 644f, 640f + stripW / 2, 670f)
-    fill(bg)
-    canvas.drawRoundRect(strip, 13f, 13f, paint)
-    text(11f, heavy, muted)
-    paint.letterSpacing = 0.16f
-    canvas.drawText("RUN RATE ", strip.left + 20f, 662f, paint)
-    text(13.5f, heavy, Color.WHITE)
-    canvas.drawText(crr, strip.left + 20f + rrW, 662f, paint)
-    return 462f
-  }
 
   /**
    * Equation: the first batter plain, the striker in a dark pill, a dark centre
@@ -3551,8 +3055,10 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     if (venue.isNotEmpty()) {
       text(11f, heavy, sub)
       paint.letterSpacing = 0.11f
-      canvas.drawText(fit(venue, 370f), 710f, 622f, paint)
+      canvas.drawText(fit(venue, 370f), 710f, 614f, paint)
     }
+    // This over's six circles, like every other design (FAISAL, 2026-12-18).
+    ballRow(m, 718f, 634f, 21f, 8.5f, Color.rgb(34, 51, 92), p, 8)
     return 560f
   }
 
@@ -3654,43 +3160,9 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     }
     overBoxes(m, 842f, 608f, 18f, p)
 
-    // The badges last, standing proud of the bar above and below it — the
-    // gallery logo large on a white plate with the short name beneath, or the
-    // short name big where the logo would be. Mirrors the PSL badge.
-    fun badge(x: Float, colour: Int, short: String, logoPath: String?, resolved: Bitmap?) {
-      val rect = RectF(x, 550f, x + 88f, 658f)
-      fill(colour)
-      canvas.drawRoundRect(rect, 11f, 11f, paint)
-      paint.reset()
-      paint.isAntiAlias = true
-      paint.style = Paint.Style.STROKE
-      paint.strokeWidth = 1.5f
-      paint.color = Color.argb(102, 255, 255, 255)
-      canvas.drawRoundRect(rect, 11f, 11f, paint)
-      val bmp = badgeBitmap(logoPath, resolved)
-      if (bmp != null) {
-        val iw = 88f * 0.72f
-        val plate = RectF(x + (88f - iw) / 2, 566f, x + (88f + iw) / 2, 566f + iw)
-        fill(Color.WHITE)
-        canvas.drawRoundRect(plate, 8f, 8f, paint)
-        canvas.save()
-        canvas.clipRect(plate)
-        paint.reset()
-        paint.isAntiAlias = true
-        paint.isFilterBitmap = true
-        canvas.drawBitmap(bmp, null, plate, paint)
-        canvas.restore()
-        text(10.5f, heavy, readableOn(colour), Paint.Align.CENTER)
-        canvas.drawText(fit(short.uppercase(), 80f), x + 44f, 646f, paint)
-      } else {
-        text(26f, heavy, readableOn(colour), Paint.Align.CENTER)
-        canvas.drawText(fit(short.uppercase(), 78f), x + 44f, 612f, paint)
-        text(10.5f, heavy, readableOn(colour), Paint.Align.CENTER)
-        canvas.drawText(fit(short.uppercase(), 80f), x + 44f, 646f, paint)
-      }
-    }
-    badge(40f, bat, team?.optString("short") ?: "", team?.optString("logo"), logoTeamBmp)
-    badge(1152f, bowl, m.optString("opponent"), m.optString("opponentLogo"), logoOppBmp)
+    // The crest medallions last, standing proud of the bar at both edges.
+    crestBadge(88f, 604f, 48f, bat, team?.optString("short") ?: "", team?.optString("logo"), logoTeamBmp)
+    crestBadge(1192f, 604f, 48f, bowl, m.optString("opponent"), m.optString("opponentLogo"), logoOppBmp)
     return 550f
   }
 
@@ -3751,13 +3223,16 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
 
     val chips = m.optJSONArray("chips")
     val n = chips?.length() ?: 0
-    val from = max(0, n - 6)
+    // Every ball, shrinking to fit after the score when extras stretch it.
+    var chipSize = 26f
+    val chipGap = if (n > 8) 2f else 5f
+    while (chipSize > 8f && chipsWidthLegacy(m, chipSize, chipGap) > x0 + w - 12f - (sx + scoreW + 16f)) chipSize -= 2f
     var chipsW = 0f
-    for (i in from until n) chipsW += chipWidth(chips!!.getJSONObject(i), if (i == n - 1) 28f else 26f) + 5f
+    for (i in 0 until n) chipsW += chipWidth(chips!!.getJSONObject(i), if (i == n - 1) chipSize + 2f else chipSize) + chipGap
     var cx = max(sx + scoreW + 16f, x0 + w - 12f - chipsW)
-    for (i in from until n) {
-      val size = if (i == n - 1) 28f else 26f
-      cx += chip(chips!!.getJSONObject(i), cx, y0 + topH / 2 - size / 2, size) + 5f
+    for (i in 0 until n) {
+      val size = if (i == n - 1) chipSize + 2f else chipSize
+      cx += chip(chips!!.getJSONObject(i), cx, y0 + topH / 2 - size / 2, size) + chipGap
     }
     // The flip: the top row's score zone becomes the event banner.
     flipEvent(m)?.let { flipWord(RectF(x0 + teamW, y0, x0 + w, y0 + topH), it) }
@@ -3958,13 +3433,16 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       text(19f, heavy, accent)
       canvas.drawText(figures, bx + wSlide + nameW + 10f, y0 + 30f, paint)
     }
+    // Every ball of the over, shrinking to fit the bowler block.
+    var chipSize = 30f
+    val chipGap = if ((m.optJSONArray("chips")?.length() ?: 0) > 8) 2f else 6f
+    while (chipSize > 8f && chipsWidthLegacy(m, chipSize, chipGap) > bowlerW - 36f) chipSize -= 2f
     var cx = bx
     val chips = m.optJSONArray("chips")
     val n = chips?.length() ?: 0
-    val from = max(0, n - 8)
-    for (i in from until n) {
-      val size = if (i == n - 1) 32f else 30f
-      cx += chip(chips!!.getJSONObject(i), cx, y0 + 44f - (size - 30f) / 2f, size) + 6f
+    for (i in 0 until n) {
+      val size = if (i == n - 1) chipSize + 2f else chipSize
+      cx += chip(chips!!.getJSONObject(i), cx, y0 + 44f - (size - 30f) / 2f, size) + chipGap
     }
 
     // Light from above, team colour along the top edge
@@ -4240,8 +3718,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     val bnw = paint.measureText(bName)
     text(18f, heavy, oc)
     val bfw = if (bFig.isNotEmpty()) paint.measureText(bFig) else 0f
-    val chips = m.optJSONArray("chips")
-    val nChips = chips?.length() ?: 0
+    val nChips = m.optJSONArray("chips")?.length() ?: 0
     val shown = min(nChips, 6)
     val cw = if (shown > 0) shown * 22f - 3f else 0f
     val bw2 = 30f + lw + 10f + bnw + (if (bFig.isNotEmpty()) 9f + bfw else 0f) + (if (cw > 0) 10f + cw else 0f)
@@ -4260,11 +3737,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       canvas.drawText(bFig, btx, 680f, paint)
       btx += bfw
     }
-    var ccx = btx + 10f + 9.5f
-    for (i in max(0, nChips - shown) until nChips) {
-      ballDisc(chips!!.getJSONObject(i), ccx, 674f, 9.5f, i == nChips - 1, Color.argb(30, 35, 41, 70), p)
-      ccx += 22f
-    }
+    ballRow(m, btx + 10f + 9.5f, 674f, 22f, 9.5f, Color.argb(30, 35, 41, 70), p)
     // The chase banner on a raised accent pill.
     val banner = optStr(m, "banner")
     if (banner != null) {
@@ -4618,8 +4091,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     val bnw = paint.measureText(bName)
     text(17.5f, heavy, accent)
     val bfw = if (bFig.isNotEmpty()) paint.measureText(bFig) else 0f
-    val chips = m.optJSONArray("chips")
-    val nChips = chips?.length() ?: 0
+    val nChips = m.optJSONArray("chips")?.length() ?: 0
     val shown = min(nChips, 6)
     val cw = if (shown > 0) shown * 21f - 2f else 0f
     val bw2 = 30f + lw + 10f + bnw + (if (bFig.isNotEmpty()) 9f + bfw else 0f) + (if (cw > 0) 10f + cw else 0f)
@@ -4644,11 +4116,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       canvas.drawText(bFig, btx, 681f, paint)
       btx += bfw
     }
-    var ccx = btx + 10f + 9f
-    for (i in max(0, nChips - shown) until nChips) {
-      ballDisc(chips!!.getJSONObject(i), ccx, 675f, 9f, i == nChips - 1, Color.argb(41, 255, 255, 255), p)
-      ccx += 21f
-    }
+    ballRow(m, btx + 10f + 9f, 675f, 21f, 9f, Color.argb(41, 255, 255, 255), p)
     // The chase banner on a brass pill in the tabs row.
     val banner = optStr(m, "banner")
     if (banner != null) {
@@ -4874,14 +4342,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       text(18f, heavy, accent, Paint.Align.RIGHT)
       canvas.drawText(bowler.optString("figures"), 1218f, 684f, paint)
     }
-    val chips = m.optJSONArray("chips")
-    val nChips = chips?.length() ?: 0
-    val shown = min(nChips, 6)
-    var ccx = 757.5f
-    for (i in max(0, nChips - shown) until nChips) {
-      ballDisc(chips!!.getJSONObject(i), ccx, 701f, 8.5f, i == nChips - 1, Color.argb(41, 255, 255, 255), p)
-      ccx += 20f
-    }
+    ballRow(m, 757.5f, 701f, 20f, 8.5f, Color.argb(41, 255, 255, 255), p)
     return 536f
   }
 
@@ -5002,14 +4463,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       canvas.drawText("  ${bowler.optString("figures")}", bx, 627f, paint)
       bx += paint.measureText("  ${bowler.optString("figures")}")
     }
-    val chips = m.optJSONArray("chips")
-    val nChips = chips?.length() ?: 0
-    val shown = min(nChips, 6)
-    var ccx = bx + 12f + 8f
-    for (i in max(0, nChips - shown) until nChips) {
-      ballDisc(chips!!.getJSONObject(i), ccx, 619f, 8f, i == nChips - 1, Color.argb(20, 22, 24, 29), p)
-      ccx += 19f
-    }
+    ballRow(m, bx + 12f + 8f, 619f, 19f, 8f, Color.argb(20, 22, 24, 29), p)
     // The fielding side: name and a miniature ring.
     text(13.5f, heavy, ink, Paint.Align.RIGHT)
     canvas.drawText(fit((optStr(m, "opponentName") ?: "").uppercase(), 130f), 1180f, 626f, paint)
@@ -5131,14 +4585,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       text(15.5f, heavy, accent)
       canvas.drawText(figures, 856f, 602f, paint)
     }
-    val chips = m.optJSONArray("chips")
-    val nChips = chips?.length() ?: 0
-    val shown = min(nChips, 6)
-    var ccx = 865f
-    for (i in max(0, nChips - shown) until nChips) {
-      ballDisc(chips!!.getJSONObject(i), ccx, 613f, 9f, i == nChips - 1, Color.argb(38, 255, 255, 255), p)
-      ccx += 21f
-    }
+    ballRow(m, 865f, 613f, 21f, 9f, Color.argb(38, 255, 255, 255), p)
     // The opponent panel and disc.
     fill(oc)
     canvas.drawRoundRect(RectF(990f, 544f, 1180f, 612f), 12f, 12f, paint)
@@ -5352,14 +4799,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       text(15.5f, heavy, accent)
       canvas.drawText(bowler.optString("figures"), 742f + bw2 + 10f, 694f, paint)
     }
-    val chips = m.optJSONArray("chips")
-    val nChips = chips?.length() ?: 0
-    val shown = min(nChips, 6)
-    var ccx = 1020f
-    for (i in max(0, nChips - shown) until nChips) {
-      ballDisc(chips!!.getJSONObject(i), ccx, 686f, 8.5f, i == nChips - 1, Color.argb(41, 255, 255, 255), p)
-      ccx += 20f
-    }
+    ballRow(m, 1020f, 686f, 20f, 8.5f, Color.argb(41, 255, 255, 255), p)
     return 540f
   }
 
@@ -5537,14 +4977,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       text(15.5f, heavy, accent)
       canvas.drawText(bowler.optString("figures"), 742f + bw2 + 10f, 694f, paint)
     }
-    val chips = m.optJSONArray("chips")
-    val nChips = chips?.length() ?: 0
-    val shown = min(nChips, 6)
-    var ccx = 1020f
-    for (i in max(0, nChips - shown) until nChips) {
-      ballDisc(chips!!.getJSONObject(i), ccx, 686f, 8.5f, i == nChips - 1, Color.argb(41, 255, 255, 255), p)
-      ccx += 20f
-    }
+    ballRow(m, 1020f, 686f, 20f, 8.5f, Color.argb(41, 255, 255, 255), p)
     return 535f
   }
 
@@ -5707,14 +5140,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       text(15.5f, heavy, cyan)
       canvas.drawText(bowler.optString("figures"), 725f + bw2 + 10f, 686f, paint)
     }
-    val chips = m.optJSONArray("chips")
-    val nChips = chips?.length() ?: 0
-    val shown = min(nChips, 6)
-    var ccx = 1020f
-    for (i in max(0, nChips - shown) until nChips) {
-      ballDisc(chips!!.getJSONObject(i), ccx, 678f, 8.5f, i == nChips - 1, Color.argb(41, 255, 255, 255), p)
-      ccx += 20f
-    }
+    ballRow(m, 1020f, 678f, 20f, 8.5f, Color.argb(41, 255, 255, 255), p)
     return 532f
   }
 
@@ -5893,14 +5319,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       text(15.5f, heavy, ochre)
       canvas.drawText(bowler.optString("figures"), 725f + bw2 + 10f, 686f, paint)
     }
-    val chips = m.optJSONArray("chips")
-    val nChips = chips?.length() ?: 0
-    val shown = min(nChips, 6)
-    var ccx = 1020f
-    for (i in max(0, nChips - shown) until nChips) {
-      ballDisc(chips!!.getJSONObject(i), ccx, 678f, 8.5f, i == nChips - 1, Color.argb(41, 255, 255, 255), p)
-      ccx += 20f
-    }
+    ballRow(m, 1020f, 678f, 20f, 8.5f, Color.argb(41, 255, 255, 255), p)
     return 532f
   }
 
@@ -6085,14 +5504,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       text(15.5f, heavy, cyan)
       canvas.drawText(bowler.optString("figures"), 725f + bw2 + 10f, 686f, paint)
     }
-    val chips = m.optJSONArray("chips")
-    val nChips = chips?.length() ?: 0
-    val shown = min(nChips, 6)
-    var ccx = 1020f
-    for (i in max(0, nChips - shown) until nChips) {
-      ballDisc(chips!!.getJSONObject(i), ccx, 678f, 8.5f, i == nChips - 1, Color.argb(41, 255, 255, 255), p)
-      ccx += 20f
-    }
+    ballRow(m, 1020f, 678f, 20f, 8.5f, Color.argb(41, 255, 255, 255), p)
     return 532f
   }
 
@@ -6276,14 +5688,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       text(15.5f, heavy, gold)
       canvas.drawText(bowler.optString("figures"), 725f + bw2 + 10f, 686f, paint)
     }
-    val chips = m.optJSONArray("chips")
-    val nChips = chips?.length() ?: 0
-    val shown = min(nChips, 6)
-    var ccx = 1020f
-    for (i in max(0, nChips - shown) until nChips) {
-      ballDisc(chips!!.getJSONObject(i), ccx, 678f, 8.5f, i == nChips - 1, Color.argb(41, 255, 255, 255), p)
-      ccx += 20f
-    }
+    ballRow(m, 1020f, 678f, 20f, 8.5f, Color.argb(41, 255, 255, 255), p)
     return 532f
   }
 
@@ -6487,14 +5892,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       text(15.5f, heavy, cyan)
       canvas.drawText(bowler.optString("figures"), 725f + bw2 + 10f, 686f, paint)
     }
-    val chips = m.optJSONArray("chips")
-    val nChips = chips?.length() ?: 0
-    val shown = min(nChips, 6)
-    var ccx = 1020f
-    for (i in max(0, nChips - shown) until nChips) {
-      ballDisc(chips!!.getJSONObject(i), ccx, 678f, 8.5f, i == nChips - 1, Color.argb(41, 255, 255, 255), p)
-      ccx += 20f
-    }
+    ballRow(m, 1020f, 678f, 20f, 8.5f, Color.argb(41, 255, 255, 255), p)
     return 532f
   }
 
@@ -6643,14 +6041,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       text(15.5f, heavy, surface)
       canvas.drawText(bowler.optString("figures"), 725f + bw2 + 10f, 686f, paint)
     }
-    val chips = m.optJSONArray("chips")
-    val nChips = chips?.length() ?: 0
-    val shown = min(nChips, 6)
-    var ccx = 1020f
-    for (i in max(0, nChips - shown) until nChips) {
-      ballDisc(chips!!.getJSONObject(i), ccx, 678f, 8.5f, i == nChips - 1, Color.argb(41, 0, 0, 0), p)
-      ccx += 20f
-    }
+    ballRow(m, 1020f, 678f, 20f, 8.5f, Color.argb(41, 0, 0, 0), p)
     return 532f
   }
 
@@ -6847,14 +6238,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       text(15.5f, heavy, gold)
       canvas.drawText(bowler.optString("figures"), 725f + bw2 + 10f, 686f, paint)
     }
-    val chips = m.optJSONArray("chips")
-    val nChips = chips?.length() ?: 0
-    val shown = min(nChips, 6)
-    var ccx = 1020f
-    for (i in max(0, nChips - shown) until nChips) {
-      ballDisc(chips!!.getJSONObject(i), ccx, 678f, 8.5f, i == nChips - 1, Color.argb(41, 0, 0, 0), p)
-      ccx += 20f
-    }
+    ballRow(m, 1020f, 678f, 20f, 8.5f, Color.argb(41, 0, 0, 0), p)
     return 532f
   }
 
@@ -7008,14 +6392,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       text(15.5f, heavy, pink)
       canvas.drawText(bowler.optString("figures"), 725f + bw2 + 10f, 686f, paint)
     }
-    val chips = m.optJSONArray("chips")
-    val nChips = chips?.length() ?: 0
-    val shown = min(nChips, 6)
-    var ccx = 1020f
-    for (i in max(0, nChips - shown) until nChips) {
-      ballDisc(chips!!.getJSONObject(i), ccx, 678f, 8.5f, i == nChips - 1, Color.argb(41, 0, 0, 0), p)
-      ccx += 20f
-    }
+    ballRow(m, 1020f, 678f, 20f, 8.5f, Color.argb(41, 0, 0, 0), p)
     return 532f
   }
 
@@ -7200,14 +6577,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       text(15.5f, heavy, magenta)
       canvas.drawText(bowler.optString("figures"), 725f + bw2 + 10f, 686f, paint)
     }
-    val chips = m.optJSONArray("chips")
-    val nChips = chips?.length() ?: 0
-    val shown = min(nChips, 6)
-    var ccx = 1020f
-    for (i in max(0, nChips - shown) until nChips) {
-      ballDisc(chips!!.getJSONObject(i), ccx, 678f, 8.5f, i == nChips - 1, Color.argb(41, 0, 0, 0), p)
-      ccx += 20f
-    }
+    ballRow(m, 1020f, 678f, 20f, 8.5f, Color.argb(41, 0, 0, 0), p)
     return 532f
   }
 
@@ -7361,14 +6731,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       text(15.5f, heavy, black)
       canvas.drawText(bowler.optString("figures"), 723f + bw2 + 10f, 686f, paint)
     }
-    val chips = m.optJSONArray("chips")
-    val nChips = chips?.length() ?: 0
-    val shown = min(nChips, 6)
-    var ccx = 1020f
-    for (i in max(0, nChips - shown) until nChips) {
-      ballDisc(chips!!.getJSONObject(i), ccx, 678f, 8.5f, i == nChips - 1, Color.argb(41, 0, 0, 0), p)
-      ccx += 20f
-    }
+    ballRow(m, 1020f, 678f, 20f, 8.5f, Color.argb(41, 0, 0, 0), p)
     return 532f
   }
 
@@ -7526,14 +6889,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       text(15.5f, heavy, violet)
       canvas.drawText(bowler.optString("figures"), 725f + bw2 + 10f, 686f, paint)
     }
-    val chips = m.optJSONArray("chips")
-    val nChips = chips?.length() ?: 0
-    val shown = min(nChips, 6)
-    var ccx = 1020f
-    for (i in max(0, nChips - shown) until nChips) {
-      ballDisc(chips!!.getJSONObject(i), ccx, 678f, 8.5f, i == nChips - 1, Color.argb(41, 0, 0, 0), p)
-      ccx += 20f
-    }
+    ballRow(m, 1020f, 678f, 20f, 8.5f, Color.argb(41, 0, 0, 0), p)
     return 532f
   }
 
@@ -7690,14 +7046,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       text(15.5f, heavy, ink)
       canvas.drawText(bowler.optString("figures"), 725f + bw2 + 10f, 686f, paint)
     }
-    val chips = m.optJSONArray("chips")
-    val nChips = chips?.length() ?: 0
-    val shown = min(nChips, 6)
-    var ccx = 1020f
-    for (i in max(0, nChips - shown) until nChips) {
-      ballDisc(chips!!.getJSONObject(i), ccx, 678f, 8.5f, i == nChips - 1, Color.argb(41, 0, 0, 0), p)
-      ccx += 20f
-    }
+    ballRow(m, 1020f, 678f, 20f, 8.5f, Color.argb(41, 0, 0, 0), p)
     return 532f
   }
 
@@ -7857,14 +7206,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       text(15.5f, heavy, navyText)
       canvas.drawText(bowler.optString("figures"), 725f + bw2 + 10f, 686f, paint)
     }
-    val chips = m.optJSONArray("chips")
-    val nChips = chips?.length() ?: 0
-    val shown = min(nChips, 6)
-    var ccx = 1020f
-    for (i in max(0, nChips - shown) until nChips) {
-      ballDisc(chips!!.getJSONObject(i), ccx, 678f, 8.5f, i == nChips - 1, Color.argb(41, 0, 0, 0), p)
-      ccx += 20f
-    }
+    ballRow(m, 1020f, 678f, 20f, 8.5f, Color.argb(41, 0, 0, 0), p)
     return 532f
   }
 
@@ -8034,14 +7376,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       text(15.5f, heavy, oc)
       canvas.drawText(bowler.optString("figures"), 725f + bw2 + 10f, 686f, paint)
     }
-    val chips = m.optJSONArray("chips")
-    val nChips = chips?.length() ?: 0
-    val shown = min(nChips, 6)
-    var ccx = 1020f
-    for (i in max(0, nChips - shown) until nChips) {
-      ballDisc(chips!!.getJSONObject(i), ccx, 678f, 8.5f, i == nChips - 1, Color.argb(41, 0, 0, 0), p)
-      ccx += 20f
-    }
+    ballRow(m, 1020f, 678f, 20f, 8.5f, Color.argb(41, 0, 0, 0), p)
     return 532f
   }
 
@@ -8215,14 +7550,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       text(15.5f, heavy, amber)
       canvas.drawText(bowler.optString("figures"), 725f + bw2 + 10f, 686f, paint)
     }
-    val chips = m.optJSONArray("chips")
-    val nChips = chips?.length() ?: 0
-    val shown = min(nChips, 6)
-    var ccx = 1020f
-    for (i in max(0, nChips - shown) until nChips) {
-      ballDisc(chips!!.getJSONObject(i), ccx, 678f, 8.5f, i == nChips - 1, Color.argb(41, 0, 0, 0), p)
-      ccx += 20f
-    }
+    ballRow(m, 1020f, 678f, 20f, 8.5f, Color.argb(41, 0, 0, 0), p)
     return 532f
   }
 
@@ -8467,189 +7795,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     return 532f
   }
 
-  /** A Cyberpunk end plate (native): a skewed parallelogram in the team
-   * colour, ringed with neon, the badge at its centre. */
-  private fun cyberPlate(x: Float, y: Float, colour: Int, neon: Int, short: String, logo: String?, bmp: Bitmap?) {
-    fill(colour)
-    val path = Path().apply {
-      moveTo(x + 12f, y)
-      lineTo(x + 84f, y)
-      lineTo(x + 72f, y + 88f)
-      lineTo(x, y + 88f)
-      close()
-    }
-    canvas.drawPath(path, paint)
-    paint.style = Paint.Style.STROKE
-    paint.strokeWidth = 2f
-    fill(neon)
-    canvas.drawPath(path, paint)
-    paint.style = Paint.Style.FILL
-    disc3d(x + 42f, y + 44f, 27f, colour, short, logo, bmp)
-  }
 
-  /**
-   * Cyberpunk (30-design batch, 2026-12-09): a dark gunmetal bar lit by
-   * neon — cyan borders and glowing numerals, pink under-rules and chase
-   * lighting, angular plates at the ends in the teams' colours ringed
-   * with neon. The score and fact values are drawn RAISED (dark offset
-   * underlay + glow) per FAISAL's big-and-raised type rule. Mirrors
-   * Cyberpunk in ScoreBar.tsx.
-   */
-  private fun drawCyberpunk(m: JSONObject): Float {
-    val p = m.optJSONObject("palette") ?: return 0f
-    val muted = color(p.optString("muted"), Color.rgb(155, 163, 180))
-    val cyan = Color.rgb(0, 240, 255)
-    val pink = Color.rgb(255, 46, 136)
-    val team = m.optJSONObject("team")
-    val teamColour = color(team?.optString("colour"), Color.RED)
-    val oppColour = color(m.optString("opponentColour"), Color.RED)
-    val tc = broadcast(teamColour)
-    val oc = broadcast(oppColour)
-
-    // The gunmetal bar with a neon cast glow.
-    fill(color(p.optString("bg"), Color.rgb(11, 11, 18)))
-    paint.setShadowLayer(22f, 0f, 6f, Color.argb(102, 0, 240, 255))
-    canvas.drawRoundRect(RectF(46f, 532f, 1234f, 708f), 8f, 8f, paint)
-    paint.clearShadowLayer()
-    strokeRoundRect(RectF(46f, 532f, 1234f, 708f), 8f, Color.argb(128, 0, 240, 255), 1.5f)
-    // Top row: plate | score | fact | fielding | plate.
-    cyberPlate(58f, 544f, tc, cyan, team?.optString("short") ?: "", team?.optString("logo"), logoTeamBmp)
-    val zone = RectF(156f, 544f, 516f, 632f)
-    val ev = flipEvent(m)
-    if (ev != null) {
-      canvas.save()
-      canvas.clipPath(Path().apply { addRoundRect(zone, 4f, 4f, Path.Direction.CW) })
-      flipWord(zone, ev)
-      canvas.restore()
-    } else {
-      fill(Color.rgb(22, 22, 31))
-      canvas.drawRect(zone, paint)
-      fill(cyan)
-      canvas.drawRect(RectF(156f, 544f, 158f, 632f), paint)
-      text(11f, heavy, cyan)
-      canvas.drawText(fit((team?.optString("name") ?: "").uppercase(), 320f), 172f, 574f, paint)
-      val scoreText = m.optString("score").replace('-', '/')
-      // Raised: a dark underlay offset below, the glowing white on top.
-      text(44f, heavy, Color.argb(153, 0, 0, 0))
-      canvas.drawText(scoreText, 172f, 618f, paint)
-      text(44f, heavy, Color.WHITE)
-      paint.setShadowLayer(13f, 0f, 0f, Color.argb(191, 0, 240, 255))
-      canvas.drawText(scoreText, 172f, 616f, paint)
-      paint.clearShadowLayer()
-      val sw = paint.measureText(scoreText)
-      text(13.5f, heavy, pink)
-      canvas.drawText("${m.optString("overs").substringBefore(" / ")} OV", 172f + sw + 8f, 616f, paint)
-      fill(pink)
-      paint.setShadowLayer(6f, 0f, 0f, pink)
-      canvas.drawRect(RectF(172f, 624f, 472f, 626.5f), paint)
-      paint.clearShadowLayer()
-    }
-    // The neon fact cell.
-    val bannerS = optStr(m, "banner")
-    val chase = !m.isNull("target") && bannerS != null
-    fill(Color.rgb(16, 16, 24))
-    canvas.drawRect(RectF(532f, 544f, 852f, 632f), paint)
-    strokeRoundRect(RectF(532f, 544f, 852f, 632f), 0f, if (chase) Color.argb(140, 255, 46, 136) else Color.argb(102, 0, 240, 255), 1f)
-    run {
-      var label = ""
-      var value = ""
-      var sub: String? = null
-      if (chase) {
-        label = "TARGET ${m.optInt("target")}"
-        value = bannerS!!.uppercase()
-        val facts = m.optJSONArray("facts")
-        if (facts != null) {
-          for (i in 0 until facts.length()) {
-            val fj = facts.getJSONObject(i)
-            if (fj.optString("key") == "rrr") {
-              sub = "RRR ${fj.optString("value")}"
-              break
-            }
-          }
-        }
-      } else {
-        val winF = rotFacts(m, 1)
-        val f0 = if (winF != null && winF.length() > 0) winF.getJSONObject(0) else null
-        if (f0 != null) {
-          label = f0.optString("label").uppercase()
-          value = f0.optString("value").uppercase()
-        } else {
-          val strip = m.optJSONArray("strip")
-          val s0 = if (strip != null && strip.length() > 0) strip.getJSONObject(0).optString("text") else ""
-          if (s0.isNotEmpty()) {
-            label = "LIVE"
-            value = s0.uppercase()
-          } else {
-            label = "MATCH"
-            value = "${(team?.optString("short") ?: "").uppercase()} v ${m.optString("opponent").uppercase()}"
-          }
-        }
-      }
-      text(10.5f, heavy, if (chase) pink else cyan)
-      val lf = fit(label, 170f)
-      canvas.drawText(lf, 548f, 574f, paint)
-      if (sub != null) {
-        text(10.5f, heavy, pink)
-        canvas.drawText(fit(sub, 110f), 548f + paint.measureText(lf) + 10f, 574f, paint)
-      }
-      var vs = 36f
-      text(vs, heavy, Color.WHITE)
-      while (vs > 17f && paint.measureText(value) > 288f) {
-        vs -= 1.5f
-        text(vs, heavy, Color.WHITE)
-      }
-      text(vs, heavy, Color.argb(153, 0, 0, 0))
-      canvas.drawText(fit(value, 288f), 548f, 618f, paint)
-      text(vs, heavy, Color.WHITE)
-      paint.setShadowLayer(11f, 0f, 0f, if (chase) Color.argb(166, 255, 46, 136) else Color.argb(153, 0, 240, 255))
-      canvas.drawText(fit(value, 288f), 548f, 616f, paint)
-      paint.clearShadowLayer()
-    }
-    text(14f, heavy, Color.WHITE)
-    canvas.drawText(fit((optStr(m, "opponentName") ?: "").uppercase(), 150f), 868f, 584f, paint)
-    text(11.5f, heavy, muted)
-    val oppScore = optStr(m, "opponentScore")
-    canvas.drawText(if (oppScore != null) "$oppScore (${optStr(m, "opponentOvers") ?: ""})" else "YET TO BAT", 868f, 606f, paint)
-    cyberPlate(1056f, 544f, oc, pink, m.optString("opponent"), optStr(m, "opponentLogo"), logoOppBmp)
-    // The neon divider and the bottom row.
-    fill(Color.argb(77, 0, 240, 255))
-    canvas.drawRect(RectF(58f, 643f, 1222f, 644f), paint)
-    val batters = m.optJSONArray("batters")
-    for (i in 0 until (batters?.length() ?: 0)) {
-      val b = batters!!.getJSONObject(i)
-      val y = 676f + i * 23f
-      text(15.5f, heavy, Color.WHITE)
-      val nm = b.optString("name").uppercase() + if (b.optBoolean("onStrike")) " *" else ""
-      canvas.drawText(fit(nm, 380f), 62f, y, paint)
-      text(12f, heavy, muted, Paint.Align.RIGHT)
-      canvas.drawText("(${b.optInt("balls")})", 690f, y, paint)
-      val bw = paint.measureText("(${b.optInt("balls")})")
-      text(16.5f, heavy, Color.WHITE, Paint.Align.RIGHT)
-      canvas.drawText(b.optInt("runs").toString(), 690f - bw - 8f, y, paint)
-    }
-    fill(Color.argb(89, 255, 46, 136))
-    canvas.drawRect(RectF(706f, 656f, 707f, 696f), paint)
-    text(8.5f, heavy, pink)
-    canvas.drawText("BOWLING", 722f, 666f, paint)
-    val bowler = m.optJSONObject("bowler")
-    val bn = fit((bowler?.optString("name") ?: optStr(m, "opponentName") ?: "").uppercase(), 300f)
-    text(15.5f, heavy, Color.WHITE)
-    canvas.drawText(bn, 722f, 690f, paint)
-    if (bowler != null) {
-      val bw2 = paint.measureText(bn)
-      text(14.5f, heavy, cyan)
-      canvas.drawText(bowler.optString("figures"), 722f + bw2 + 10f, 690f, paint)
-    }
-    val chips = m.optJSONArray("chips")
-    val nChips = chips?.length() ?: 0
-    val shown = min(nChips, 6)
-    var ccx = 1080f
-    for (i in max(0, nChips - shown) until nChips) {
-      ballDisc(chips!!.getJSONObject(i), ccx, 678f, 8.5f, i == nChips - 1, Color.argb(41, 255, 255, 255), p)
-      ccx += 20f
-    }
-    return 532f
-  }
 
   /** A Memphis block (native): solid black twin offset down-right, the
    * colour block with a black edge on top. */
@@ -8824,171 +7970,10 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       text(14.5f, heavy, coral)
       canvas.drawText(bowler.optString("figures"), 727f + bw2 + 10f, 684f, paint)
     }
-    val chips = m.optJSONArray("chips")
-    val nChips = chips?.length() ?: 0
-    val shown = min(nChips, 6)
-    var ccx = 1020f
-    for (i in max(0, nChips - shown) until nChips) {
-      ballDisc(chips!!.getJSONObject(i), ccx, 676f, 8.5f, i == nChips - 1, Color.argb(41, 29, 29, 27), p)
-      ccx += 20f
-    }
+    ballRow(m, 1020f, 676f, 20f, 8.5f, Color.argb(41, 29, 29, 27), p)
     return 532f
   }
 
-  /**
-   * Swiss Style (30-design batch, 2026-12-09): a precise grid — a white
-   * slab raised on a grey backing plate, hairline rules dividing badge,
-   * score, fact and fielding blocks over a batters/bowler row, black
-   * grotesque type, red only where it means something. Mirrors Swiss in
-   * ScoreBar.tsx.
-   */
-  private fun drawSwiss(m: JSONObject): Float {
-    val team = m.optJSONObject("team")
-    val teamColour = color(team?.optString("colour"), Color.RED)
-    val oppColour = color(m.optString("opponentColour"), Color.RED)
-    val ink = Color.rgb(17, 17, 17)
-    val muted = Color.rgb(90, 90, 90)
-    val red = Color.rgb(227, 6, 19)
-    val hair = Color.argb(41, 17, 17, 17)
-
-    // The grey backing plate, offset down-right; the white slab on it.
-    fill(Color.rgb(216, 216, 210))
-    canvas.drawRoundRect(RectF(52f, 549f, 1240f, 699f), 3f, 3f, paint)
-    fill(Color.WHITE)
-    paint.setShadowLayer(16f, 0f, 8f, Color.argb(128, 0, 0, 0))
-    canvas.drawRoundRect(RectF(46f, 542f, 1234f, 692f), 3f, 3f, paint)
-    paint.clearShadowLayer()
-    // Top row: badge frame | score | fact | fielding.
-    strokeRoundRect(RectF(62f, 566f, 126f, 630f), 0f, hair, 1f)
-    disc3d(94f, 598f, 27f, teamColour, team?.optString("short") ?: "", team?.optString("logo"), logoTeamBmp)
-    fill(hair)
-    canvas.drawRect(RectF(140f, 554f, 141f, 642f), paint)
-    val zone = RectF(156f, 554f, 486f, 642f)
-    val ev = flipEvent(m)
-    if (ev != null) {
-      canvas.save()
-      canvas.clipPath(Path().apply { addRoundRect(zone, 2f, 2f, Path.Direction.CW) })
-      flipWord(zone, ev)
-      canvas.restore()
-    } else {
-      text(11.5f, heavy, ink)
-      canvas.drawText(fit((team?.optString("name") ?: "").uppercase(), 300f), 156f, 574f, paint)
-      val scoreText = m.optString("score").replace('-', '/')
-      text(44f, heavy, ink)
-      canvas.drawText(scoreText, 156f, 616f, paint)
-      val sw = paint.measureText(scoreText)
-      text(13.5f, heavy, muted)
-      canvas.drawText("${m.optString("overs").substringBefore(" / ")} OV", 156f + sw + 8f, 616f, paint)
-      fill(red)
-      canvas.drawRect(RectF(156f, 624f, 456f, 628f), paint)
-    }
-    fill(hair)
-    canvas.drawRect(RectF(502f, 554f, 503f, 642f), paint)
-    // The fact block.
-    run {
-      var label = ""
-      var value = ""
-      var sub: String? = null
-      val bannerS = optStr(m, "banner")
-      if (!m.isNull("target") && bannerS != null) {
-        label = "TARGET ${m.optInt("target")}"
-        value = bannerS.uppercase()
-        val facts = m.optJSONArray("facts")
-        if (facts != null) {
-          for (i in 0 until facts.length()) {
-            val fj = facts.getJSONObject(i)
-            if (fj.optString("key") == "rrr") {
-              sub = "RRR ${fj.optString("value")}"
-              break
-            }
-          }
-        }
-      } else {
-        val winF = rotFacts(m, 1)
-        val f0 = if (winF != null && winF.length() > 0) winF.getJSONObject(0) else null
-        if (f0 != null) {
-          label = f0.optString("label").uppercase()
-          value = f0.optString("value").uppercase()
-        } else {
-          val strip = m.optJSONArray("strip")
-          val s0 = if (strip != null && strip.length() > 0) strip.getJSONObject(0).optString("text") else ""
-          if (s0.isNotEmpty()) {
-            label = "LIVE"
-            value = s0.uppercase()
-          } else {
-            label = "MATCH"
-            value = "${(team?.optString("short") ?: "").uppercase()} v ${m.optString("opponent").uppercase()}"
-          }
-        }
-      }
-      text(10.5f, heavy, red)
-      var lx = 518f
-      val lf = fit(label, 170f)
-      canvas.drawText(lf, lx, 574f, paint)
-      lx += paint.measureText(lf) + 10f
-      if (sub != null) {
-        val sf = fit(sub, 110f)
-        canvas.drawText(sf, lx, 574f, paint)
-        lx += paint.measureText(sf) + 10f
-      }
-      val title = optStr(m, "title")
-      if (title != null) {
-        text(10.5f, heavy, muted)
-        canvas.drawText(fit(title.uppercase(), 130f), lx, 574f, paint)
-      }
-      var vs = 36f
-      text(vs, heavy, ink)
-      while (vs > 17f && paint.measureText(value) > 320f) {
-        vs -= 1.5f
-        text(vs, heavy, ink)
-      }
-      canvas.drawText(fit(value, 320f), 518f, 616f, paint)
-    }
-    fill(hair)
-    canvas.drawRect(RectF(862f, 554f, 863f, 642f), paint)
-    text(13f, heavy, ink, Paint.Align.RIGHT)
-    canvas.drawText(fit((optStr(m, "opponentName") ?: "").uppercase(), 130f), 1150f, 588f, paint)
-    text(11.5f, heavy, muted, Paint.Align.RIGHT)
-    val oppScore = optStr(m, "opponentScore")
-    canvas.drawText(if (oppScore != null) "$oppScore (${optStr(m, "opponentOvers") ?: ""})" else "YET TO BAT", 1150f, 608f, paint)
-    strokeRoundRect(RectF(1162f, 570f, 1218f, 626f), 0f, hair, 1f)
-    disc3d(1190f, 598f, 24f, oppColour, m.optString("opponent"), optStr(m, "opponentLogo"), logoOppBmp)
-    // The rule between the rows.
-    fill(hair)
-    canvas.drawRect(RectF(62f, 652f, 1218f, 653f), paint)
-    // Bottom row: batters | bowler.
-    val batters = m.optJSONArray("batters")
-    for (i in 0 until (batters?.length() ?: 0)) {
-      val b = batters!!.getJSONObject(i)
-      val y = 678f + i * 24f
-      val onStrike = b.optBoolean("onStrike")
-      text(15.5f, heavy, ink)
-      val nm = b.optString("name").uppercase() + if (onStrike) " *" else ""
-      val nmf = fit(nm, 300f)
-      canvas.drawText(nmf, 62f, y, paint)
-      val nw = paint.measureText(nmf)
-      text(16.5f, heavy, ink)
-      val runsS = b.optInt("runs").toString()
-      canvas.drawText(runsS, 62f + nw + 10f, y, paint)
-      val rw = paint.measureText(runsS)
-      text(12f, heavy, muted)
-      canvas.drawText("(${b.optInt("balls")})", 62f + nw + 10f + rw + 6f, y, paint)
-    }
-    fill(hair)
-    canvas.drawRect(RectF(700f, 662f, 701f, 692f), paint)
-    text(8.5f, heavy, red)
-    canvas.drawText("B O W L I N G", 716f, 672f, paint)
-    val bowler = m.optJSONObject("bowler")
-    val bn = fit((bowler?.optString("name") ?: optStr(m, "opponentName") ?: "").uppercase(), 300f)
-    text(15.5f, heavy, ink)
-    canvas.drawText(bn, 716f, 692f, paint)
-    if (bowler != null) {
-      val bw = paint.measureText(bn)
-      text(14.5f, heavy, ink)
-      canvas.drawText(bowler.optString("figures"), 716f + bw + 10f, 692f, paint)
-    }
-    return 542f
-  }
 
   private fun drawBento(m: JSONObject): Float {
     val p = m.optJSONObject("palette") ?: return 0f
@@ -9111,14 +8096,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       text(17f, heavy, accent, Paint.Align.RIGHT)
       canvas.drawText(bowler.optString("figures"), 1212f, 679f, paint)
     }
-    val chips = m.optJSONArray("chips")
-    val nChips = chips?.length() ?: 0
-    val shown = min(nChips, 6)
-    var ccx = 774f
-    for (i in max(0, nChips - shown) until nChips) {
-      ballDisc(chips!!.getJSONObject(i), ccx, 692f, 8f, i == nChips - 1, Color.argb(41, 23, 26, 33), p)
-      ccx += 20f
-    }
+    ballRow(m, 774f, 692f, 20f, 8f, Color.argb(41, 23, 26, 33), p)
     return 524f
   }
 
@@ -9223,14 +8201,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       text(15.5f, heavy, accent)
       canvas.drawText(bowler.optString("figures"), 846f, 610f, paint)
     }
-    val chips = m.optJSONArray("chips")
-    val nChips = chips?.length() ?: 0
-    val shown = min(nChips, 6)
-    var ccx = 970f
-    for (i in max(0, nChips - shown) until nChips) {
-      ballDisc(chips!!.getJSONObject(i), ccx, 602f, 8f, i == nChips - 1, Color.argb(41, 255, 255, 255), p)
-      ccx += 19f
-    }
+    ballRow(m, 970f, 602f, 19f, 8f, Color.argb(41, 255, 255, 255), p)
     fill(oc)
     canvas.drawRoundRect(RectF(1058f, 552f, 1162f, 626f), 10f, 10f, paint)
     text(12f, heavy, readableOn(oc))
@@ -9255,142 +8226,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     return 530f
   }
 
-  /** A retro-future badge (native): the logo or initials inside a double
-   * ring — cream outside, teal inside. */
-  private fun retroDisc(cx: Float, cy: Float, r: Float, colour: Int, short: String, logoPath: String?, resolved: Bitmap?) {
-    fill(colour)
-    canvas.drawCircle(cx, cy, r, paint)
-    paint.reset()
-    paint.isAntiAlias = true
-    paint.style = Paint.Style.STROKE
-    paint.strokeWidth = 3f
-    paint.color = Color.rgb(255, 246, 229)
-    canvas.drawCircle(cx, cy, r - 1.5f, paint)
-    paint.strokeWidth = 2f
-    paint.color = Color.rgb(27, 74, 71)
-    canvas.drawCircle(cx, cy, r - 5.5f, paint)
-    paint.style = Paint.Style.FILL
-    val ir = r - 9f
-    val bmp = badgeBitmap(logoPath, resolved)
-    if (bmp != null) {
-      drawLogo(bmp, cx, cy, ir)
-    } else {
-      text(ir * 0.66f, heavy, readableOn(colour), Paint.Align.CENTER)
-      canvas.drawText(fit(short.uppercase(), ir * 1.75f), cx, cy + ir * 0.25f, paint)
-    }
-    paint.reset()
-    paint.isAntiAlias = true
-  }
 
-  /**
-   * Retrofuturism (30-design batch, 2026-12-09): a deep-teal capsule with
-   * cream pinstripes and double-ringed badges — vintage-future broadcast
-   * furniture — the score in glowing amber digital lettering, the facts
-   * read out in a dark digital window, and a curved strip underneath for
-   * the players. Mirrors RetroFuture in ScoreBar.tsx.
-   */
-  private fun drawRetroFuture(m: JSONObject): Float {
-    val p = m.optJSONObject("palette") ?: return 0f
-    val bg = colorCss(p.optString("bg"), Color.rgb(18, 51, 50))
-    val panel = color(p.optString("panel"), Color.rgb(27, 74, 71))
-    val ink = color(p.optString("text"), Color.rgb(255, 246, 229))
-    val muted = color(p.optString("muted"), Color.rgb(168, 200, 190))
-    val accent = color(p.optString("accent"), Color.rgb(255, 179, 71))
-    val team = m.optJSONObject("team")
-    val teamColour = color(team?.optString("colour"), Color.RED)
-    val oppColour = color(m.optString("opponentColour"), Color.RED)
-
-    // The teal capsule with its cream pinstripes.
-    fill(Color.argb(102, 0, 0, 0))
-    canvas.drawRoundRect(RectF(40f, 543f, 1240f, 635f), 46f, 46f, paint)
-    gradRoundRect(RectF(40f, 536f, 1240f, 628f), 46f, panel, bg, shade(bg, -0.04f))
-    fill(Color.argb(128, 255, 246, 229))
-    canvas.drawRect(RectF(88f, 545f, 1192f, 546.5f), paint)
-    canvas.drawRect(RectF(88f, 618f, 1192f, 619.5f), paint)
-    retroDisc(112f, 582f, 33f, teamColour, team?.optString("short") ?: "", team?.optString("logo"), logoTeamBmp)
-    // The score zone; the flip fills it.
-    val ev = flipEvent(m)
-    if (ev != null) {
-      val zone = RectF(160f, 550f, 450f, 614f)
-      fill(color(ev.optString("colour"), Color.rgb(215, 38, 61)))
-      canvas.drawRoundRect(zone, 12f, 12f, paint)
-      canvas.save()
-      canvas.clipPath(Path().apply { addRoundRect(zone, 12f, 12f, Path.Direction.CW) })
-      flipWord(zone, ev)
-      canvas.restore()
-    } else {
-      text(12f, heavy, ink)
-      canvas.drawText(fit((team?.optString("name") ?: "").uppercase(), 262f), 168f, 568f, paint)
-      val scoreText = m.optString("score").replace('-', '/')
-      text(42f, heavy, accent)
-      paint.setShadowLayer(9f, 0f, 0f, Color.argb(140, 255, 179, 71))
-      canvas.drawText(scoreText, 166f, 614f, paint)
-      paint.clearShadowLayer()
-      val sw = paint.measureText(scoreText)
-      text(13f, heavy, ink)
-      canvas.drawText("${m.optString("overs").substringBefore(" / ")} OV", 168f + sw + 9f, 614f, paint)
-    }
-    // The digital window with the facts in amber.
-    fill(Color.rgb(10, 36, 34))
-    canvas.drawRoundRect(RectF(478f, 556f, 838f, 608f), 9f, 9f, paint)
-    wellLines(RectF(478f, 556f, 838f, 608f), 9f)
-    factLine(m, 1, 494f, 589f, 16f, accent, accent, 824f)
-    // The fielding side and its badge.
-    text(15f, heavy, ink, Paint.Align.RIGHT)
-    canvas.drawText(fit((optStr(m, "opponentName") ?: "").uppercase(), 240f), 1128f, 578f, paint)
-    text(12.5f, heavy, muted, Paint.Align.RIGHT)
-    canvas.drawText(if (!m.isNull("opponentScore")) "${m.optString("opponentScore")} (${optStr(m, "opponentOvers") ?: ""})" else "YET TO BAT", 1128f, 600f, paint)
-    retroDisc(1184f, 582f, 27f, oppColour, m.optString("opponent"), optStr(m, "opponentLogo"), logoOppBmp)
-    // The curved strip underneath: batters on one line, the bowler after.
-    fill(Color.argb(90, 0, 0, 0))
-    canvas.drawRoundRect(RectF(40f, 641f, 1240f, 699f), 29f, 29f, paint)
-    fill(panel)
-    canvas.drawRoundRect(RectF(40f, 636f, 1240f, 694f), 29f, 29f, paint)
-    var tx = 70f
-    val batters = m.optJSONArray("batters")
-    for (i in 0 until (batters?.length() ?: 0)) {
-      val b = batters!!.getJSONObject(i)
-      if (i > 0) {
-        text(14.5f, heavy, muted)
-        canvas.drawText("  ·  ", tx, 672f, paint)
-        tx += paint.measureText("  ·  ")
-      }
-      text(15.5f, heavy, if (b.optBoolean("onStrike")) ink else muted)
-      canvas.drawText(b.optString("name").uppercase(), tx, 672f, paint)
-      tx += paint.measureText(b.optString("name").uppercase())
-      if (b.optBoolean("onStrike")) {
-        text(15.5f, heavy, accent)
-        canvas.drawText(" *", tx, 672f, paint)
-        tx += paint.measureText(" *")
-      }
-      text(16.5f, heavy, ink)
-      canvas.drawText(" ${b.optInt("runs")}", tx, 672f, paint)
-      tx += paint.measureText(" ${b.optInt("runs")}")
-      text(13f, heavy, muted)
-      canvas.drawText(" (${b.optInt("balls")})", tx, 672f, paint)
-      tx += paint.measureText(" (${b.optInt("balls")})")
-    }
-    var bx = tx + 34f
-    val bowler = m.optJSONObject("bowler")
-    val bname = fit((bowler?.optString("name") ?: optStr(m, "opponentName") ?: "").uppercase(), 200f)
-    text(15.5f, heavy, ink)
-    canvas.drawText(bname, bx, 672f, paint)
-    bx += paint.measureText(bname)
-    if (bowler != null) {
-      text(15.5f, heavy, accent)
-      canvas.drawText("  ${bowler.optString("figures")}", bx, 672f, paint)
-      bx += paint.measureText("  ${bowler.optString("figures")}")
-    }
-    val chips = m.optJSONArray("chips")
-    val nChips = chips?.length() ?: 0
-    val shown = min(nChips, 6)
-    var ccx = bx + 16f
-    for (i in max(0, nChips - shown) until nChips) {
-      ballDisc(chips!!.getJSONObject(i), ccx, 665f, 8.5f, i == nChips - 1, Color.argb(41, 255, 255, 255), p)
-      ccx += 20f
-    }
-    return 536f
-  }
 
   /* ---------------------------------------------------------------------------------------
    * The legacy set (designs 1–25, 2026-12-09 stream-parity fix): Kotlin mirrors of the
@@ -9484,12 +8320,12 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
   }
 
   /** This over's chips right-aligned to end at rightX (top edge y). */
-  private fun chipsWidthLegacy(m: JSONObject, size: Float): Float {
+  private fun chipsWidthLegacy(m: JSONObject, size: Float, gap: Float = 5f): Float {
     val chips = m.optJSONArray("chips") ?: return 0f
     if (chips.length() == 0) return 0f
     var total = 0f
-    for (i in 0 until chips.length()) total += chipWidth(chips.getJSONObject(i), size) + 5f
-    return total - 5f
+    for (i in 0 until chips.length()) total += chipWidth(chips.getJSONObject(i), size) + gap
+    return total - gap
   }
 
   private fun chipsRightLegacy(m: JSONObject, rightX: Float, y: Float, size: Float = 26f, minX: Float = 0f) {
@@ -9497,10 +8333,11 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     if (chips.length() == 0) return
     // The row shrinks to its budget instead of marching left over the
     // bowler's name when an over stretches with extras.
+    val gap = if (chips.length() > 8) 2f else 5f
     var eff = size
-    while (eff > 14f && minX > 0f && chipsWidthLegacy(m, eff) > rightX - minX) eff -= 2f
-    var cx = rightX - chipsWidthLegacy(m, eff)
-    for (i in 0 until chips.length()) cx += chip(chips.getJSONObject(i), cx, y + (size - eff) / 2f, eff) + 5f
+    while (eff > 8f && minX > 0f && chipsWidthLegacy(m, eff, gap) > rightX - minX) eff -= 2f
+    var cx = rightX - chipsWidthLegacy(m, eff, gap)
+    for (i in 0 until chips.length()) cx += chip(chips.getJSONObject(i), cx, y + (size - eff) / 2f, eff) + gap
   }
 
   /** The information strip under a legacy bar: the rotating facts three at a time
@@ -9777,104 +8614,6 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     return y0
   }
 
-  /** Compact corner box (Clean White): a small card that leaves the picture clear —
-   * a team-colour header, the play, and a facts footer. No separate strip. Mirrors RN Corner. */
-  private fun drawCorner(m: JSONObject): Float {
-    val p = m.getJSONObject("palette")
-    val bg = colorCss(p.optString("bg"), Color.WHITE)
-    val panel = colorCss(p.optString("panel"), Color.rgb(238, 241, 245))
-    val ink = colorCss(p.optString("text"), Color.rgb(16, 24, 40))
-    val muted = colorCss(p.optString("muted"), Color.GRAY)
-    val accent = colorCss(p.optString("accent"), Color.rgb(11, 107, 203))
-    val team = m.getJSONObject("team")
-    val tc = broadcast(colorCss(team.optString("colour"), Color.GRAY))
-    val cardW = 404f
-    val x0 = 40f
-    val facts = rotFacts(m, 2)
-    val footItems = mutableListOf<Pair<String, Boolean>>()
-    if (facts != null) {
-      for (i in 0 until facts.length()) {
-        val f = facts.getJSONObject(i)
-        footItems.add(f.optString("text") to (f.optString("key") == "need" || f.optBoolean("urgent")))
-      }
-    } else {
-      val strip = m.optJSONArray("strip")
-      if (strip != null) for (i in 0 until strip.length()) {
-        val s = strip.getJSONObject(i)
-        footItems.add(s.optString("text") to s.optBoolean("hot"))
-      }
-    }
-    val footH = if (footItems.isNotEmpty()) 36f else 0f
-    val bodyH = 188f
-    val cardH = 46f + bodyH + footH
-    val y0 = 720f - 28f - cardH
-    fill(bg)
-    shadowLegacy(16f, 7f)
-    canvas.drawRoundRect(RectF(x0, y0, x0 + cardW, y0 + cardH), 16f, 16f, paint)
-    paint.clearShadowLayer()
-    canvas.save()
-    canvas.clipPath(Path().apply { addRoundRect(RectF(x0, y0, x0 + cardW, y0 + cardH), 16f, 16f, Path.Direction.CW) })
-    fill(tc)
-    canvas.drawRect(x0, y0, x0 + cardW, y0 + 46f, paint)
-    fill(Color.argb(46, 0, 0, 0))
-    canvas.drawRect(x0, y0 + 43.5f, x0 + cardW, y0 + 46f, paint)
-    canvas.restore()
-    var hx = x0 + 16f
-    if (logoTeamBmp != null) {
-      legacyDisc(hx + 17f, y0 + 23f, 17f, tc, team.optString("short"), logoTeamBmp)
-      hx += 42f
-    }
-    text(19f, heavy, readableOn(tc))
-    canvas.drawText(team.optString("short").uppercase() + " v " + m.optString("opponent").uppercase(), hx, y0 + 30f, paint)
-    fill(readableOn(tc))
-    paint.alpha = 217
-    canvas.drawCircle(x0 + cardW - 18f, y0 + 23f, 4.5f, paint)
-    paint.alpha = 255
-
-    val bodyY = y0 + 46f
-    val ev = flipEvent(m)
-    val scoreW = measureLegacy(m.optString("score"), 40f, heavy)
-    if (ev != null) {
-      flipWord(RectF(x0 + 10f, bodyY + 6f, x0 + 10f + scoreW + 130f, bodyY + 54f), ev)
-      paint.alpha = 255
-    } else {
-      text(40f, heavy, ink)
-      canvas.drawText(m.optString("score"), x0 + 16f, bodyY + 46f, paint)
-      text(17f, Typeface.DEFAULT_BOLD, muted)
-      canvas.drawText(m.optString("overs") + " OV", x0 + 16f + scoreW + 10f, bodyY + 46f, paint)
-    }
-    battersLegacy(m, x0 + 16f, cardW - 32f, bodyY + 82f, 19f, 20f, 15f, 27f)
-    if (!m.isNull("bowler")) {
-      val bowler = m.getJSONObject("bowler")
-      text(16f, Typeface.DEFAULT_BOLD, muted)
-      val bn = bowler.optString("name").uppercase()
-      canvas.drawText(bn, x0 + 16f, bodyY + 131f, paint)
-      val bnW = paint.measureText(bn)
-      text(16f, heavy, accent)
-      canvas.drawText(" " + bowler.optString("figures"), x0 + 16f + bnW, bodyY + 131f, paint)
-    }
-    var cx = x0 + 16f
-    val chips = m.optJSONArray("chips")
-    if (chips != null) for (i in 0 until chips.length()) cx += chip(chips.getJSONObject(i), cx, bodyY + bodyH - 40f, 26f) + 5f
-
-    if (footH > 0f) {
-      canvas.save()
-      canvas.clipPath(Path().apply { addRoundRect(RectF(x0, y0, x0 + cardW, y0 + cardH), 16f, 16f, Path.Direction.CW) })
-      fill(panel)
-      canvas.drawRect(x0, y0 + cardH - footH, x0 + cardW, y0 + cardH, paint)
-      canvas.restore()
-      canvas.save()
-      canvas.clipPath(Path().apply { addRoundRect(RectF(x0, y0, x0 + cardW, y0 + cardH), 16f, 16f, Path.Direction.CW) })
-      var fx = x0 + 16f
-      for ((s, hot) in footItems) {
-        text(15f, heavy, if (hot) accent else ink)
-        canvas.drawText(s, fx, y0 + cardH - 13f, paint)
-        fx += paint.measureText(s) + 14f
-      }
-      canvas.restore()
-    }
-    return y0
-  }
 
   /** Frosted glass (Glass / Frost): one soft translucent bar with a thin light edge —
    * badge, score, batters, bowler + over between hairline dividers, the strip
@@ -10011,160 +8750,7 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     return y0
   }
 
-  /** Stack: an upright card in the corner, one fact per line, the picture left clear.
-   * No separate strip — the fact closes the card. Mirrors RN Stack. */
-  private fun drawStack(m: JSONObject): Float {
-    val p = m.getJSONObject("palette")
-    val bg = colorCss(p.optString("bg"), Color.rgb(7, 20, 38))
-    val panel = colorCss(p.optString("panel"), Color.rgb(13, 35, 64))
-    val ink = colorCss(p.optString("text"), Color.WHITE)
-    val muted = colorCss(p.optString("muted"), Color.LTGRAY)
-    val accent = colorCss(p.optString("accent"), Color.rgb(240, 180, 41))
-    val team = m.getJSONObject("team")
-    val tc = broadcast(colorCss(team.optString("colour"), Color.GRAY))
-    val cardW = 420f
-    val x0 = 40f
-    val headerH = 74f
-    val bandH = 68f
-    val lowerH = 96f
-    val cardH = headerH + bandH + lowerH
-    val y0 = 720f - 28f - cardH
-    fill(bg)
-    shadowLegacy(12f, 6f)
-    canvas.drawRoundRect(RectF(x0, y0, x0 + cardW, y0 + cardH), 16f, 16f, paint)
-    paint.clearShadowLayer()
-    canvas.save()
-    canvas.clipPath(Path().apply { addRoundRect(RectF(x0, y0, x0 + cardW, y0 + cardH), 16f, 16f, Path.Direction.CW) })
-    fill(tc)
-    canvas.drawRect(x0, y0, x0 + 8f, y0 + cardH, paint)
-    fill(panel)
-    canvas.drawRect(x0, y0 + headerH, x0 + cardW, y0 + headerH + bandH, paint)
-    canvas.restore()
 
-    var hx = x0 + 18f
-    if (logoTeamBmp != null) {
-      legacyDisc(hx + 22f, y0 + 37f, 22f, tc, team.optString("short"), logoTeamBmp)
-      hx += 52f
-    }
-    text(17f, heavy, muted)
-    val shortText = team.optString("short").uppercase()
-    canvas.drawText(shortText, hx, y0 + 42f, paint)
-    val shortW = paint.measureText(shortText)
-    val ev = flipEvent(m)
-    val scoreW = measureLegacy(m.optString("score"), 48f, heavy)
-    if (ev != null) {
-      flipWord(RectF(hx + shortW + 6f, y0 + 34f, hx + shortW + 6f + scoreW + 96f, y0 + 72f), ev)
-      paint.alpha = 255
-    } else {
-      text(48f, heavy, ink)
-      canvas.drawText(m.optString("score"), hx + shortW + 10f, y0 + 58f, paint)
-      text(18f, heavy, accent)
-      canvas.drawText(m.optString("overs"), hx + shortW + 10f + scoreW + 10f, y0 + 58f, paint)
-    }
-    battersLegacy(m, x0 + 18f, cardW - 36f, y0 + headerH + 30f)
-    bowlerLineLegacy(m, x0 + 18f, y0 + headerH + bandH + 32f, 17f)
-    var cx = x0 + 18f
-    val chips = m.optJSONArray("chips")
-    if (chips != null) for (i in 0 until chips.length()) cx += chip(chips.getJSONObject(i), cx, y0 + headerH + bandH + 44f, 26f) + 5f
-    val facts = rotFacts(m, 1)
-    var factText: String? = null
-    var factHot = false
-    if (facts != null && facts.length() > 0) {
-      val f = facts.getJSONObject(0)
-      factText = f.optString("text")
-      factHot = f.optString("key") == "need" || f.optBoolean("urgent")
-    } else {
-      val strip = m.optJSONArray("strip")
-      if (strip != null && strip.length() > 0) {
-        val parts = mutableListOf<String>()
-        for (i in 0 until strip.length()) parts.add(strip.getJSONObject(i).optString("text"))
-        factText = parts.joinToString("  ·  ")
-      }
-    }
-    if (factText != null) {
-      text(15f, Typeface.DEFAULT_BOLD, if (factHot) accent else muted)
-      canvas.drawText(fit(factText, cardW - 36f), x0 + 18f, y0 + cardH - 12f, paint)
-    }
-    return y0
-  }
-
-  /** Minimal: one quiet pill on a soft shade; the video stays the hero. No strip. */
-  private fun drawMinimal(m: JSONObject): Float {
-    val p = m.getJSONObject("palette")
-    val bg = colorCss(p.optString("bg"), Color.rgb(17, 19, 24))
-    val ink = colorCss(p.optString("text"), Color.WHITE)
-    val muted = colorCss(p.optString("muted"), Color.LTGRAY)
-    val team = m.getJSONObject("team")
-    val tc = broadcast(colorCss(team.optString("colour"), Color.GRAY))
-    val pillH = 66f
-    val y0 = 720f - 28f - pillH
-    val head = team.optString("short").uppercase() + " " + m.optString("score")
-    val headW = measureLegacy(head, 36f, heavy)
-    val oversPart = " (" + m.optString("overs").substringBefore(' ') + ")"
-    val oversW = measureLegacy(oversPart, 20f, Typeface.DEFAULT_BOLD)
-    val batters = m.optJSONArray("batters")
-    var striker: JSONObject? = null
-    if (batters != null) for (i in 0 until batters.length()) {
-      val b = batters.getJSONObject(i)
-      if (b.optBoolean("onStrike")) striker = b
-    }
-    val strikerText = striker?.let { it.optString("name").uppercase() + " " + it.optInt("runs") + "*" } ?: ""
-    val strikerW = if (striker != null) measureLegacy(strikerText, 23f, Typeface.DEFAULT_BOLD) else 0f
-    val chips = m.optJSONArray("chips")
-    val chipCount = if (chips != null) min(3, chips.length()) else 0
-    var chipsW = 0f
-    if (chips != null) for (i in chips.length() - chipCount until chips.length()) {
-      if (i >= 0) chipsW += chipWidth(chips.getJSONObject(i), 26f) + 5f
-    }
-    if (chipCount > 0) chipsW -= 5f
-    val logoW = if (logoTeamBmp != null) 42f else 13f
-    val pillW = 24f + logoW + 16f + headW + oversW +
-      (if (striker != null) 18f + strikerW else 0f) +
-      (if (chipCount > 0) 16f + chipsW else 0f) + 24f
-    fill(bg)
-    shadowLegacy(16f, 7f)
-    canvas.drawRoundRect(RectF(40f, y0, 40f + pillW, y0 + pillH), pillH / 2, pillH / 2, paint)
-    paint.clearShadowLayer()
-    fill(Color.argb(89, 255, 255, 255))
-    canvas.drawRect(40f + 24f, y0, 40f + pillW - 24f, y0 + 1.5f, paint)
-    fill(Color.argb(46, 0, 0, 0))
-    canvas.drawRect(40f + 24f, y0 + pillH - 2f, 40f + pillW - 24f, y0 + pillH, paint)
-
-    var tx = 40f + 24f
-    if (logoTeamBmp != null) {
-      legacyDisc(tx + 21f, y0 + pillH / 2, 21f, tc, team.optString("short"), logoTeamBmp)
-      tx += 42f
-    } else {
-      fill(tc)
-      canvas.drawCircle(tx + 6.5f, y0 + pillH / 2, 6.5f, paint)
-      tx += 13f
-    }
-    tx += 16f
-    val ev = flipEvent(m)
-    if (ev != null) {
-      flipWord(RectF(tx - 6f, y0 + 8f, tx - 6f + headW + oversW + 12f, y0 + pillH - 8f), ev)
-      paint.alpha = 255
-    } else {
-      text(36f, heavy, ink)
-      canvas.drawText(head, tx, y0 + 45f, paint)
-      text(20f, Typeface.DEFAULT_BOLD, muted)
-      canvas.drawText(oversPart, tx + headW, y0 + 45f, paint)
-    }
-    tx += headW + oversW
-    if (striker != null) {
-      tx += 18f
-      text(23f, Typeface.DEFAULT_BOLD, ink)
-      canvas.drawText(strikerText, tx, y0 + 43f, paint)
-      tx += strikerW
-    }
-    if (chipCount > 0 && chips != null) {
-      tx += 16f
-      for (i in chips.length() - chipCount until chips.length()) {
-        if (i >= 0) tx += chip(chips.getJSONObject(i), tx, y0 + pillH / 2 - 13f, 26f) + 5f
-      }
-    }
-    return y0
-  }
 
   /** Tab: a slim full-width strip with the score standing up from it like a folder tab,
    * the strip underneath. Mirrors RN Tab. */
@@ -10419,16 +9005,13 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
       canvas.drawText(line, tx + 16f, y0 + 58f, paint)
       tx += w + 5f
     }
-    var chipsW = 0f
-    val chips = m.optJSONArray("chips")
-    if (chips != null) {
-      for (i in 0 until chips.length()) chipsW += chipWidth(chips.getJSONObject(i), 26f) + 5f
-      if (chips.length() > 0) chipsW -= 5f
-    }
-    val overTileW = max(195f, chipsW + 34f)
+    val chipsW = chipsWidthLegacy(m, 26f)
+    val restW = 1240f - tx
+    val overTileW = min(max(170f, chipsW + 34f), max(150f, restW * 0.36f))
     tile(tx, overTileW, bg, "THIS OVER", ink)
-    var cx = tx + 16f
-    if (chips != null) for (i in 0 until chips.length()) cx += chip(chips.getJSONObject(i), cx, y0 + 40f, 26f) + 5f
+    var chipSize = 26f
+    while (chipSize > 8f && chipsWidthLegacy(m, chipSize, if ((m.optJSONArray("chips")?.length() ?: 0) > 8) 2f else 5f) > overTileW - 28f) chipSize -= 2f
+    chipRow(m, tx + 16f, y0 + 40f + (26f - chipSize) / 2f, chipSize, overTileW - 28f)
     return y0
   }
 
@@ -10490,108 +9073,6 @@ class ScorePainter(val W: Int = 1280, val H: Int = 720, private val k: Float = 1
     return barY
   }
 
-  /** Score bug: a small centred bug, team v team with the score between, the
-   * batters and this over on a line underneath. No strip. Mirrors RN Bug. */
-  private fun drawBugBar(m: JSONObject): Float {
-    val p = m.getJSONObject("palette")
-    val bg = colorCss(p.optString("bg"), Color.rgb(10, 12, 16))
-    val panel = colorCss(p.optString("panel"), Color.rgb(20, 24, 32))
-    val ink = colorCss(p.optString("text"), Color.WHITE)
-    val muted = colorCss(p.optString("muted"), Color.LTGRAY)
-    val accent = colorCss(p.optString("accent"), Color.rgb(46, 204, 113))
-    val team = m.getJSONObject("team")
-    val tc = broadcast(colorCss(team.optString("colour"), Color.GRAY))
-    val oc = broadcast(colorCss(m.optString("opponentColour"), Color.GRAY))
-    val topH = 66f
-    val lineH = 38f
-    val y0 = 720f - 28f - topH - lineH
-    val shortW = measureLegacy(team.optString("short").uppercase(), 24f, heavy)
-    val cell1W = 20f + (if (logoTeamBmp != null) 48f else 0f) + shortW + 20f
-    val scoreW = measureLegacy(m.optString("score"), 40f, heavy)
-    val cell2W = scoreW + 44f
-    val vsText = "v " + m.optString("opponent").uppercase()
-    val vsW = measureLegacy(vsText, 21f, Typeface.DEFAULT_BOLD)
-    val hasOppLogo = !m.isNull("opponentLogo") && m.optString("opponentLogo").isNotEmpty()
-    val cell3W = 20f + (if (hasOppLogo) 42f else 0f) + vsW + 20f
-    val totalW = cell1W + cell2W + cell3W
-    val x0 = (1280f - totalW) / 2
-    fill(bg)
-    shadowLegacy(12f, 6f)
-    canvas.drawRoundRect(RectF(x0, y0, x0 + totalW, y0 + topH), 13f, 13f, paint)
-    paint.clearShadowLayer()
-    canvas.save()
-    canvas.clipPath(Path().apply { addRoundRect(RectF(x0, y0, x0 + totalW, y0 + topH), 13f, 13f, Path.Direction.CW) })
-    fill(tc)
-    canvas.drawRect(x0, y0, x0 + cell1W, y0 + topH, paint)
-    fill(panel)
-    canvas.drawRect(x0 + cell1W + cell2W, y0, x0 + totalW, y0 + topH, paint)
-    fill(Color.argb(71, 255, 255, 255))
-    canvas.drawRect(x0, y0, x0 + totalW, y0 + 2f, paint)
-    canvas.restore()
-    var tx = x0 + 20f
-    if (logoTeamBmp != null) {
-      legacyDisc(tx + 19f, y0 + topH / 2, 19f, tc, team.optString("short"), logoTeamBmp)
-      tx += 48f
-    }
-    text(24f, heavy, readableOn(tc))
-    canvas.drawText(team.optString("short").uppercase(), tx, y0 + 42f, paint)
-    val ev = flipEvent(m)
-    if (ev != null) {
-      flipWord(RectF(x0 + cell1W + 3f, y0 + 4f, x0 + cell1W + cell2W - 3f, y0 + topH - 4f), ev)
-      paint.alpha = 255
-    } else {
-      text(40f, heavy, ink, Paint.Align.CENTER)
-      canvas.drawText(m.optString("score"), x0 + cell1W + cell2W / 2, y0 + 41f, paint)
-      text(15f, heavy, accent, Paint.Align.CENTER)
-      canvas.drawText(m.optString("overs") + " OV", x0 + cell1W + cell2W / 2, y0 + 59f, paint)
-    }
-    var ox = x0 + cell1W + cell2W + 20f
-    if (hasOppLogo) {
-      // The native renderer resolves the fielding badge too (logoOppBmp).
-      legacyDisc(ox + 16f, y0 + topH / 2, 16f, oc, m.optString("opponent"), logoOppBmp)
-      ox += 42f
-    }
-    text(21f, Typeface.DEFAULT_BOLD, muted)
-    canvas.drawText(vsText, ox, y0 + 42f, paint)
-
-    val batters = m.optJSONArray("batters")
-    val batSegs = mutableListOf<String>()
-    if (batters != null) for (i in 0 until batters.length()) {
-      val b = batters.getJSONObject(i)
-      batSegs.add(b.optString("name").uppercase() + " " + b.optInt("runs") + (if (b.optBoolean("onStrike")) "*" else ""))
-    }
-    var batW = 0f
-    for (s in batSegs) batW += measureLegacy(s, 18f, Typeface.DEFAULT_BOLD)
-    if (batSegs.size > 1) batW += (batSegs.size - 1) * 14f
-    val chips = m.optJSONArray("chips")
-    val chipCount = if (chips != null) min(4, chips.length()) else 0
-    var chipsW = 0f
-    if (chips != null) for (i in chips.length() - chipCount until chips.length()) {
-      if (i >= 0) chipsW += chipWidth(chips.getJSONObject(i), 24f) + 5f
-    }
-    if (chipCount > 0) chipsW -= 5f
-    val lineW = 18f + batW + (if (chipCount > 0) 14f + chipsW else 0f) + 18f
-    val lineX = (1280f - lineW) / 2
-    fill(bg)
-    paint.alpha = 242
-    canvas.drawRoundRect(RectF(lineX, y0 + topH, lineX + lineW, y0 + topH + lineH), 10f, 10f, paint)
-    paint.alpha = 255
-    fill(bg)
-    canvas.drawRect(lineX, y0 + topH, lineX + lineW, y0 + topH + 10f, paint)
-    var lx = lineX + 18f
-    if (batters != null) for (i in 0 until batters.length()) {
-      val b = batters.getJSONObject(i)
-      text(18f, if (b.optBoolean("onStrike")) Typeface.DEFAULT_BOLD else Typeface.DEFAULT, ink)
-      canvas.drawText(batSegs[i], lx, y0 + topH + 26f, paint)
-      lx += paint.measureText(batSegs[i]) + 14f
-    }
-    if (chipCount > 0 && chips != null) {
-      for (i in chips.length() - chipCount until chips.length()) {
-        if (i >= 0) lx += chip(chips.getJSONObject(i), lx, y0 + topH + 7f, 24f) + 5f
-      }
-    }
-    return y0
-  }
 
   /** Lower third: a light plate with a dark tag on top and a red edge, like a news
    * strap, the strip underneath. Mirrors RN LowerThird. */

@@ -22,9 +22,6 @@ import com.pedro.library.base.recording.RecordController
 import com.pedro.library.multiple.MultiCamera2
 import com.pedro.library.multiple.MultiType
 import com.pedro.library.view.OpenGlView
-import expo.modules.kotlin.AppContext
-import expo.modules.kotlin.viewevent.EventDispatcher
-import expo.modules.kotlin.views.ExpoView
 import org.json.JSONObject
 
 /**
@@ -40,16 +37,41 @@ import org.json.JSONObject
  *                zone now (driven by the overlay model), never a full-screen sweep
  * and reports back through onStatus.
  */
-class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(context, appContext), SurfaceHolder.Callback {
-  private val onStatus by EventDispatcher<Map<String, Any?>>()
-  private val onZoom by EventDispatcher<Map<String, Any?>>()
-  private val onExposure by EventDispatcher<Map<String, Any?>>()
-  private val onFocusTap by EventDispatcher<Map<String, Any?>>()
-  private val onRecord by EventDispatcher<Map<String, Any?>>()
+internal class LiveSession(private val context: Context) : SurfaceHolder.Callback {
+  var events: ((String, Map<String, Any?>) -> Unit)? = null
+  // Look up the current sink at delivery time. A late event must not
+  // hold a reference to the previous React Activity.
+  private fun dispatcher(name: String): (Map<String, Any?>) -> Unit = { data ->
+    events?.invoke(name, data)
+  }
 
-  private val onReplay by EventDispatcher<Map<String, Any?>>()
-  private val onFeed by EventDispatcher<Map<String, Any?>>()
-  private val onLens by EventDispatcher<Map<String, Any?>>()
+  var detached = false
+    private set
+
+  fun canDetach(): Boolean = !released && wantLive && try { camera.isStreaming } catch (_: Exception) { false }
+
+  fun detach() {
+    detached = true
+    events = null
+    // Removing the surface invokes the same offscreen GL handoff as Home.
+    // Never leave the Activity tree reachable through the preview.
+    (glView.parent as? android.view.ViewGroup)?.removeView(glView)
+  }
+
+  fun connectionLabel(): String = destinations.indices
+    .filter { urls.getOrNull(it)?.isNotBlank() == true }
+    .joinToString("   ") { destinations[it] + if (connected[it]) " connected" else " offline" }
+
+
+  private val onStatus = dispatcher("onStatus")
+  private val onZoom = dispatcher("onZoom")
+  private val onExposure = dispatcher("onExposure")
+  private val onFocusTap = dispatcher("onFocusTap")
+  private val onRecord = dispatcher("onRecord")
+
+  private val onReplay = dispatcher("onReplay")
+  private val onFeed = dispatcher("onFeed")
+  private val onLens = dispatcher("onLens")
 
   /*
    * Recording: ONE clean camera-only recording goes to the phone while live, or
@@ -219,6 +241,15 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
    *  pieceClosed restarts if the in-flight start's piece closes. */
   private val startInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
 
+  /** A surfaceDestroyed teardown (stop live, drain the piece, stop
+   *  the preview) running on its own thread (issue 29): the muxer
+   *  drain in the surface callback froze the WhatsApp switch on a
+   *  weak phone. While it runs, no successor piece may start and a
+   *  quick surface return waits for it (surfaceReturnPending)
+   *  instead of preparing/opening against a camera still closing. */
+  @Volatile private var surfaceTeardownInFlight = false
+  @Volatile private var surfaceReturnPending = false
+
   /** True while the restart loop is making an attempt: its failure is
    *  stashed in pendingRecordFailure instead of warned at once, and the
    *  loop warns once only if every retry fails. Warning per attempt
@@ -317,6 +348,18 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
 
   private fun startRecordingInner() {
     if (released) return
+    if (surfaceTeardownInFlight) {
+      // The surface is going away and its teardown owns the
+      // camera: a piece started now would be closed by that
+      // teardown or left recording against a stopped preview.
+      // Same deferred reason as preview-not-ready, so the restart
+      // loop retries (its head defers while the teardown runs)
+      // and warns only if recording truly cannot resume.
+      if (startFailureDeferred && recordOn) {
+        noteStartFailure("camera preview is not ready")
+      }
+      return
+    }
     if (!recordOn || camera.isRecording || !camera.isOnPreview) {
       // A restart-loop attempt that cannot even start (preview not back
       // yet) still owes the loop a reason: exhausting the retries with
@@ -515,9 +558,14 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
   private fun stopRecording() {
     if (!try { camera.isRecording } catch (_: Exception) { false }) return
     // See stopRecordingAsync: a preparing replay cuts from the closed piece.
-    try {
-      camera.stopRecord()
-    } catch (_: Exception) {
+    // Under recordTransition like every other stop/start: the
+    // surface teardown thread and a starter must not stop/start
+    // the same encoders in the same breath (issue 29).
+    synchronized(recordTransition) {
+      try {
+        camera.stopRecord()
+      } catch (_: Exception) {
+      }
     }
   }
 
@@ -663,7 +711,11 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     // a deferred quality/fps/orientation change can finally restart the
     // preview at the new settings. While a successor is wanted the change
     // stays deferred — that piece prepares at the new settings itself.
-    if (previewRestartDeferred && !released && !camera.isStreaming && !camera.isRecording &&
+    // Not while the surface teardown owns the camera either
+    // (issue 29): restarting the preview here raced its
+    // stopPreview; the surface return applies the change.
+    if (previewRestartDeferred && !released && !surfaceTeardownInFlight &&
+      !camera.isStreaming && !camera.isRecording &&
       !(recordOn && (recordOnly || wantLive))
     ) {
       restartPreview()
@@ -680,7 +732,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
    *  still owed the scorer if it too exhausted). */
   private val pendingRestartRetries = java.util.concurrent.atomic.AtomicInteger(0)
 
-  private fun postRestartRetry(triesLeft: Int) {
+  private fun postRestartRetry(triesLeft: Int, teardownWaits: Int = 0) {
     pendingRestartRetries.incrementAndGet()
     // The retry stays counted while it runs its checks and is settled
     // inside restartRecording once ownership resolves (see there):
@@ -689,7 +741,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     // or claimed — and warned and cleared the stash over the very
     // recovery this retry was about to make.
     try {
-      main.postDelayed({ restartRecording(triesLeft, countedRetry = true) }, 200)
+      main.postDelayed({ restartRecording(triesLeft, countedRetry = true, teardownWaits = teardownWaits) }, 200)
     } catch (_: Exception) {
       // The retry will never run: settle its count now, or
       // pendingRestartRetries stays positive forever and every later
@@ -698,7 +750,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     }
   }
 
-  private fun restartRecording(triesLeft: Int, countedRetry: Boolean = false) {
+  private fun restartRecording(triesLeft: Int, countedRetry: Boolean = false, teardownWaits: Int = 0) {
     // A counted retry settles its pendingRestartRetries count exactly
     // once, at the moment ownership resolves: an early exit (nothing
     // owed), a re-post (the new retry counted first, so the count
@@ -731,6 +783,18 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     if (try { camera.isRecording } catch (_: Exception) { false }) {
       settleCountedRetry()
       pendingRecordFailure = null
+      return
+    }
+    if (surfaceTeardownInFlight && teardownWaits < 150) {
+      // The WhatsApp-switch teardown owns the camera (issue 29):
+      // wait it out at the same triesLeft, like the startInFlight
+      // wait in the loop below — counting the drain against the
+      // tries exhausted the loop and warned over the piece the
+      // return then started. Bounded (~30 s): a wedged teardown
+      // must not re-post forever; after that the attempt proceeds
+      // and fails/warns honestly like any other.
+      postRestartRetry(triesLeft, teardownWaits + 1)
+      settleCountedRetry()
       return
     }
     if (!restartInFlight.compareAndSet(false, true)) {
@@ -849,6 +913,11 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
   private var replayAccent = ""
   /** When the moment happened (ms); anchor cuts to this delivery even on repeats. */
   private var replayEndAt = 0L
+  /** Background ball-speed measure (FAISAL, 2026-12-18: speed every
+   *  ball, no replay shown): cut the same clip a replay would, hand
+   *  its path to the app (measure-clip) instead of playing it. No
+   *  preparing/ended/failed replay events — the scorer sees nothing. */
+  private var replayMeasureOnly = false
 
   /** JSON {id, seconds, slow, endAt, label, colour, accent} from the app: replay a moment. */
   fun setReplayAsk(value: String) {
@@ -876,7 +945,9 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
           try { momentAnim?.cancel() } catch (_: Exception) {}
           stinger = null
           moment = null
-          endReplay()
+          // A cancelled background measure must free the app's queue
+          // at once, not on its 45 s timeout.
+          endReplay(if (replayMeasureOnly) "cancelled" else null)
         }
         return
       }
@@ -908,7 +979,11 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
       // The source phone's replay is already in the mirrored picture;
       // a local replay would fight the mirror for the frame and the
       // clean recording here is only this phone's camera anyway.
-      try { onReplay(mapOf("state" to "failed", "message" to "Mirror chal raha hai — replay doosre phone se chalega, wahi picture yahan dikhegi.")) } catch (_: Exception) {}
+      if (j.optBoolean("measureOnly", false)) {
+        try { onReplay(mapOf("state" to "measure-failed", "message" to "mirror")) } catch (_: Exception) {}
+      } else {
+        try { onReplay(mapOf("state" to "failed", "message" to "Mirror chal raha hai — replay doosre phone se chalega, wahi picture yahan dikhegi.")) } catch (_: Exception) {}
+      }
       return
     }
     if (replayPlayer != null || replayBusy) {
@@ -934,6 +1009,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     replayAccent = j.optString("accent", "")
     replaySub = j.optString("sub", "")
     replayHow = j.optString("how", "")
+    replayMeasureOnly = j.optBoolean("measureOnly", false)
     replayPlayAttempts = 0
     replayRecutDone = false
     replayCurrentPath = null
@@ -957,7 +1033,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
       replayGeneration++
       // Guarded: replayBusy is claimed and the watchdog not yet armed,
       // so an emit throw here wedged every later replay for good.
-      try { onReplay(mapOf("state" to "preparing")) } catch (_: Exception) {}
+      if (!replayMeasureOnly) try { onReplay(mapOf("state" to "preparing")) } catch (_: Exception) {}
       val generation = replayGeneration
       armReplayWatchdog(generation, 15_000)
       val playFile = Runnable {
@@ -995,12 +1071,15 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
         try { onReplay(mapOf("state" to "failed", "message" to unavailable())) } catch (_: Exception) {}
         return
       }
-      if (adVideoFilter != null || lastAdVideoId.isNotEmpty()) endAdVideo()
+      // A silent speed measure never ends a sponsor video ad: it
+      // plays in full, then closes. The measure cuts the camera-only
+      // clean recording under the ad, so it needs nothing from it.
+      if (!replayMeasureOnly && (adVideoFilter != null || lastAdVideoId.isNotEmpty())) endAdVideo()
       replayBusy = true
       replayGeneration++
       // Guarded: replayBusy is claimed and the watchdog not yet armed,
       // so an emit throw here wedged every later replay for good.
-      try { onReplay(mapOf("state" to "preparing")) } catch (_: Exception) {}
+      if (!replayMeasureOnly) try { onReplay(mapOf("state" to "preparing")) } catch (_: Exception) {}
       armReplayWatchdog(replayGeneration, 20_000)
       if (!savedMoment && recordOn && (recordOnly || wantLive)) restartRecording(15)
       val generation = replayGeneration
@@ -1009,14 +1088,16 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
       spawnReplayCut(secs, generation, replayEndAt)
       return
     }
-    // A sponsor ad never sits on top of a replay: end any showing ad now. Ending with notify
-    // clears it in the scorer UI too, and the blank ad prop that follows clears lastAdVideoId,
-    // so the same ad can be picked again once the replay ends. Nothing restarts it by itself.
-    if (adVideoFilter != null || lastAdVideoId.isNotEmpty()) endAdVideo()
+    // A sponsor ad never sits on top of a SHOWN replay: end any showing ad now. Ending with
+    // notify clears it in the scorer UI too, and the blank ad prop that follows clears
+    // lastAdVideoId, so the same ad can be picked again once the replay ends. Nothing
+    // restarts it by itself. A silent speed measure shows nothing and must never cut the
+    // ad short — it plays in full, then closes (the app also defers the measure behind it).
+    if (!replayMeasureOnly && (adVideoFilter != null || lastAdVideoId.isNotEmpty())) endAdVideo()
     replayBusy = true
     replayGeneration++
     // Guarded like the branches above: claimed, watchdog not yet armed.
-    try { onReplay(mapOf("state" to "preparing")) } catch (_: Exception) {}
+    if (!replayMeasureOnly) try { onReplay(mapOf("state" to "preparing")) } catch (_: Exception) {}
     armReplayWatchdog(replayGeneration, 20_000)
     replaySeconds = seconds.coerceIn(3, 30)
     awaitingReplayPiece = recordingPath
@@ -1495,7 +1576,13 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
           continue
         }
         val showCut = Runnable {
-          if (generation == replayGeneration) {
+          if (generation == replayGeneration && replayMeasureOnly) {
+            // The app samples motion out of the clip and deletes it;
+            // the stale-temp sweep owns it if the app never does.
+            replayTempPath = null
+            try { onReplay(mapOf("state" to "measure-clip", "path" to out)) } catch (_: Exception) {}
+            endReplay()
+          } else if (generation == replayGeneration) {
             replayTempPath = out
             play(out, generation)
           } else {
@@ -1789,8 +1876,12 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     // Guarded like the record emits: a dispatcher throw here skipped
     // the queued ask's drain and lost it.
     if (failure != null) try { android.util.Log.w("MoosaReplay", failure) } catch (_: Exception) {}
+    val measureOnly = replayMeasureOnly
+    replayMeasureOnly = false
     try {
-      if (failure == null) onReplay(mapOf("state" to "ended"))
+      if (measureOnly) {
+        if (failure != null) onReplay(mapOf("state" to "measure-failed", "message" to failure))
+      } else if (failure == null) onReplay(mapOf("state" to "ended"))
       else onReplay(mapOf("state" to "failed", "message" to failure))
     } catch (_: Exception) {
     }
@@ -1881,7 +1972,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     gradeFilter.setTemperature(gradeTemperature)
   }
 
-  private val onAdVideo by EventDispatcher<Map<String, Any?>>()
+  private val onAdVideo = dispatcher("onAdVideo")
   private var adVideoPlayer: MediaPlayer? = null
   private var adVideoFilter: SurfaceFilterRender? = null
   private var adBackdrop: ImageObjectFilterRender? = null
@@ -1906,7 +1997,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
    * refuse with a plain message instead of fighting it, and its sound
    * replaces the mic through FileAudioFeed's external mode.
    */
-  private val onMirror by EventDispatcher<Map<String, Any?>>()
+  private val onMirror = dispatcher("onMirror")
   private var mirrorPlayer: MirrorPlayer? = null
   private var mirrorFilter: SurfaceFilterRender? = null
   private var mirrorBackdrop: ImageObjectFilterRender? = null
@@ -1919,6 +2010,15 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
   private var mirrorVideoW = 0
   private var mirrorVideoH = 0
   private var mirrorSurfaceTimeout: Runnable? = null
+  /** Last mirror ask, kept so a WhatsApp trip can resume the same
+   *  mirror on return without the app re-sending the prop. */
+  private var mirrorUrl = ""
+  private var mirrorLoop = false
+  private var mirrorUserAgent = ""
+  private var mirrorAudioUrl = ""
+  /** Mirror decoder stopped because the surface died while NOT
+   *  streaming (app backgrounded): resume on the next surface. */
+  private var mirrorSuspended = false
   /** A sponsor ad's or replay's own sound, decoded and fed into the stream (see FileAudioFeed). */
   private val fileAudio = FileAudioFeed()
 
@@ -1941,6 +2041,8 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
   /** True only while the feed filter is actually in the GL chain (a sender is connected). */
   private var feedInChain = false
   private var feedListenPort = 0
+  /** The LAN feed key the current receiver challenges with (issue 12). */
+  private var feedListenAuth = ""
   private var feedAngle = 1
   private var feedConnected = false
   private var feedWidth = 0
@@ -1965,6 +2067,14 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
 
   /** "1|id" / "2|id" from the app: which camera angle is live (a new id applies it once). */
   fun setAngle(value: String) {
+    // Throwable, not Exception: a GL/native Error on the Use camera 2
+    // tap must report, never take the app down (FAISAL, 2026-12-18).
+    try { setAngleGuarded(value) } catch (_: Throwable) {
+      try { onFeed(mapOf("state" to "failed", "angle" to feedAngle, "message" to "Camera 2 switch nahi hua — dobara try karen")) } catch (_: Throwable) {}
+    }
+  }
+
+  private fun setAngleGuarded(value: String) {
     if (value == feedAngleAsk) return
     feedAngleAsk = value
     val angle = value.substringBefore('|').toIntOrNull() ?: return
@@ -1989,21 +2099,30 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
   // Every onFeed emit is guarded for the same reason.
   private fun applyFeedAngle(angle: Int) {
     feedAngle = angle
-    feedFilter?.alpha = if (angle == 2 && feedConnected) 1f else 0f
-    try { onFeed(mapOf("state" to "angle", "angle" to angle)) } catch (_: Exception) {}
+    // Alpha only on a filter actually in the GL chain: touching a
+    // released/not-yet-chained filter on the switch tap is a native
+    // crash shape, and alpha 1 over no picture is black either way.
+    try { feedFilter?.alpha = if (angle == 2 && feedConnected && feedInChain) 1f else 0f } catch (_: Throwable) {}
+    try { onFeed(mapOf("state" to "angle", "angle" to angle)) } catch (_: Throwable) {}
   }
 
-  /** JSON {port}: listen on the LAN for the second camera's feed (main camera only). */
+  /** JSON {port, auth}: listen on the LAN for the second camera's feed (main camera only). */
   fun setFeedListen(json: String) {
-    val port = try {
-      JSONObject(json).optInt("port", 0)
+    val parsed = try {
+      JSONObject(json)
     } catch (_: Exception) {
-      0
+      null
     }
-    if (port == feedListenPort) return
+    val port = parsed?.optInt("port", 0) ?: 0
+    // The join-secret-derived feed key (issue 12): a changed secret
+    // restarts the receiver so it challenges under the new key, and no
+    // key means the receiver never opens the LAN port (fail closed).
+    val auth = parsed?.optString("auth", "")?.trim() ?: ""
+    if (port == feedListenPort && auth == feedListenAuth) return
     // Out-of-range claimed the port and the receiver's error left it
     // claimed, so the same prop never retried: treat as no listen.
     feedListenPort = if (port in 1..65535) port else 0
+    feedListenAuth = auth
     try { stopFeedReceiver() } catch (_: Exception) {}
     if (feedListenPort <= 0) return
     val generation = feedGeneration
@@ -2068,11 +2187,14 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
       override fun onFeedSignal(json: String) {
         postMainOrInline { if (generation == feedGeneration) try { onFeed(mapOf("state" to "signal", "angle" to feedAngle, "message" to json)) } catch (_: Throwable) {} }
       }
-    })
+    }, auth)
     feedReceiver = receiver
     // The internet road beside the LAN listener: Camera 2 on a
     // different network reaches this phone over WebRTC instead.
-    try { receiver.startRtc(context) } catch (_: Throwable) {}
+    // Lazy — only the context is remembered here; the native WebRTC
+    // library loads when Camera 2's first signal arrives (setSignal
+    // below replays anything queued), never on camera open.
+    try { receiver.prepareRtc(context) } catch (_: Throwable) {}
     for (json in pendingFeedSignals) try { receiver.setSignal(json) } catch (_: Throwable) {}
     pendingFeedSignals.clear()
     // No GL filter yet: it is created and chained when a sender connects
@@ -2180,10 +2302,13 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     val scale = maxOf(frameWidth.toFloat() / w, frameHeight.toFloat() / h)
     val scaleX = 100f * w * scale / frameWidth
     val scaleY = 100f * h * scale / frameHeight
-    filter.setScale(scaleX, scaleY)
-    filter.setPosition((100f - scaleX) / 2f, (100f - scaleY) / 2f)
-    filter.rotation = feedRotation
-    filter.alpha = if (feedAngle == 2 && feedConnected) 1f else 0f
+    try {
+      filter.setScale(scaleX, scaleY)
+      filter.setPosition((100f - scaleX) / 2f, (100f - scaleY) / 2f)
+      filter.rotation = feedRotation
+      filter.alpha = if (feedAngle == 2 && feedConnected && feedInChain) 1f else 0f
+    } catch (_: Throwable) {
+    }
   }
 
   private fun fitAdVideo(width: Int, height: Int) {
@@ -2680,12 +2805,15 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     startAdVideo(uri)
   }
 
-  /** JSON {id, url} to mirror the other phone's live, or "" to stop. A new id restarts
+  /** JSON {id, url, loop} to mirror the other phone's live (loop=false) or a
+   *  recorded reel/video (loop=true), or "" to stop. A new id restarts
    *  (the app re-resolves an expiring manifest URL and sends the fresh one). */
   fun setMirror(json: String) {
     if (json.isBlank()) {
       if (lastMirrorId.isNotEmpty() || mirrorFilter != null) {
         lastMirrorId = ""
+        mirrorUrl = ""
+        mirrorSuspended = false
         endMirror(notify = false)
       }
       return
@@ -2697,21 +2825,39 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     } ?: return
     val id = obj.optString("id")
     val url = obj.optString("url")
+    val loop = obj.optBoolean("loop", false)
+    val userAgent = obj.optString("userAgent")
+    val audioUrl = obj.optString("audioUrl")
+    // Renewal of the same live resumes the same ball; a manual
+    // Switch source starts fresh at the normal offset.
+    val resume = obj.optBoolean("resume", false)
     if (id.isBlank() || url.isBlank() || id == lastMirrorId) return
     if (!url.startsWith("https://") && !url.startsWith("http://")) {
-      try { onMirror(mapOf("state" to "failed", "message" to "Mirror link theek nahi hai.")) } catch (_: Exception) {}
+      try { onMirror(mapOf("id" to id, "state" to "failed", "message" to "Mirror link theek nahi hai.")) } catch (_: Exception) {}
       return
     }
     if (replayPlayer != null || replayBusy) {
-      try { onMirror(mapOf("state" to "failed", "message" to "Replay chal raha hai — mirror abhi shuru nahi hoga.")) } catch (_: Exception) {}
+      try { onMirror(mapOf("id" to id, "state" to "failed", "message" to "Replay chal raha hai — mirror abhi shuru nahi hoga.")) } catch (_: Exception) {}
       return
     }
     lastMirrorId = id
-    startMirror(url)
+    mirrorUrl = url
+    mirrorLoop = loop
+    mirrorUserAgent = userAgent
+    mirrorAudioUrl = audioUrl
+    mirrorSuspended = false
+    fileAudio.mirrorOnly = true
+    val current = mirrorPlayer
+    if (current != null && mirrorFilter != null) {
+      // Refresh the signed URL in place. Never uncover the local camera between players.
+      current.replaceUrl(url, loop, userAgent, audioUrl, resumePosition = resume)
+      return
+    }
+    startMirror(url, loop, userAgent, audioUrl)
   }
 
-  private fun startMirror(url: String) {
-    endMirror(notify = false)
+  private fun startMirror(url: String, loop: Boolean = false, userAgent: String = "", audioUrl: String = "") {
+    endMirror(notify = false, replacing = true)
     if (adVideoFilter != null || lastAdVideoId.isNotEmpty()) endAdVideo(notify = false)
     val generation = mirrorGeneration
     try {
@@ -2738,7 +2884,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
                     // re-apply so the encoder keeps its audio input open
                     // even with the operator's mic off.
                     applyMic()
-                    try { onMirror(mapOf("state" to state, "message" to message)) } catch (_: Exception) {}
+                    try { onMirror(mapOf("id" to lastMirrorId, "state" to state, "message" to message)) } catch (_: Exception) {}
                   }
                 }
 
@@ -2752,17 +2898,18 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
               mirrorSurfaceTimeout = null
               mirrorPlayer = player
               mirrorTexture = texture
-              player.start(url, Surface(texture))
+              player.start(url, Surface(texture), loop, userAgent, audioUrl)
               applyMic()
             } catch (e: Exception) {
               endMirror(notify = false)
-              try { onMirror(mapOf("state" to "failed", "message" to "Mirror shuru nahi ho saka — dobara koshish karen.")) } catch (_: Exception) {}
+              try { onMirror(mapOf("id" to lastMirrorId, "state" to "failed", "message" to "Mirror shuru nahi ho saka — dobara koshish karen.")) } catch (_: Exception) {}
             }
           }
         }
       })
       filter.alpha = 0f
       mirrorFilter = filter
+      repaint()
       // Same slot as the ad video: above the graded camera, below the
       // scoreboard (which the app hides while mirroring — the source
       // picture already carries its own).
@@ -2780,15 +2927,15 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
       val timeout = Runnable {
         if (generation == mirrorGeneration && mirrorPlayer == null) {
           endMirror(notify = false)
-          try { onMirror(mapOf("state" to "failed", "message" to "Mirror shuru nahi ho saka — camera preview chala kar dobara koshish karen.")) } catch (_: Exception) {}
+          try { onMirror(mapOf("id" to lastMirrorId, "state" to "failed", "message" to "Mirror shuru nahi ho saka — camera preview chala kar dobara koshish karen.")) } catch (_: Exception) {}
         }
       }
       mirrorSurfaceTimeout = timeout
       try { main.postDelayed(timeout, 10_000) } catch (_: Exception) {}
-      try { onMirror(mapOf("state" to "buffering")) } catch (_: Exception) {}
+      try { onMirror(mapOf("id" to lastMirrorId, "state" to "buffering")) } catch (_: Exception) {}
     } catch (e: Exception) {
       endMirror(notify = false)
-      try { onMirror(mapOf("state" to "failed", "message" to "Mirror shuru nahi ho saka — dobara koshish karen.")) } catch (_: Exception) {}
+      try { onMirror(mapOf("id" to lastMirrorId, "state" to "failed", "message" to "Mirror shuru nahi ho saka — dobara koshish karen.")) } catch (_: Exception) {}
     }
   }
 
@@ -2809,7 +2956,34 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     filter.alpha = 1f
   }
 
-  private fun endMirror(notify: Boolean = true) {
+  /** Surface died while not streaming (WhatsApp trip): stop the
+   *  mirror decoder NOW instead of letting it render into a dead
+   *  SurfaceTexture for the whole trip. The ad path already ended
+   *  for exactly this reason; the mirror was left running, and on
+   *  return its wedged decoder raced the fresh player/camera the
+   *  remount created — app crashed coming back (FAISAL,
+   *  2026-12-16). Params stay, so surfaceChanged resumes it. */
+  private fun suspendMirror() {
+    if (mirrorFilter == null && mirrorPlayer == null) return
+    mirrorSuspended = mirrorUrl.isNotBlank()
+    mirrorGeneration++
+    mirrorSurfaceTimeout?.let { try { main.removeCallbacks(it) } catch (_: Exception) {} }
+    mirrorSurfaceTimeout = null
+    try { mirrorPlayer?.stop() } catch (_: Exception) {}
+    mirrorPlayer = null
+    mirrorTexture = null
+    mirrorFilter?.let {
+      try { camera.getGlInterface().removeFilter(it) } catch (_: Exception) {}
+    }
+    mirrorFilter = null
+    mirrorBackdrop?.let {
+      try { camera.getGlInterface().removeFilter(it) } catch (_: Exception) {}
+    }
+    mirrorBackdrop = null
+  }
+
+  private fun endMirror(notify: Boolean = true, replacing: Boolean = false) {
+    mirrorSuspended = false
     mirrorGeneration++
     mirrorSurfaceTimeout?.let { try { main.removeCallbacks(it) } catch (_: Exception) {} }
     mirrorSurfaceTimeout = null
@@ -2826,8 +3000,10 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
       try { camera.getGlInterface().removeFilter(it) } catch (_: Exception) {}
     }
     mirrorBackdrop = null
+    if (!replacing) fileAudio.mirrorOnly = false
     applyMic()
-    if (notify) try { onMirror(mapOf("state" to "ended")) } catch (_: Exception) {}
+    if (!released) repaint()
+    if (notify) try { onMirror(mapOf("id" to lastMirrorId, "state" to "ended")) } catch (_: Exception) {}
   }
 
   private val main = Handler(Looper.getMainLooper())
@@ -2847,7 +3023,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     }
   }
 
-  private val glView = OpenGlView(context)
+  val glView = OpenGlView(context)
   private val destinations = arrayOf("youtube", "facebook")
   private val connected = BooleanArray(2)
   private var connectedOnce = false
@@ -2857,8 +3033,49 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
   private val lastWatchdogRetryAt = longArrayOf(0L, 0L)
   /** Auth was refused (wrong key / broadcast already ended): retrying can never fix it. */
   private val authFailed = BooleanArray(2)
+  /** Consecutive reconnect attempts per destination, for retry backoff
+   *  (issue 31): a dead network used to be retried every flat 3 s for
+   *  hours — heat and battery for nothing. Reset on a live connection
+   *  and at a fresh live; see nextRetryDelayMs. */
+  private val retryAttempts = IntArray(2)
+  /** Bumped on every destination status emit: a disconnect's rescue
+   *  reconnect (see checker) only fires if no newer status arrived,
+   *  i.e. the library is not already handling the reconnect itself. */
+  private val statusSeq = IntArray(2)
+  /** Background-protection warnings already shown this live (issue 28):
+   *  the service start, its foreground failure and its destroy can all
+   *  report the same loss — the operator is told once. */
+  private val protectionWarnings = mutableSetOf<String>()
+  /** prepare() could not start the microphone/audio encoder (issue 27):
+   *  the live goes on video-only silent instead of not at all. */
+  private var micUnavailable = false
+  private var micWarningShown = false
   private val lastStatusAt = longArrayOf(0L, 0L)
   private var streamWatchdog: Runnable? = null
+  /** Frozen-source watch (see checkSourcePicture): the grade filter
+   *  being judged (attachOverlay replaces it, and a replaced filter's
+   *  counters/hash start over — baselines must too), its last drawn
+   *  count and when that last advanced, and the recovery ladder's
+   *  stage/cooldown/healthy clocks. */
+  private var frozenWatchFilter: GradeFilterRender? = null
+  private var lastDrawnFrames = -1L
+  private var lastDrawnProgressAt = 0L
+  private var frozenRecoveryStage = 0
+  /** Pre-freeze load shed: drawn-rate baseline + consecutive slow ticks. */
+  private var lastDrawnRateFrames = -1L
+  private var lastDrawnRateAt = 0L
+  private var slowDrawTicks = 0
+  private var lastFrozenRecoveryAt = 0L
+  /** When the camera picture was last actually judged (the guards
+   *  below return unjudged while mirror/replay/ad/angle-2 own the
+   *  frame) and since when it has been judged continuously: after
+   *  a long guard the hash clocks still describe the pre-guard
+   *  picture, so judging resumes from a fresh baseline and the
+   *  8 s evidence window runs from there (issue 30). */
+  private var frozenLastJudgedAt = 0L
+  private var frozenJudgeSince = 0L
+  private var frozenHealthySince = 0L
+  private var frozenMessageShown = false
 
   /**
    * Live watchdog (2026-12-13): the RTMP library retries on connection
@@ -2882,7 +3099,13 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
         if (released || !wantLive) return
         val now = System.currentTimeMillis()
         // Thermal step-down lives in applyThermalStep (its own ticker, so
-        // record-only is covered too); this watchdog only minds the network.
+        // record-only is covered too); this watchdog minds the network
+        // and the source picture. Guarded apart: a recovery throw must
+        // not skip the destinations' checks below (or the re-arm).
+        try { checkSourcePicture(now) } catch (_: Throwable) {}
+
+        var anyCongestion = false
+        var maxCache = 0
         for (i in 0..1) {
           if (urls.getOrElse(i) { "" }.isBlank()) continue
           // A refused key/broadcast stays refused: the watchdog used to
@@ -2894,15 +3117,22 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
             // Guarded like startLive's clear: a throw here skipped this
             // destination's congestion/stall checks for the tick, and a
             // persistently throwing clear meant its reconnect never ran.
-            if (client.getItemsInCache() > 300) try { client.clearCache() } catch (_: Exception) {}
-            if (connected[i] && client.hasCongestion() && now - lastBitrateStepAt > 30_000 &&
-              currentStreamBitrate > 800_000
-            ) {
-              // Weak network: a smaller bitrate that arrives beats a big one
-              // that queues, drops and jumps timestamps.
-              lastBitrateStepAt = now
-              currentStreamBitrate = maxOf(800_000, currentStreamBitrate * 3 / 4)
-              try { camera.setVideoBitrateOnFly(currentStreamBitrate) } catch (_: Exception) {}
+            // 120 items ≈ 4 s of video at 30 fps: clearing at 300 let
+            // ~10 s of stale frames burst into YouTube at once — the
+            // viewer froze, then jumped. Drop stale early, stay live.
+            val cache = try { client.getItemsInCache() } catch (_: Exception) { 0 }
+            if (cache > maxCache) maxCache = cache
+            if (cache > 120) try { client.clearCache() } catch (_: Exception) {}
+            if (connected[i] && client.hasCongestion()) {
+              anyCongestion = true
+              if (now - lastBitrateStepAt > 30_000 && currentStreamBitrate > 800_000) {
+                // Weak network: a smaller bitrate that arrives beats a big one
+                // that queues, drops and jumps timestamps. Through the
+                // congestion cap, so heat changes cannot wipe it.
+                lastBitrateStepAt = now
+                congestionCap = maxOf(800_000, currentStreamBitrate * 3 / 4)
+                applyStreamBitrate()
+              }
             }
             if (connected[i]) {
               val sent = client.getSentVideoFrames()
@@ -2916,12 +3146,15 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
                 // Guarded: the retry stamp is already claimed, so a clear
                 // throw skipped the reTry/emit and still spent the rate limit.
                 try { client.clearCache() } catch (_: Exception) {}
-                if (client.reTry(1000, "watchdog: no frames sent")) {
+                if (client.reTry(nextRetryDelayMs(i, 1000), "watchdog: no frames sent")) {
                   emit("retrying", i, "Connection stalled — reconnecting")
                 } else {
-                  // The library refused the retry: say so instead of leaving
-                  // the screen showing LIVE while no frames are being sent.
-                  emit("failed", i, "Connection stalled — reconnecting failed")
+                  // The library refused this retry: stay "retrying", never
+                  // "failed" — JS ends the whole live on failed/stopped,
+                  // and a refused retry is transient. The watchdog tries
+                  // again on its next pass while the scorer wants live;
+                  // only the scorer's Stop (or a refused key) ends it.
+                  emit("retrying", i, "Connection stalled — reconnecting")
                 }
               }
             } else if (now - liveStartedAt > 30_000 && now - lastStatusAt[i] > 30_000 &&
@@ -2929,14 +3162,31 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
             ) {
               lastWatchdogRetryAt[i] = now
               try { client.clearCache() } catch (_: Exception) {}
-              if (client.reTry(3000, "watchdog: destination silent")) {
+              if (client.reTry(nextRetryDelayMs(i, 3000), "watchdog: destination silent")) {
                 emit("retrying", i, "Reconnecting")
               } else {
-                emit("failed", i, "Connection stalled — reconnecting failed")
+                // As above: a refused retry is not the end of the live.
+                emit("retrying", i, "Reconnecting")
               }
             }
           } catch (_: Exception) {
           }
+        }
+        // Congestion recovery: a clean network (no congestion, small
+        // cache) for a full minute earns one step back up, so one bad
+        // minute no longer degrades the whole match — and the step is
+        // small enough not to re-trigger the queue it came from.
+        if (!anyCongestion && maxCache < 30 && congestionCap != Int.MAX_VALUE) {
+          if (lastCongestionCleanAt == 0L) lastCongestionCleanAt = now
+          else if (now - lastCongestionCleanAt > 60_000 && now - lastBitrateStepAt > 60_000) {
+            lastBitrateStepAt = now
+            lastCongestionCleanAt = now
+            congestionCap = if (congestionCap >= streamBitrateFor(size.first)) Int.MAX_VALUE
+              else congestionCap * 5 / 4
+            applyStreamBitrate()
+          }
+        } else {
+          lastCongestionCleanAt = 0L
         }
         // A re-arm throw silently ended stall detection for the rest
         // of the live with the watchdog still claimed.
@@ -2958,6 +3208,229 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
   private fun disarmStreamWatchdog() {
     streamWatchdog?.let { try { main.removeCallbacks(it) } catch (_: Exception) {} }
     streamWatchdog = null
+  }
+
+  /**
+   * Frozen source picture (FAISAL, 2026-12-18): the YouTube duration
+   * kept advancing over one standing frame and Studio said "No
+   * input", while this phone believed it was live. That is a camera
+   * that stopped delivering frames: the GL chain keeps drawing the
+   * last texture and the encoder keeps encoding it, so sent-frame
+   * counters rise and the network watchdog above reads health —
+   * reconnecting RTMP can never fix it, and nothing reopened the
+   * camera. The grade filter now hashes its sampled pixels (see
+   * GradeFilterRender.pictureHash): byte-identical detailed samples
+   * for 8 s while frames draw is a frozen texture, and no draws at
+   * all for 8 s is a wedged GL/camera path. Either way the recovery
+   * is in place — reopen the same camera, then rebuild the GL
+   * surface, alternating — with the encoders and RTMP untouched, so
+   * timestamps continue into the same broadcast (the rule the
+   * network watchdog already follows). A uniform picture (covered
+   * lens, clipped black/white) is never judged: identical samples
+   * there are a healthy camera. Mirror/replay/ad own the frame
+   * while they run and angle 2's feed has its own watchdog, so the
+   * camera picture is only judged while it is what is on air.
+   */
+  private fun checkSourcePicture(now: Long) {
+    if (!connected.any { it }) return
+    if (now - liveStartedAt < 15_000) return
+    if (mirrorFilter != null || replayPlayer != null || adVideoFilter != null) return
+    if (feedAngle == 2 && feedConnected) return
+    val filter = gradeFilter
+    if (filter !== frozenWatchFilter) {
+      // attachOverlay replaced the filter (lens switch, surface
+      // return, our own recovery): its counters and hash start
+      // over, so the baselines do too — judging the new filter by
+      // the old one's clocks froze-recovered a healthy picture.
+      frozenWatchFilter = filter
+      lastDrawnFrames = filter.framesDrawn
+      lastDrawnProgressAt = now
+      frozenLastJudgedAt = now
+      frozenJudgeSince = now
+      return
+    }
+    val drawn = filter.framesDrawn
+    if (frozenLastJudgedAt == 0L || now - frozenLastJudgedAt > 10_000) {
+      // First judged tick, or back from mirror/replay/ad/angle-2
+      // (or a main-thread stall): the hash/drawn clocks may still
+      // describe the picture from before the gap, and reading
+      // them as a freeze recovered a healthy camera the moment a
+      // long replay ended. Re-baseline; evidence counts from here.
+      frozenJudgeSince = now
+      lastDrawnFrames = drawn
+      lastDrawnProgressAt = now
+      lastDrawnRateFrames = drawn
+      lastDrawnRateAt = now
+    }
+    frozenLastJudgedAt = now
+    if (drawn != lastDrawnFrames) {
+      lastDrawnFrames = drawn
+      lastDrawnProgressAt = now
+    }
+    // Prevention, not just recovery (FAISAL, 2026-12-18): a camera/GL
+    // path heading for a freeze first slows — drawn rate collapses
+    // while frames still move. Two consecutive slow ticks shed load
+    // through the congestion cap (smaller encode = less GPU/encoder/
+    // network pressure) BEFORE the picture stands still; the frozen
+    // recovery below stays the last resort. The chain draws preview
+    // + encoder, so healthy is ~2×preparedFps; half of preparedFps
+    // is already a quarter of healthy — no false shed on a still
+    // scene, which draws at full rate regardless of content.
+    if (lastDrawnRateAt > 0 && now - lastDrawnRateAt >= 4_000) {
+      val rate = (drawn - lastDrawnRateFrames) * 1000 / (now - lastDrawnRateAt)
+      if (rate >= 1 && rate < maxOf(5, preparedFps / 2)) {
+        slowDrawTicks++
+        if (slowDrawTicks >= 2 && now - lastBitrateStepAt > 30_000 &&
+          currentStreamBitrate > 800_000
+        ) {
+          lastBitrateStepAt = now
+          congestionCap = maxOf(800_000, currentStreamBitrate * 3 / 4)
+          applyStreamBitrate()
+          try { camera.requestKeyFrame() } catch (_: Throwable) {}
+          slowDrawTicks = 0
+        }
+      } else if (rate >= preparedFps / 2) {
+        slowDrawTicks = 0
+      }
+      lastDrawnRateFrames = drawn
+      lastDrawnRateAt = now
+    } else if (lastDrawnRateAt == 0L) {
+      lastDrawnRateFrames = drawn
+      lastDrawnRateAt = now
+    }
+    val glStalled = lastDrawnProgressAt > 0 && now - lastDrawnProgressAt > 8_000
+    // Evidence only counts after 8 s of continuous judging (see
+    // frozenJudgeSince): a hash unchanged since before a replay
+    // is not a frozen camera.
+    val judgedLongEnough = frozenJudgeSince > 0 && now - frozenJudgeSince > 8_000
+    // Fresh and stale are complementary, with no blind gap
+    // between them (issue 30): the old 4 s freshness gate meant
+    // a weak phone sampling slower than that — exactly when the
+    // GL chain is struggling — never satisfied pictureFrozen,
+    // and a drawn counter still creeping forward never satisfied
+    // glStalled either.
+    val hashFresh = filter.pictureHashAt > 0 && now - filter.pictureHashAt <= 8_000
+    val pictureFrozen = judgedLongEnough && hashFresh && filter.pictureDetailed &&
+      filter.pictureChangedAt > 0 && now - filter.pictureChangedAt > 8_000
+    // A lens that dies mid-live draws exact white (the blankWhite
+    // evidence): same recovery, and the lens watch armed after it
+    // walks to the ultra-wide if the reopened lens stays white.
+    val whiteDead = judgedLongEnough && hashFresh && filter.blankWhite
+    // Staleness itself is evidence: sampling is wall-clock driven
+    // now, so a detailed (or blank-white) picture whose hash has
+    // not even been sampled for 8 s means the GL chain stopped
+    // delivering pictures to judge — recover on that, instead of
+    // waiting for a fresh sample that may never come. A covered
+    // lens is neither detailed nor blank-white, and a still scene
+    // keeps changing its hash while samples land, so neither is
+    // judged by this.
+    val hashStale = judgedLongEnough && filter.pictureHashAt > 0 &&
+      now - filter.pictureHashAt > 8_000 &&
+      (filter.pictureDetailed || filter.blankWhite) &&
+      filter.pictureChangedAt > 0 && now - filter.pictureChangedAt > 8_000
+    if (!glStalled && !pictureFrozen && !whiteDead && !hashStale) {
+      if (frozenRecoveryStage > 0) {
+        if (frozenMessageShown && filter.pictureChangedAt > lastFrozenRecoveryAt) {
+          frozenMessageShown = false
+          val index = connected.indexOfFirst { it }.coerceAtLeast(0)
+          emit("recovering", index, null)
+        }
+        if (frozenHealthySince == 0L) frozenHealthySince = now
+        else if (now - frozenHealthySince > 30_000) {
+          frozenRecoveryStage = 0
+          frozenHealthySince = 0L
+        }
+      }
+      return
+    }
+    frozenHealthySince = 0L
+    // Give the last recovery time to land and be judged on fresh
+    // evidence before climbing the ladder.
+    if (now - lastFrozenRecoveryAt < 15_000) return
+    lastFrozenRecoveryAt = now
+    frozenRecoveryStage++
+    recoverFrozenSource(frozenRecoveryStage)
+    // Judge the next stage on post-recovery evidence only.
+    frozenWatchFilter = gradeFilter
+    lastDrawnFrames = gradeFilter.framesDrawn
+    lastDrawnProgressAt = now
+    frozenJudgeSince = now
+  }
+
+  /** One recovery step, encoders and RTMP untouched. Odd stages
+   *  reopen the same camera (a wedged camera session), even stages
+   *  rebuild the GL surface (a wedged GL chain); it alternates
+   *  until the picture moves again instead of giving up on a live
+   *  that is still sending sound. */
+  private fun recoverFrozenSource(stage: Int) {
+    val index = connected.indexOfFirst { it }.coerceAtLeast(0)
+    frozenMessageShown = true
+    emit(
+      "recovering", index,
+      if (stage >= 3) "Camera picture phir ruk gayi hai — dobara theek kar raha hoon, live band na karen"
+      else "Camera picture ruk gayi thi — khud theek kar raha hoon",
+    )
+    try {
+      if (stage % 2 == 1) reopenCameraInPlace() else rebuildGlSurface()
+    } catch (_: Throwable) {
+      // Throwable, like setAngle: a GL/native Error on the recovery
+      // must not take the app (or this watchdog) down with it.
+      try { rebuildGlSurface() } catch (_: Throwable) {}
+    }
+    try { camera.requestKeyFrame() } catch (_: Throwable) {}
+    armLensFrameWatch()
+  }
+
+  /** Close and reopen the camera that is already open — same
+   *  facing, same lens, same framing. Pedro's switchCamera(id)
+   *  reOpenCamera()s even the current id while streaming (verified
+   *  in the 2.8.1 bytecode), and a lens switch mid-live already
+   *  proves the encoders/RTMP/recording ride through it. Never the
+   *  no-arg switchCamera(): that flips front/back. */
+  private fun reopenCameraInPlace() {
+    if (facing == CameraHelper.Facing.BACK && lens == "ultrawide" &&
+      ultrawideCandidateIds().isNotEmpty()
+    ) {
+      val id = ultrawideCameraId()
+      val parent = id?.let { physicalParents[it] }
+      if (physicalPinned) {
+        camera.openPhysicalCamera(null)
+        physicalPinned = false
+      }
+      val device = parent ?: id ?: camera.currentCameraId ?: return
+      camera.switchCamera(device)
+      if (parent != null && id != null) {
+        try {
+          camera.openPhysicalCamera(id)
+          physicalPinned = true
+        } catch (_: Throwable) {
+          // The pin did not take on the reopened camera: walk the
+          // candidates through their correct door rather than
+          // streaming the main lens under an ultra-wide claim.
+          if (!openUltrawideCandidate()) {
+            lens = "main"
+            lensAutoFellBack = true
+            emitLens()
+          }
+        }
+      }
+    } else {
+      val id = camera.currentCameraId
+        ?: if (facing == CameraHelper.Facing.BACK) mainCameraId() else null
+        ?: return
+      camera.switchCamera(id)
+      unpinPhysicalIfMain()
+    }
+    applyCameraControls()
+    try { attachOverlay() } catch (_: Throwable) {}
+  }
+
+  /** Rebuild the GL surface under the running stream — the same
+   *  move the screen-return path makes — for a GL chain that
+   *  stopped drawing while the camera itself may be fine. */
+  private fun rebuildGlSurface() {
+    if (surfaceReady) camera.replaceView(glView) else camera.replaceView(context)
+    try { attachOverlay() } catch (_: Throwable) {}
   }
   private var showConnectionBreak = false
   private var resumeBreak = false
@@ -3049,9 +3522,6 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
   private var released = false
 
   init {
-    // The studio screen never dims or locks by itself while it is open.
-    keepScreenOn = true
-    addView(glView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     camera = MultiCamera2(glView, arrayOf(checker(0), checker(1)), null, null, null)
     // One local recording only: the clean camera-only MP4. The composited
     // stream picture is discarded by the record controller, never muxed.
@@ -3337,6 +3807,27 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     }
   }
 
+  /** Retry delay with backoff (issue 31): the first retry is as fast
+   *  as it always was (baseMs — 3 s after a failure, 1 s after a stall),
+   *  then it doubles per consecutive failure to a 30 s cap, so a dead
+   *  network is probed twice a minute instead of every 3 s. Reset by
+   *  emit("live") and by a fresh startLive. */
+  private fun nextRetryDelayMs(index: Int, baseMs: Long): Long {
+    val attempt = retryAttempts[index]
+    retryAttempts[index] = attempt + 1
+    return retryDelayMs(baseMs, attempt)
+  }
+
+  /** The delay for a given attempt without consuming it: the disconnect
+   *  rescue schedules by it but only spends the attempt if it fires —
+   *  a rescue cancelled by the library's own reconnect must not push
+   *  the next real failure to a longer delay. */
+  private fun retryDelayMs(baseMs: Long, attempt: Int): Long {
+    var delay = baseMs
+    repeat(minOf(attempt, 5)) { delay *= 2 }
+    return minOf(delay, 30_000L)
+  }
+
   private fun checker(index: Int) = object : ConnectChecker {
     override fun onConnectionStarted(url: String) = emit("connecting", index, null)
     override fun onConnectionSuccess() {
@@ -3351,16 +3842,72 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
       // library's thread and the failure was never reported. A refused
       // key stays refused (see authFailed): retrying it from here looped
       // forever even though the watchdog already left it alone.
-      val retrying = try {
-        wantLive && !authFailed[index] &&
-          camera.getStreamClient(MultiType.RTMP, index).reTry(3000, reason)
+      try {
+        if (wantLive && !authFailed[index] &&
+          camera.getStreamClient(MultiType.RTMP, index).reTry(nextRetryDelayMs(index, 3000), reason)
+        ) {
+          // Retry scheduled; the emit below reports it either way.
+        }
       } catch (_: Exception) {
-        false
       }
-      if (retrying) emit("retrying", index, reason)
+      // Even when reTry itself was refused/threw: while the scorer wants
+      // live this stays "retrying" and the watchdog keeps reconnecting
+      // the same broadcast. Emitting "failed" here made JS stop the
+      // whole live over a transient hiccup (issue 2).
+      if (wantLive && !authFailed[index]) emit("retrying", index, reason)
       else emit("failed", index, reason)
     }
-    override fun onDisconnect() = emit("stopped", index, null)
+    override fun onDisconnect() {
+      // Issue 2: this used to emit "stopped" unconditionally. JS reads
+      // every active destination stopped/failed as end-of-live and sets
+      // streaming=false, which disarmed the watchdog and killed the
+      // retry loop — a network hiccup ended the broadcast for good.
+      // Only the scorer's own Stop (wantLive already false, set before
+      // stopLive runs) is "stopped"; a refused key is terminal
+      // "failed"; anything else while live is wanted is a transient
+      // drop and reconnects into the SAME broadcast.
+      if (!wantLive) {
+        emit("stopped", index, null)
+        return
+      }
+      if (authFailed[index]) {
+        emit("failed", index, "Stream key ghalat hai ya live band ho chuki hai")
+        return
+      }
+      emit("retrying", index, "Connection lost — reconnecting")
+      // Rescue: if the library neither reconnects nor reports a failure
+      // after this drop (a clean server-side close can end there), the
+      // watchdog would only notice ~30 s later. Schedule our own
+      // reconnect at the backoff delay — but only if no newer status
+      // arrived meanwhile (statusSeq), which means the library's own
+      // retry/connecting/live already owns the reconnect and a second
+      // reTry would fight it. The emit above is queued on main before
+      // this block, so the captured sequence includes it.
+      postMainOrInline {
+        val seq = statusSeq[index]
+        val session = liveStartedAt
+        val delay = retryDelayMs(3000, retryAttempts[index])
+        try {
+          main.postDelayed({
+            if (!released && wantLive && liveStartedAt == session && !connected[index] &&
+              !authFailed[index] && statusSeq[index] == seq
+            ) {
+              // The rescue is the retry now: spend the attempt it
+              // scheduled by, so a further failure backs off from here.
+              nextRetryDelayMs(index, 3000)
+              try {
+                camera.getStreamClient(MultiType.RTMP, index)
+                  .reTry(0, "disconnect rescue: no reconnect followed the drop")
+              } catch (_: Exception) {
+              }
+              emit("retrying", index, "Connection lost — reconnecting")
+            }
+          }, delay)
+        } catch (_: Exception) {
+          // The watchdog's silent-destination pass is the backstop.
+        }
+      }
+    }
     override fun onAuthError() {
       authFailed[index] = true
       emit("failed", index, "Stream key ghalat hai ya live band ho chuki hai")
@@ -3371,6 +3918,9 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
   private fun emit(state: String, index: Int, message: String?) {
     postMainOrInline {
       if (released) return@postMainOrInline
+      if (state == "connecting" || state == "live" || state == "retrying" ||
+        state == "failed" || state == "stopped"
+      ) statusSeq[index]++
       lastStatusAt[index] = System.currentTimeMillis()
       if (state == "live") lastFrameProgressAt[index] = lastStatusAt[index]
       if (wantLive) {
@@ -3378,6 +3928,9 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
           "live" -> {
             val wasOffline = connected.none { it }
             authFailed[index] = false
+            // Connected again: the next hiccup retries fast, not at the
+            // backed-off delay the dead network had earned (issue 31).
+            retryAttempts[index] = 0
             connected[index] = true
             connectedOnce = true
             if (wasOffline && showConnectionBreak) {
@@ -3404,6 +3957,47 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
       // posted block, so a dispatcher throw escaped onto main.
       try { onStatus(mapOf("state" to state, "destination" to destinations[index], "message" to message)) } catch (_: Exception) {}
     }
+  }
+
+  /** A warning the operator must see while the live keeps running
+   *  (mic silent, background protection lost): moves only the app's
+   *  message, never destination state — the "recovering" pattern.
+   *  Destination is the first configured one; JS ignores it here. */
+  fun emitWarning(message: String) {
+    postMainOrInline {
+      if (released) return@postMainOrInline
+      val index = urls.indexOfFirst { it.isNotBlank() }.let { if (it < 0) 0 else it }
+      try { onStatus(mapOf("state" to "warning", "destination" to destinations[index], "message" to message)) } catch (_: Exception) {}
+    }
+  }
+
+  /** LiveService could not protect this live in the background
+   *  (issue 28): the stream may look fine while Android is free to
+   *  kill it on a switch-away. Tell the operator once per live per
+   *  distinct loss; never while the scorer has already stopped. */
+  fun backgroundProtectionFailed(message: String) {
+    postMainOrInline {
+      if (released || !wantLive) return@postMainOrInline
+      if (protectionWarnings.add(message)) emitWarning(message)
+    }
+  }
+
+  /** A start failure that never reached a destination (camera or
+   *  encoder would not start): fail EVERY configured destination
+   *  that is not already live. Reporting destination 0 alone left
+   *  Facebook "connecting" forever on a Facebook-only or
+   *  YouTube+Facebook live — the app only leaves Connecting when
+   *  every active destination has failed, so only Stop recovered.
+   *  The words ride on the first target only: one message, naming a
+   *  platform actually configured. Nothing configured (a
+   *  preview-only failure) keeps the old destination-0 report. */
+  private fun emitStartFailed(message: String) {
+    val targets = urls.indices.filter { urls[it].isNotBlank() && !connected[it] }
+    if (targets.isEmpty()) {
+      emit("failed", 0, message)
+      return
+    }
+    targets.forEachIndexed { n, i -> emit("failed", i, if (n == 0) message else null) }
   }
 
   // ---- props -------------------------------------------------------------------------------
@@ -3493,6 +4087,24 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
   private var thermalLevel = 0
   private var lastBitrateStepAt = 0L
   private var thermalTicker: Runnable? = null
+  /** Network/load cap, independent of heat (FAISAL, 2026-12-18: frame
+   *  must not freeze, live must stay stable). Congestion used to step
+   *  currentStreamBitrate down directly — then a thermal transition
+   *  recomputed it from base and silently wiped the congestion step,
+   *  bursting a full-bitrate queue into a weak network (the freeze /
+   *  timestamp-jump cycle), and nothing ever stepped it back up, so
+   *  one bad minute degraded the whole match. Two caps, one governor:
+   *  effective = min(base, thermal, congestion); congestion recovers
+   *  gradually once the network is clean again. */
+  private var congestionCap = Int.MAX_VALUE
+  private var lastCongestionCleanAt = 0L
+
+  private fun applyStreamBitrate() {
+    val next = minOf(streamBitrateFor(size.first), thermalBitrateCap(), congestionCap)
+    if (next == currentStreamBitrate) return
+    currentStreamBitrate = next
+    try { camera.setVideoBitrateOnFly(currentStreamBitrate) } catch (_: Exception) {}
+  }
 
   /** The bitrate cap for the current thermal level; Int.MAX_VALUE when cool. */
   private fun thermalBitrateCap(): Int = when (thermalLevel) {
@@ -3523,8 +4135,9 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
       if (next == thermalLevel) return
       thermalLevel = next
       val base = streamBitrateFor(size.first)
-      currentStreamBitrate = minOf(base, thermalBitrateCap())
-      try { camera.setVideoBitrateOnFly(currentStreamBitrate) } catch (_: Exception) {}
+      // Through the governor: a thermal change must not wipe the
+      // congestion cap (see congestionCap).
+      applyStreamBitrate()
       cleanRecorder.setBitrateOnFly(minOf(base, thermalBitrateCap()))
     } catch (_: Exception) {
     }
@@ -3621,6 +4234,12 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
   /** Phone microphone into the stream, or silence. */
   fun setMic(on: Boolean) {
     micOn = on
+    // Turning the mic on when prepare() could not start it must say so,
+    // not silently stay silent (issue 27).
+    if (on && micUnavailable && !micWarningShown) {
+      micWarningShown = true
+      emitWarning(MIC_UNAVAILABLE_WARNING)
+    }
     applyMic()
   }
 
@@ -3629,7 +4248,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
       // The file-audio feed rides the mic path: its effect only runs while the mic is live,
       // so an ad or replay with sound keeps the mic un-muted, and the scorer's choice is
       // restored when it ends. The mic's own samples are replaced, never mixed in.
-      if (micOn || fileAudio.isActive) camera.enableAudio() else camera.disableAudio()
+      if (!micUnavailable && ((micOn && !fileAudio.mirrorOnly) || fileAudio.isActive)) camera.enableAudio() else camera.disableAudio()
     } catch (_: Exception) {
       // Audio not prepared yet; applied again once it is.
     }
@@ -3649,8 +4268,8 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
    *  being born, the same distortion pass 18 deferred for a running
    *  piece. */
   private fun applyDeferredPreviewRestartIfIdle() {
-    if (previewRestartDeferred && !released && !camera.isStreaming &&
-      !camera.isRecording && !startInFlight.get()
+    if (previewRestartDeferred && !released && !surfaceTeardownInFlight &&
+      !camera.isStreaming && !camera.isRecording && !startInFlight.get()
     ) {
       restartPreview()
     }
@@ -4987,14 +5606,11 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
       // Only a frame-owning graphic/ad/replay suppresses the lane.
       // Keep only the entry/exit wipe above a replay. This also masks
       // app-captured graphics and sponsor bugs arriving during playback.
-      if (replayPlayer != null) {
+      if (mirrorFilter != null) {
+        // No RN capture (including stale frames), stinger, logo or local connection slate.
+        back.paint(null, null)
+      } else if (replayPlayer != null) {
         back.paint(null, null, stinger = stinger, moment = moment)
-      } else if (mirrorFilter != null) {
-        // Mirror owns the frame: nothing of this phone's paints over the
-        // source picture — no fallback bar, lane, flip, sponsor bug or
-        // moment (the overlay picture itself is already empty: the app
-        // hides bar/ticker/bug while mirroring).
-        back.paint(null, null, overlayBitmap, null, null, showConnectionBreak, -1f, -1f, null, null, bugCorner, null, null, null)
       } else back.paint(model, celebration, overlayBitmap, stinger, moment, showConnectionBreak, bowlerT, if (frameOwned) -1f else flipT, if (frameOwned || barAnimKind != null) null else lane, bugBitmap, bugCorner, teamLogoBitmap, opponentLogoBitmap, currentOverlayAnim(now))
       overlayFilter.setImage(back.bitmap)
       front = 1 - front
@@ -5019,7 +5635,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
         prepareInternal()
       } catch (e: Exception) {
         prepared = false
-        emit("failed", 0, "Camera preparation failed: ${e.message}")
+        emitStartFailed("Camera preparation failed: ${e.message}")
         false
       }
     }
@@ -5080,7 +5696,7 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     }
     preparedFps = chosen.third
     size = Pair(chosen.first, chosen.second)
-    currentStreamBitrate = minOf(streamBitrateFor(chosen.first), thermalBitrateCap())
+    currentStreamBitrate = minOf(streamBitrateFor(chosen.first), thermalBitrateCap(), congestionCap)
     val k = chosen.first / 1280f
     // Reuse the painters when size/scale are unchanged: prepare() runs again
     // after every record-only piece and preview restart, and two fresh
@@ -5098,11 +5714,23 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     val canUseMic = context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
       android.content.pm.PackageManager.PERMISSION_GRANTED
     val audioReady = video && canUseMic && try { camera.prepareAudio(128 * 1024, 44100, true) } catch (_: Exception) { false }
-    prepared = video && (audioReady || !micOn)
+    // Issue 27: a mic that cannot start (permission denied, another app
+    // holding it, audio encoder refused) used to fail the WHOLE
+    // preparation — no live at all — under the wrong words ("video
+    // encoder"). The picture is the match: go live video-only silent
+    // and tell the operator plainly. This is the same no-audio-track
+    // state a mic-off live with no permission already streamed in.
+    micUnavailable = video && !audioReady
+    if (audioReady) micWarningShown = false
+    if (micUnavailable && micOn && !micWarningShown) {
+      micWarningShown = true
+      emitWarning(MIC_UNAVAILABLE_WARNING)
+    }
+    prepared = video
     if (prepared) applyMic()
     // New painters start blank: draw the scoreboard into them again.
     if (prepared && camera.isOnPreview) repaint()
-    if (!prepared) emit("failed", 0, "This phone could not start the video encoder")
+    if (!video) emitStartFailed("This phone could not start the video encoder")
     return prepared
   }
 
@@ -5113,6 +5741,10 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
 
   private fun startPreview() {
     if (released) return
+    if (LiveService.occupiedByOther(this)) {
+      emitStartFailed("A live is running in the background. Open its notification before using another camera.")
+      return
+    }
     if (!surfaceReady || camera.isOnPreview) return
     if (!prepare()) return
     try {
@@ -5158,9 +5790,16 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
       try { attachOverlay() } catch (_: Exception) {}
       emit("preview", 0, null)
       armLensFrameWatch()
-      if (recordOnly || wantLive) startRecording()
+      // Through the restart loop, not inline: preparing the
+      // recording encoder + muxer on the main thread froze the
+      // WhatsApp return on a weak phone (issue 29), and the loop
+      // retries a transient not-ready instead of leaving the
+      // rest of the match unrecorded. recordOn off stays the old
+      // silent no-op (the loop's head would apply a deferred
+      // preview restart from inside startPreview and recurse).
+      if (recordOn && (recordOnly || wantLive)) restartRecording(15)
     } catch (e: Exception) {
-      emit("failed", 0, "Camera did not open: ${e.message}")
+      emitStartFailed("Camera did not open: ${e.message}")
     }
   }
 
@@ -5240,24 +5879,58 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
   private fun startLive() {
     if (released || !surfaceReady) return
     if (!camera.isOnPreview) startPreview()
-    if (!camera.isOnPreview) return
-    if (!prepare()) return
+    if (!camera.isOnPreview) {
+      // startPreview already reported the failure to every
+      // configured destination (emitStartFailed); clear the claim
+      // so the next LIVE tap starts fresh instead of matching a
+      // stale wantLive. Surface gone mid-start keeps the claim:
+      // surfaceChanged retries the start on the fresh surface.
+      if (surfaceReady) wantLive = false
+      return
+    }
+    if (!prepare()) {
+      // prepare() reported the encoder failure the same way.
+      if (!released) wantLive = false
+      return
+    }
     // The same URL in both slots (one key pasted twice) started two
     // RTMP clients into one broadcast, each kicking the other off.
     val targets = urls.withIndex().filter { it.value.isNotBlank() }.distinctBy { it.value }
     if (targets.isEmpty()) {
       wantLive = false
-      emit("failed", 0, "Add a stream key for YouTube or Facebook in Settings first")
+      emitStartFailed("Add a stream key for YouTube or Facebook in Settings first")
       return
     }
     try {
-    LiveService.start(context)
+    fileAudio.clearExternal()
+    protectionWarnings.clear()
+    LiveService.start(context, this)
     liveStartedAt = System.currentTimeMillis()
+    // A fresh live judges its picture from scratch: a recovery
+    // stage/cooldown carried over from the last live delayed the
+    // first recovery of this one.
+    frozenWatchFilter = null
+    lastDrawnFrames = -1L
+    lastDrawnProgressAt = 0L
+    frozenRecoveryStage = 0
+    lastFrozenRecoveryAt = 0L
+    frozenLastJudgedAt = 0L
+    frozenJudgeSince = 0L
+    frozenHealthySince = 0L
+    frozenMessageShown = false
+    // Same fresh start for the bitrate governor: last live's weak
+    // network must not cap this one from the first frame.
+    congestionCap = Int.MAX_VALUE
+    lastCongestionCleanAt = 0L
+    slowDrawTicks = 0
+    lastDrawnRateFrames = -1L
+    lastDrawnRateAt = 0L
     for (i in 0..1) {
       lastSentVideoFrames[i] = -1L
       lastFrameProgressAt[i] = liveStartedAt
       lastWatchdogRetryAt[i] = 0L
       authFailed[i] = false
+      retryAttempts[i] = 0
       lastStatusAt[i] = liveStartedAt
     }
     var startedAny = false
@@ -5282,11 +5955,17 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     if (!startedAny) throw lastStartError ?: Exception("no destination could start")
     armStreamWatchdog()
     armThermalTicker()
-    startRecording()
+    // Off the main thread through the restart loop (issue 29):
+    // the recording encoder ladder blocking the Go Live tap was
+    // the freeze/ANR on weak phones. The stream is already up;
+    // the piece stamps its own real start when it begins, and a
+    // start failure retries/warns through the loop like every
+    // other recovery. recordOn off: no piece, as before.
+    if (recordOn) restartRecording(15)
     } catch (e: Exception) {
       wantLive = false
       stopLive()
-      emit("failed", 0, "Live could not start: ${e.message}")
+      emitStartFailed("Live could not start: ${e.message}")
     }
   }
 
@@ -5327,10 +6006,10 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     } catch (_: Exception) {
     }
     if (!try { camera.isRecording } catch (_: Exception) { false }) prepared = false
-    try { LiveService.stop(context) } catch (_: Exception) {}
+    try { LiveService.stop(context, this) } catch (_: Exception) {}
     // Live ended and no record-only piece is carrying on: apply a deferred
     // quality/fps/orientation change to the preview now (see restartPreview).
-    if (previewRestartDeferred && !released && !try { camera.isRecording } catch (_: Exception) { true }) try { restartPreview() } catch (_: Exception) {}
+    if (previewRestartDeferred && !released && !surfaceTeardownInFlight && !try { camera.isRecording } catch (_: Exception) { true }) try { restartPreview() } catch (_: Exception) {}
   }
 
   override fun surfaceCreated(holder: SurfaceHolder) {}
@@ -5338,6 +6017,14 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
   override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
     if (released) return
     surfaceReady = true
+    if (surfaceTeardownInFlight) {
+      // Back before the WhatsApp-switch teardown finished
+      // draining: preparing/opening now races the camera still
+      // closing. The teardown replays this return on main when
+      // it lands (issue 29).
+      surfaceReturnPending = true
+      return
+    }
     if (camera.isStreaming) {
       if (!surfaceWasDestroyed) {
         // A mere size change (scoring split opening/closing, rotation of the
@@ -5375,9 +6062,66 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
       return
     }
     startPreview()
+    // Back from WhatsApp/another app with a mirror suspended on the
+    // way out: resume the same mirror on the fresh surface instead
+    // of leaving the black matte (or crashing on the old decoder).
+    if (mirrorSuspended && mirrorUrl.isNotBlank()) {
+      mirrorSuspended = false
+      try { startMirror(mirrorUrl, mirrorLoop, mirrorUserAgent, mirrorAudioUrl) } catch (_: Exception) {}
+    }
     // Back on screen while the live was meant to be on (it dropped in the background): carry on
     // to the same addresses, so YouTube / Facebook keep the same live instead of a new one.
     if (wantLive && !camera.isStreaming) startLive()
+  }
+
+  /** The surface-gone teardown on its own thread (issue 29):
+   *  stop the live if it was streaming, drain/close the piece,
+   *  stop the preview, prepared=false — the exact order the
+   *  surface callback used to run synchronously, where the muxer
+   *  drain froze the WhatsApp switch (ANR on a weak phone).
+   *  pieceClosed still posts to main and its restart defers
+   *  while this runs, so no successor starts against a closing
+   *  camera; a surface return in the meantime is replayed after.
+   *  A second surfaceDestroyed while one is in flight is owned
+   *  by the first: it is already stopping the same live/piece/
+   *  preview. Spawn failure stops inline — degenerate only,
+   *  never leaves the piece running against a gone surface. */
+  private fun stopSurfaceTeardownAsync(stopLiveFirst: Boolean) {
+    if (surfaceTeardownInFlight) return
+    surfaceTeardownInFlight = true
+    val teardown = Runnable {
+      try {
+        if (stopLiveFirst) try { stopLive() } catch (_: Exception) {}
+        // Instant replay records while the camera is open: close
+        // that recording first, or the camera could not be opened
+        // again on return (black screen). It starts again with
+        // the preview.
+        try { stopRecording() } catch (_: Exception) {}
+        try { if (camera.isOnPreview) camera.stopPreview() } catch (e: Exception) {
+          emit("failed", 0, "Camera preview could not stop: ${e.message}")
+        }
+        prepared = false
+      } finally {
+        surfaceTeardownInFlight = false
+        if (surfaceReturnPending) {
+          surfaceReturnPending = false
+          // Guarded: a post throw lost the return entirely —
+          // preview dead until the next surface change. Run it
+          // inline only in that degenerate case.
+          val back = Runnable {
+            if (!released && surfaceReady) {
+              surfaceChanged(glView.holder, 0, glView.width, glView.height)
+            }
+          }
+          try { main.post(back) } catch (_: Exception) {
+            try { back.run() } catch (_: Exception) {}
+          }
+        }
+      }
+    }
+    try { Thread(teardown).start() } catch (_: Exception) {
+      try { teardown.run() } catch (_: Exception) {}
+    }
   }
 
   override fun surfaceDestroyed(holder: SurfaceHolder) {
@@ -5408,14 +6152,20 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
         // Could not move off-screen; fall through and stop cleanly.
       }
     }
-    if (try { camera.isStreaming } catch (_: Exception) { false }) try { stopLive() } catch (_: Exception) {}
-    // Instant replay records while the camera is open: close that recording first, or the
-    // camera could not be opened again on return (black screen). It starts again with the preview.
-    try { stopRecording() } catch (_: Exception) {}
-    try { if (camera.isOnPreview) camera.stopPreview() } catch (e: Exception) {
-      emit("failed", 0, "Camera preview could not stop: ${e.message}")
+    val wasStreaming = try { camera.isStreaming } catch (_: Exception) { false }
+    // Not streaming: no decoder may keep rendering into the dying
+    // SurfaceTexture while the app is in WhatsApp. Mirror suspends
+    // (resumes on return), replay ends like the ad above. Left
+    // running, both wedged and the return raced a fresh decoder/
+    // camera against them — crash on coming back (2026-12-16).
+    if (!released) {
+      try { suspendMirror() } catch (_: Exception) {}
+      if (replayPlayer != null || replayBusy) try { endReplay() } catch (_: Exception) {}
     }
-    prepared = false
+    // Stop live / drain the piece / stop preview off the main
+    // thread, in that order (issue 29 — see stopSurfaceTeardownAsync).
+    surfaceReturnPending = false
+    stopSurfaceTeardownAsync(wasStreaming)
   }
 
   fun release() {
@@ -5459,14 +6209,23 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     try { main.removeCallbacks(barAnimTicker) } catch (_: Exception) {}
     barExitWhoosh?.let { try { main.removeCallbacks(it) } catch (_: Exception) {} }
     barEntranceTimeout?.let { try { main.removeCallbacks(it) } catch (_: Exception) {} }
-    try { stopLive() } catch (_: Exception) {}
-    // The view is going away: stop the recording outright. stopLive() above only stops it
-    // when record-only is off, so with recording on (the default) the recorder used to keep
-    // running with no view — its piece never closed, so the last moments could never be cut
-    // into highlights. stopRecording() is a no-op when nothing is recording.
-    try { stopRecording() } catch (_: Exception) {}
-    try { if (camera.isOnPreview) camera.stopPreview() } catch (_: Exception) {}
-    prepared = false
+    surfaceReturnPending = false
+    if (surfaceTeardownInFlight) {
+      // The WhatsApp-switch teardown thread already owns stop
+      // live / drain piece / stop preview in that order (issue
+      // 29): running them here too raced it on the same encoders
+      // and blocked main on its drain. released=true above keeps
+      // pieceClosed from restarting anything after it lands.
+    } else {
+      try { stopLive() } catch (_: Exception) {}
+      // The view is going away: stop the recording outright. stopLive() above only stops it
+      // when record-only is off, so with recording on (the default) the recorder used to keep
+      // running with no view — its piece never closed, so the last moments could never be cut
+      // into highlights. stopRecording() is a no-op when nothing is recording.
+      try { stopRecording() } catch (_: Exception) {}
+      try { if (camera.isOnPreview) camera.stopPreview() } catch (_: Exception) {}
+      prepared = false
+    }
   }
 
   companion object {
@@ -5486,6 +6245,11 @@ class LiveStudioView(context: Context, appContext: AppContext) : ExpoView(contex
     const val TRUCK_HORN_AT_MS = 1768L
     /** Graphic whoosh volume: light, under the mic (FAISAL, 2026-12-15). */
     const val WHOOSH_GAIN = 0.4f
+    /** Issue 27: said once when the mic cannot start; the live itself
+     *  goes on video-only instead of failing with encoder words. */
+    const val MIC_UNAVAILABLE_WARNING =
+      "Microphone could not start — live will go on without sound. " +
+        "Check the mic permission, or another app using the mic." 
   }
 }
 

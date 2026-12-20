@@ -35,6 +35,17 @@ class FileAudioFeed {
     private const val TAG = "FileAudioFeed"
     private const val OUT_SAMPLE_RATE = 44100
     private const val MAX_QUEUED_BYTES = 8 * 1024 * 1024
+    /** External (mirror) PCM delay line: the tee copies sound as it is
+     *  written to the player's AudioTrack, ~200 ms before its video
+     *  frame is presented (MirrorPlayer pins that buffer), and the
+     *  picture then passes the GL + encoder pipeline. Holding the
+     *  newest 300 ms back puts sound on the picture instead of ahead
+     *  of it ("video bad me aati hai, awaz pehle", FAISAL 2026-12-18).
+     *  The queue cap is delay + 300 ms headroom: past that the oldest
+     *  audio drops, so a burst or a preview before live can never
+     *  leave the sound seconds behind the picture. */
+    private const val EXTERNAL_DELAY_BYTES = OUT_SAMPLE_RATE * 4 * 3 / 10
+    private const val EXTERNAL_MAX_BYTES = OUT_SAMPLE_RATE * 4 * 6 / 10
   }
 
   /** True while a file's audio is replacing the mic. LiveStudioView reads this to keep the mic live. */
@@ -42,6 +53,8 @@ class FileAudioFeed {
   var isActive = false
     private set
 
+  // Keep mic samples out even while a decoder is being replaced or has failed.
+  @Volatile var mirrorOnly = false
   private val lock = Object()
   private val queue = ArrayDeque<ByteArray>()
   private var queuedBytes = 0
@@ -66,19 +79,28 @@ class FileAudioFeed {
   /** The effect LiveStudioView installs once with camera.setCustomAudioEffect(). */
   val effect = object : CustomAudioEffect() {
     override fun process(pcmBuffer: ByteArray): ByteArray {
-      if (!isActive) return pcmBuffer
+      if (!isActive && !mirrorOnly) return pcmBuffer
       val out = ByteArray(pcmBuffer.size)
       var pos = 0
       var clipEnded: (() -> Unit)? = null
       synchronized(lock) {
-        while (pos < out.size) {
+        if (mirrorOnly && externalToken == null) return out
+        // Mirror delay line (see EXTERNAL_DELAY_BYTES): drain only
+        // what is older than the held-back tail. File/clip audio is
+        // not delayed — its picture is the ad/replay filter itself.
+        var budget = out.size
+        if (externalToken != null) {
+          val held = queuedBytes + (leftover?.let { it.size - leftoverPos } ?: 0)
+          budget = minOf(out.size, maxOf(0, held - EXTERNAL_DELAY_BYTES))
+        }
+        while (pos < budget) {
           val chunk = leftover ?: queue.removeFirstOrNull()?.also {
             queuedBytes -= it.size
             lock.notifyAll()
             leftover = it
             leftoverPos = 0
           } ?: break
-          val take = minOf(chunk.size - leftoverPos, out.size - pos)
+          val take = minOf(chunk.size - leftoverPos, budget - pos)
           chunk.copyInto(out, pos, leftoverPos, leftoverPos + take)
           leftoverPos += take
           pos += take
@@ -324,9 +346,11 @@ class FileAudioFeed {
    * External PCM mode (mirror live): another player (ExoPlayer) decodes
    * the source live and pushes 44.1 kHz stereo PCM16 here; it replaces
    * the mic exactly like a file's sound. The queue is kept short
-   * (~1.5 s) and drops the OLDEST audio past that, so a stall can never
-   * build up delay — the mirror stays as close to live as the source
-   * allows. Returns a token: pushes/stops with a stale token (a retired
+   * (EXTERNAL_MAX_BYTES) and drops the OLDEST audio past that, so a
+   * stall can never build up delay — and the newest
+   * EXTERNAL_DELAY_BYTES are held back in process() so the sound
+   * lands on the picture, not ahead of it. Returns a token:
+   * pushes/stops with a stale token (a retired
    * mirror session) are ignored, so they cannot silence or feed over a
    * newer sound.
    */
@@ -342,13 +366,24 @@ class FileAudioFeed {
     return token
   }
 
+  // Discard preview samples at live start and audio from before a seek.
+  fun clearExternal(token: Any? = null) {
+    synchronized(lock) {
+      if (externalToken == null || (token != null && token !== externalToken)) return
+      queue.clear()
+      queuedBytes = 0
+      leftover = null
+      leftoverPos = 0
+    }
+  }
+
   fun pushExternal(token: Any, pcm: ByteArray) {
     if (pcm.isEmpty()) return
     synchronized(lock) {
       if (externalToken !== token) return
       queue.addLast(pcm)
       queuedBytes += pcm.size
-      val cap = OUT_SAMPLE_RATE * 4 * 3 / 2
+      val cap = EXTERNAL_MAX_BYTES
       while (queuedBytes > cap && queue.size > 1) {
         val dropped = queue.removeFirst()
         queuedBytes -= dropped.size
@@ -363,8 +398,8 @@ class FileAudioFeed {
   fun stopExternal(token: Any) {
     synchronized(lock) {
       if (externalToken !== token) return
+      stop()
     }
-    stop()
   }
 
   /** Stops any feeding, releases the decoder and hands the mic back. Safe to call repeatedly. */

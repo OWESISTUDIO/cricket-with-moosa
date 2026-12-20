@@ -4,7 +4,12 @@ import type { ComponentType } from 'react';
 import type { ViewProps } from 'react-native';
 
 export interface LiveStatusEvent {
-  state: 'preview' | 'connecting' | 'live' | 'retrying' | 'failed' | 'stopped';
+  // 'recovering': the frozen-picture watchdog is reopening the camera
+  // in place; destinations stay connected, only the message moves.
+  // 'warning': the live keeps running but something the operator must
+  // know degraded (mic silent, background protection lost) — same
+  // message-only handling, destination state untouched.
+  state: 'preview' | 'connecting' | 'live' | 'retrying' | 'failed' | 'stopped' | 'recovering' | 'warning';
   destination: 'youtube' | 'facebook';
   message: string | null;
 }
@@ -77,7 +82,7 @@ export interface LiveStudioViewProps extends ViewProps {
   recordOnly?: boolean;
   /** JSON {id, seconds, slow, endAt, label, colour, accent}: a new id replays a moment with a wipe. */
   replayAsk?: string;
-  onReplay?: (event: { nativeEvent: { state: 'preparing' | 'playing' | 'ended' | 'failed' | 'noaudio'; message?: string; path?: string } }) => void;
+  onReplay?: (event: { nativeEvent: { state: 'preparing' | 'playing' | 'ended' | 'failed' | 'noaudio' | 'measure-clip' | 'measure-failed'; message?: string; path?: string } }) => void;
   /** Record the match to the phone while live (default on). */
   record?: boolean;
   /**
@@ -114,16 +119,18 @@ export interface LiveStudioViewProps extends ViewProps {
   adVideo?: string;
   onAdVideo?: (event: { nativeEvent: { state: 'playing' | 'ended' | 'failed' | 'noaudio'; message?: string; recovering?: boolean } }) => void;
   /**
-   * JSON {id, url} to mirror the other phone's Facebook/YouTube live
-   * full-frame into this phone's stream (scoreboard already burned into
+   * JSON {id, url, loop} to mirror the other phone's Facebook/YouTube live
+   * (loop=false) or recorded reel/video (loop=true) full-frame into this phone's stream (scoreboard already burned into
    * the source picture), or "" to stop. A new id restarts with a fresh
    * resolved URL. Ads/replays refuse while the mirror owns the frame.
    */
   mirror?: string;
-  onMirror?: (event: { nativeEvent: { state: 'playing' | 'buffering' | 'reconnecting' | 'ended' | 'failed' | 'noaudio'; message?: string } }) => void;
+  onMirror?: (event: { nativeEvent: { id: string; state: 'playing' | 'buffering' | 'reconnecting' | 'ended' | 'failed' | 'noaudio'; message?: string } }) => void;
   /**
-   * Two angles (main camera only): JSON {port} to listen on the LAN for the second
-   * camera's feed, or "" to stop listening. The feed is drawn under the scoreboard.
+   * Two angles (main camera only): JSON {port, auth} to listen on the LAN for the
+   * second camera's feed, or "" to stop listening. `auth` is the join-secret-derived
+   * feed key (feedAuthKey): the sender must answer the challenge or it is rejected.
+   * The feed is drawn under the scoreboard.
    */
   feedListen?: string;
   /** WebRTC signalling from Camera 2 (via MQTT), for the internet road. */
@@ -153,6 +160,8 @@ export interface CameraFeedViewProps extends ViewProps {
   sending: boolean;
   /** WebRTC signalling from Camera 1 (via MQTT), for the internet road. */
   signal?: string;
+  /** Join-secret-derived feed key: proves this sender to Camera 1 on the LAN road. */
+  auth?: string;
   /** preview | connecting | sending | reconnecting | failed | signal. */
   onFeedStatus?: (event: { nativeEvent: { state: 'preview' | 'connecting' | 'sending' | 'reconnecting' | 'failed' | 'signal'; message?: string; recovering?: boolean } }) => void;
 }
@@ -191,19 +200,31 @@ export function makeHighlightsMany(parts: { path: string; segments: [number, num
  * times out so the caller's busy flag frees instead of disabling the
  * button forever. A missing recording fails at once, plainly.
  */
+// Issue 37: one native cut at a time, app-wide. Two screens (or a
+// break reel beside a highlights tap) starting cuts together heated
+// weak phones and starved each other; they queue here instead.
+let cutQueue: Promise<unknown> = Promise.resolve();
+
 export function makeHighlightsReliable(
   parts: { path: string; segments: [number, number][] }[],
   makeOutput: (attempt: number) => string,
   timeoutMs = 300_000,
 ): Promise<string> {
-  return withRetries((attempt) => makeHighlightsMany(parts, makeOutput(attempt)), {
+  const run = () => withRetries((attempt) => makeHighlightsMany(parts, makeOutput(attempt)), {
     attempts: 3,
     // The caller's timeout is a floor, grown with the footage in
     // the plan: a whole-match join is hours of copying and a
     // clip-sized cap timed every attempt out mid-copy.
     timeoutMs: cutTimeoutMs(parts, timeoutMs),
+    // Issue 37: timeout par retry foran chal padta tha jabke purana
+    // native cut abhi chal raha hota — kai cuts ek sath, aadhi files.
+    // Retry purane cut ke khatam hone ka intezar karega.
+    waitForTimedOutAttempt: true,
     shouldRetry: (e) => cutErrorRetryable(e),
   });
+  const result = cutQueue.then(run, run);
+  cutQueue = result.catch(() => undefined);
+  return result;
 }
 
 /**
@@ -247,4 +268,29 @@ export function sampleMotion(path: string, windowMs = 3000, stepMs = 100): Promi
 export function removeLogoBackground(uri: string): Promise<string | null> {
   const m = requireNativeModule<{ removeLogoBackground: (uri: string) => Promise<string | null> }>('LiveStudio');
   return m.removeLogoBackground(uri);
+}
+
+/**
+ * Camera-screen immersive mode (FAISAL, 2026-12-20): hide the phone's
+ * status + navigation bars while the camera screen is open, MX Player
+ * style — a swipe from the edge where the bars live brings them back
+ * for a moment, then they hide themselves. On button-navigation phones
+ * the bar otherwise sits over the camera's side rails. Android only;
+ * a missing module (web/iOS/old build) is a quiet no-op.
+ */
+export async function setImmersiveMode(enabled: boolean): Promise<boolean> {
+  try {
+    return await requireNativeModule<{ setImmersiveMode: (e: boolean) => Promise<boolean> }>('LiveStudio').setImmersiveMode(enabled);
+  } catch {
+    return false;
+  }
+}
+
+/** Minimize only once Android has accepted the live foreground service. */
+export async function minimizeLive(): Promise<boolean> {
+  try {
+    return await requireNativeModule<{ minimizeLive: () => Promise<boolean> }>('LiveStudio').minimizeLive();
+  } catch {
+    return false;
+  }
 }

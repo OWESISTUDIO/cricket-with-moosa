@@ -145,9 +145,41 @@ class CameraFeedSender(
   private var sendThread: Thread? = null
   private var encodeThread: Thread? = null
   private var socket: Socket? = null
+  /** Join-secret-derived LAN feed key (hex): proves this sender to Camera 1 (issue 12). */
+  @Volatile private var authKeyHex: String = ""
+
+  fun setAuthKey(value: String) {
+    authKeyHex = value.trim()
+  }
+
   /** The internet road (WebRTC), when the LAN cannot reach Camera 1. */
   @Volatile private var rtc: CameraFeedRtc? = null
   private val pendingSignals = ArrayList<String>()
+  /** Signalling application and native dispose run here, never on
+   *  the UI/prop thread that delivers MQTT signals or taps Stop:
+   *  both touch libjingle and can block (ANR recheck, 2026-12-15).
+   *  Creation stays on the send thread (streamRtc), which is
+   *  already off the UI thread; CameraFeedRtc's native lock
+   *  serialises the two. */
+  private val rtcLock = Object()
+  private var rtcThread: HandlerThread? = null
+  private var rtcHandler: Handler? = null
+
+  private fun postRtc(block: () -> Unit) {
+    val handler = synchronized(rtcLock) {
+      if (rtcHandler == null) {
+        try {
+          val thread = HandlerThread("cam2-rtc-sender").apply { isDaemon = true; start() }
+          rtcThread = thread
+          rtcHandler = Handler(thread.looper)
+        } catch (_: Throwable) {
+          return
+        }
+      }
+      rtcHandler
+    } ?: return
+    try { handler.post(block) } catch (_: Throwable) {}
+  }
 
   /** Frames waiting to go out; guarded by its own monitor. */
   private val sendQueue = ArrayDeque<ByteArray>()
@@ -235,9 +267,10 @@ class CameraFeedSender(
   /** WebRTC signalling from Camera 1 (via MQTT); queued until the
    *  internet road starts, so an early answer is never lost. */
   fun setSignal(json: String) {
+    if (stopped) return
     val current = rtc
     if (current != null) {
-      try { current.setSignal(json) } catch (_: Throwable) {}
+      postRtc { try { current.setSignal(json) } catch (_: Throwable) {} }
     } else {
       synchronized(pendingSignals) { if (pendingSignals.size < 64) pendingSignals.add(json) }
     }
@@ -266,9 +299,11 @@ class CameraFeedSender(
   }
 
   private fun closeRtc() {
-    val current = rtc
-    rtc = null
-    try { current?.close() } catch (_: Throwable) {}
+    // Capture-and-clear first: a fresh startRtc may install a new
+    // peer before this close runs, and only the captured one dies.
+    val current = rtc ?: return
+    if (rtc === current) rtc = null
+    postRtc { try { current.close() } catch (_: Throwable) {} }
   }
 
   /** Starts sending the camera to the main phone at `host:port`.
@@ -395,6 +430,12 @@ class CameraFeedSender(
     // behind it. Clean up inline in the degenerate case.
     postCamera(cleanup)
     try { cameraThread.quitSafely() } catch (_: Exception) {}
+    // The close posted by closeRtc() above runs before this quit.
+    synchronized(rtcLock) {
+      try { rtcThread?.quitSafely() } catch (_: Throwable) {}
+      rtcThread = null
+      rtcHandler = null
+    }
   }
 
   // ---- camera ------------------------------------------------------------------------------
@@ -953,6 +994,24 @@ class CameraFeedSender(
       if (!sending.get() || sendGeneration.get() != generation) return
       bitrateStep = 0
       val out = DataOutputStream(sock.getOutputStream())
+      // Prove the join secret before any picture (issue 12): Camera 1
+      // challenges, this phone answers HMAC under the derived key. No
+      // key, no challenge (an old Camera 1), or a bad answer fails the
+      // LAN road — the loop then takes the internet road, whose
+      // signalling is locked with the same secret.
+      val (challengeType, challengePayload) =
+        CameraFeedWire.readAuthRecord(sock)
+          ?: throw IOException("Camera 2 link was not authenticated")
+      val nonce = if (challengeType == CameraFeedWire.AUTH) {
+        CameraFeedWire.parseAuthChallenge(challengePayload)
+      } else {
+        null
+      } ?: throw IOException("Camera 2 link was not authenticated")
+      val proof = CameraFeedWire.authProof(authKeyHex, nonce)
+        ?: throw IOException("Camera 2 link was not authenticated")
+      CameraFeedWire.writeRecord(out, CameraFeedWire.AUTH, proof)
+      out.flush()
+      sock.soTimeout = 0
       pumpFrames(generation, write = { record ->
         try {
           out.write(record)

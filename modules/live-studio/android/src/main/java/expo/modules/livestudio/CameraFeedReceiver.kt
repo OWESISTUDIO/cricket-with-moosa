@@ -4,6 +4,8 @@ import android.content.Context
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.graphics.SurfaceTexture
+import android.os.Handler
+import android.os.HandlerThread
 import android.view.Surface
 import java.io.IOException
 import java.net.InetSocketAddress
@@ -30,6 +32,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class CameraFeedReceiver(
   private val callbacks: Callbacks,
+  /** Join-secret-derived LAN feed key (hex, feedAuthKey in protocol.ts). */
+  private val authKeyHex: String = "",
 ) {
   interface Callbacks {
     /** A sender connected and the first header arrived (width, height, rotation). */
@@ -68,6 +72,32 @@ class CameraFeedReceiver(
   @Volatile
   private var startGeneration = 0
 
+  /** Issue 36: which sender session owns the feed right now. LAN and
+   * WebRTC are two roads to the same decoder; on reconnect the new
+   * road claims a fresh session and the old road's late lost/close/
+   * records are ignored instead of killing the new picture. */
+  @Volatile
+  private var feedSession = 0L
+  private val feedSessionLock = Object()
+
+  private fun claimFeedSession(): Long = synchronized(feedSessionLock) {
+    feedSession += 1
+    // A new sender: parameter sets/size from the previous one must
+    // not configure this session's decoder (the header comes first).
+    sps = null
+    pps = null
+    feedWidth = 0
+    feedHeight = 0
+    feedRotation = 0
+    lastFrameAt = 0L
+    lastQueuedAt = 0L
+    windowStart = System.currentTimeMillis()
+    framesInWindow = 0
+    bytesInWindow = 0L
+    longestGapMs = 0L
+    feedSession
+  }
+
   private var server: ServerSocket? = null
   private var client: Socket? = null
   private var acceptThread: Thread? = null
@@ -75,6 +105,31 @@ class CameraFeedReceiver(
   @Volatile private var rtc: CameraFeedRtc? = null
   private val pendingSignals = ArrayList<String>()
   @Volatile private var rtcContext: Context? = null
+  /** All WebRTC native work (library load, factory, peer, dispose)
+   *  runs here, never on the caller's thread: the first signal
+   *  arrives on the UI/prop thread, and loading libjingle +
+   *  creating the factory there is an ANR shape on a weak phone
+   *  (recheck after the 1.0.51 crash, FAISAL 2026-12-15). */
+  private val rtcLock = Object()
+  private var rtcThread: HandlerThread? = null
+  private var rtcHandler: Handler? = null
+
+  private fun postRtc(block: () -> Unit): Boolean {
+    val handler = synchronized(rtcLock) {
+      if (stopped) return false
+      if (rtcHandler == null) {
+        try {
+          val thread = HandlerThread("cam2-rtc-receiver").apply { isDaemon = true; start() }
+          rtcThread = thread
+          rtcHandler = Handler(thread.looper)
+        } catch (_: Throwable) {
+          return false
+        }
+      }
+      rtcHandler
+    } ?: return false
+    return try { handler.post(block) } catch (_: Throwable) { false }
+  }
   private val running = AtomicBoolean(false)
 
   /**
@@ -164,6 +219,13 @@ class CameraFeedReceiver(
       notify { callbacks.onFeedError("Could not listen for Camera 2 — reopen the camera screen to try again.") }
       return
     }
+    // Fail closed (issue 12): without the join-secret key there is no
+    // way to tell the real Camera 2 from a stranger on the WiFi, so the
+    // LAN port never opens. The internet road is unaffected — its
+    // signalling is locked with the same secret. JS only asks to listen
+    // when it holds the key, so this is defence in depth, not a state
+    // the user should ever see.
+    CameraFeedWire.authKeyBytes(authKeyHex) ?: return
     if (running.getAndSet(true)) return
     stopped = false
     val generation = ++startGeneration
@@ -247,6 +309,21 @@ class CameraFeedReceiver(
                 if (running.get()) acceptFailed = true
                 null
               } ?: break
+              // Authenticate before anything else (issue 12): an
+              // unauthenticated sender is dropped here — it never
+              // reaches the decoder, never claims the feed, and holds
+              // this accept loop for at most the handshake timeout, so
+              // it cannot keep the real Camera 2 out either. No
+              // callback: a stranger probing the port must not disturb
+              // the feed state or the screen.
+              if (!authenticate(socket)) {
+                try {
+                  socket.close()
+                } catch (_: Exception) {
+                }
+                if (!running.get()) break
+                continue
+              }
               // One sender at a time: a new connection replaces a stale one.
               try {
                 client?.close()
@@ -290,23 +367,54 @@ class CameraFeedReceiver(
   /**
    * The internet road: answer Camera 2's WebRTC offer (signalling via
    * MQTT) and feed its records into the same decoder as the LAN
-   * socket. Started beside the LAN listener; whichever road delivers
-   * frames is the feed. Guarded throughout — a WebRTC failure must
-   * never take the main camera down.
+   * socket. Whichever road delivers frames is the feed. Guarded
+   * throughout — a WebRTC failure must never take the main camera down.
+   *
+   * Lazy: opening the camera only remembers the context. The native
+   * WebRTC library loads on the first signalling message (setSignal),
+   * so a match with no Camera 2 never touches it — eager loading on
+   * every camera open is what crashed 1.0.51 before the keep rules
+   * landed (FAISAL, 2026-12-15).
    */
+  fun prepareRtc(context: Context) {
+    rtcContext = context.applicationContext
+  }
+
   fun startRtc(context: Context) {
     rtcContext = context.applicationContext
-    if (stopped || rtc != null) return
+    if (stopped) return
+    postRtc { startRtcOnThread(context.applicationContext) }
+  }
+
+  private fun startRtcOnThread(context: Context) {
+    if (stopped) return
+    if (rtc != null) {
+      // A signal queued while creation was in flight: deliver it
+      // now instead of stranding it in pendingSignals.
+      val current = rtc ?: return
+      val queued = synchronized(pendingSignals) {
+        val copy = ArrayList(pendingSignals)
+        pendingSignals.clear()
+        copy
+      }
+      for (json in queued) try { current.setSignal(json) } catch (_: Throwable) {}
+      return
+    }
     try {
+      var rtcSession = 0L
       val created = CameraFeedRtc(
         context,
         offerer = false,
         onSignal = { json -> notify { callbacks.onFeedSignal(json) } },
-        onRecord = { record -> handleRecordBytes(record) },
+        onRecord = { record ->
+          if (rtcSession == 0L) rtcSession = claimFeedSession()
+          handleRecordBytes(record, rtcSession)
+        },
         onState = { state, message ->
           if (state == "failed" && message != null) notify { callbacks.onFeedError(message) }
           if (state == "disconnected" || state == "closed") {
-            if (connected) markLost("Camera 2 disconnected")
+            // Only the session that owns the feed may declare it lost.
+            if (connected && rtcSession != 0L) markLost("Camera 2 disconnected", rtcSession)
           }
         },
       )
@@ -325,8 +433,8 @@ class CameraFeedReceiver(
         while (!stopped) {
           try { Thread.sleep(2000) } catch (_: Throwable) { break }
           try {
-            if (connected && lastFrameAt > 0 && System.currentTimeMillis() - lastFrameAt > 10_000) {
-              markLost("Camera 2 picture stopped")
+            if (connected && rtcSession != 0L && lastFrameAt > 0 && System.currentTimeMillis() - lastFrameAt > 10_000) {
+              markLost("Camera 2 picture stopped", rtcSession)
             }
           } catch (_: Throwable) {
           }
@@ -338,19 +446,16 @@ class CameraFeedReceiver(
   }
 
   fun setSignal(json: String) {
-    val current = rtc
-    if (current != null) {
-      try { current.setSignal(json) } catch (_: Throwable) {}
-    } else {
-      synchronized(pendingSignals) { if (pendingSignals.size < 64) pendingSignals.add(json) }
-      // An offer arriving before startRtc (screen still opening):
-      // start the answerer now if a context is known.
-      rtcContext?.let { startRtc(it) }
-    }
+    // Queue + drain on the RTC thread, in arrival order: creating
+    // the peer and applying the offer on the UI thread was the
+    // ANR shape; delivering directly when rtc existed raced the
+    // creation task and could strand queued signals.
+    synchronized(pendingSignals) { if (pendingSignals.size < 64) pendingSignals.add(json) }
+    rtcContext?.let { startRtc(it) }
   }
 
   /** One whole feed record from the internet road (LAN wire bytes). */
-  private fun handleRecordBytes(record: ByteArray) {
+  private fun handleRecordBytes(record: ByteArray, session: Long) {
     try {
       if (record.size < 5) return
       val length = ((record[0].toInt() and 0xFF) shl 24) or ((record[1].toInt() and 0xFF) shl 16) or
@@ -358,14 +463,42 @@ class CameraFeedReceiver(
       if (length < 1 || length > 8 * 1024 * 1024 || record.size < 4 + length) return
       val type = record[4]
       val payload = record.copyOfRange(5, 4 + length)
-      handleRecord(type, payload)
+      handleRecord(type, payload, session)
     } catch (_: Throwable) {
     }
   }
 
   fun stop() {
-    try { rtc?.close() } catch (_: Throwable) {}
-    rtc = null
+    synchronized(feedSessionLock) { feedSession += 1 }
+    // Dispose on the RTC thread (native teardown can block; stop()
+    // runs on the UI thread), then retire that thread. stopped is
+    // claimed first so no new RTC work can be posted behind it.
+    val closing = synchronized(rtcLock) {
+      stopped = true
+      val current = rtc
+      rtc = null
+      Triple(current, rtcHandler, rtcThread).also {
+        rtcHandler = null
+        rtcThread = null
+      }
+    }
+    val (current, handler, thread) = closing
+    if (handler != null) {
+      val posted = try {
+        handler.post {
+          try { current?.close() } catch (_: Throwable) {}
+          try { thread?.quitSafely() } catch (_: Throwable) {}
+        }
+      } catch (_: Throwable) { false }
+      if (!posted) {
+        try { thread?.quitSafely() } catch (_: Throwable) {}
+        Thread({ try { current?.close() } catch (_: Throwable) {} }, "cam2-rtc-close")
+          .apply { isDaemon = true }.start()
+      }
+    } else if (current != null) {
+      Thread({ try { current.close() } catch (_: Throwable) {} }, "cam2-rtc-close")
+        .apply { isDaemon = true }.start()
+    }
     // Under the same lock as the bind hand-over, so a socket bound a moment
     // ago is always the one closed here — never missed, never leaked.
     synchronized(bindLock) {
@@ -455,11 +588,38 @@ class CameraFeedReceiver(
     }
   }
 
-  private fun markLost(message: String) {
+  private fun markLost(message: String, session: Long) {
+    // Issue 36: a retired session's lost must not take the new
+    // session's picture (or decoder) down with it.
+    if (session != feedSession) return
     if (!connected) return
     connected = false
     releaseDecoder()
     notify { callbacks.onFeedLost(message) }
+  }
+
+  /**
+   * The LAN handshake (issue 12): challenge with a fresh nonce, the
+   * sender answers HMAC under the join-secret-derived key as its first
+   * record. Anything else — an old app version sending its header first,
+   * a stranger, silence — is rejected within the timeout. The record
+   * reader reads exact bytes, so the read loop's own reader resumes the
+   * stream cleanly after the one handshake record.
+   */
+  private fun authenticate(socket: Socket): Boolean {
+    return try {
+      val (challenge, nonce) = CameraFeedWire.authChallenge()
+      val out = java.io.DataOutputStream(socket.getOutputStream())
+      CameraFeedWire.writeRecord(out, CameraFeedWire.AUTH, challenge)
+      out.flush()
+      // Total deadline + size cap: a trickling stranger must not hold
+      // the accept loop (and the real Camera 2) past the handshake.
+      val record = CameraFeedWire.readAuthRecord(socket) ?: return false
+      record.first == CameraFeedWire.AUTH &&
+        CameraFeedWire.verifyAuthProof(authKeyHex, nonce, record.second)
+    } catch (_: Exception) {
+      false
+    }
   }
 
   private fun readLoop(socket: Socket) {
@@ -474,30 +634,18 @@ class CameraFeedReceiver(
       return
     }
     val loopStartedAt = System.currentTimeMillis()
-    // A new socket is a new sender session: parameter sets cached
-    // from the previous sender (possibly a different phone at the
-    // same size, so the header reads unchanged) configured the
-    // decoder for the wrong picture before the fresh SPS/PPS —
-    // which the protocol sends before every keyframe — arrived.
-    sps = null
-    pps = null
-    // The size is the previous sender's too: frames arriving before
-    // this connection's header claimed connected fitted to the old
-    // picture and configured the decoder at its size. The protocol
-    // sends the header first, so this only waits for the truth.
-    feedWidth = 0
-    feedHeight = 0
-    feedRotation = 0
-    lastFrameAt = 0L
-    lastQueuedAt = 0L
-    windowStart = System.currentTimeMillis()
-    framesInWindow = 0
-    bytesInWindow = 0L
-    longestGapMs = 0L
+    // Issue 36: this socket claims the feed on its first record
+    // (claimFeedSession resets the previous sender's parameter sets
+    // and size there). Until then it must not touch the other road's
+    // live session — a reconnecting LAN socket used to wipe the
+    // WebRTC picture's state on connect, before sending a byte.
+    var session = 0L
+    var claimedAt = 0L
     try {
       while (running.get() && !socket.isClosed) {
         // The GL surface was recreated: the decoder must render into the new one.
-        if (surfaceDirty) {
+        // Only the owning session consumes this (issue 36).
+        if (surfaceDirty && (session == 0L || session == feedSession)) {
           surfaceDirty = false
           if (decoderConfigured) {
             // A new Surface needs a fresh configure; the sender re-sends SPS/PPS
@@ -507,15 +655,15 @@ class CameraFeedReceiver(
           }
         }
         // Watchdog: a feed that stops arriving is lost — the caller falls back.
-        if (connected && lastFrameAt > 0 && System.currentTimeMillis() - lastFrameAt > 1500) {
-          markLost("Camera 2 stopped sending")
-        } else if (connected && lastQueuedAt > 0 && System.currentTimeMillis() - lastQueuedAt > 3000) {
+        if (session != 0L && session == feedSession && connected && lastFrameAt > 0 && System.currentTimeMillis() - lastFrameAt > 1500) {
+          markLost("Camera 2 stopped sending", session)
+        } else if (session != 0L && session == feedSession && connected && lastQueuedAt > 0 && System.currentTimeMillis() - lastQueuedAt > 3000) {
           // Frames still arrive but none has reached the decoder
           // for 3 s (configure refusing, gate shut with no IDR):
           // three missed keyframes is a black picture, not a weak
           // link — fall back instead of claiming it. A queued IDR
           // re-claims the feed when the decoder recovers.
-          markLost("Camera 2 picture stopped")
+          markLost("Camera 2 picture stopped", session)
           // Keep reading for a while: the sender reconnects by itself, and
           // the feed can come back on this socket.
         }
@@ -524,7 +672,11 @@ class CameraFeedReceiver(
         // this socket — and the accept loop behind it — for the rest of
         // the match, so a restarted Camera 2 could never reconnect.
         // Ten seconds without a frame closes it and accepts the next.
-        val silenceBase = if (lastFrameAt > 0) lastFrameAt else loopStartedAt
+        val silenceBase = when {
+          session == 0L -> loopStartedAt
+          lastFrameAt > 0 -> lastFrameAt
+          else -> claimedAt
+        }
         if (System.currentTimeMillis() - silenceBase > 10_000) break
         val record = try {
           input.read()
@@ -534,20 +686,31 @@ class CameraFeedReceiver(
           break
         }
         val (type, payload) = record
-        handleRecord(type, payload)
+        if (session == 0L) {
+          session = claimFeedSession()
+          claimedAt = System.currentTimeMillis()
+        }
+        handleRecord(type, payload, session)
       }
     } finally {
       try {
         socket.close()
       } catch (_: Exception) {}
       if (client === socket) client = null
-      try { releaseDecoder() } catch (_: Exception) {}
-      if (connected) markLost("Camera 2 disconnected")
+      // Issue 36: only the owning session releases the decoder /
+      // declares the feed lost; a retired socket closing after the
+      // new road took over must not kill its picture.
+      if (session != 0L && session == feedSession) {
+        try { releaseDecoder() } catch (_: Exception) {}
+        if (connected) markLost("Camera 2 disconnected", session)
+      }
     }
   }
 
   /** One feed record, from either road (LAN socket or internet). */
-  private fun handleRecord(type: Byte, payload: ByteArray) {
+  private fun handleRecord(type: Byte, payload: ByteArray, session: Long) {
+    // Records from a retired session never reach the decoder.
+    if (session != feedSession) return
 if (type == CameraFeedWire.HEADER) {
   val header = CameraFeedWire.parseHeader(payload) ?: return
   val (w, h, r) = header

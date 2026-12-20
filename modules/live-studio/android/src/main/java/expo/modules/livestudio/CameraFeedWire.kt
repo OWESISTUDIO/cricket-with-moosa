@@ -4,6 +4,10 @@ import java.io.DataOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.MessageDigest
+import java.security.SecureRandom
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 import org.json.JSONObject
 
 /**
@@ -33,6 +37,8 @@ const val FEED_QUEUE_MAX_FRAMES = 90
 object CameraFeedWire {
   const val HEADER: Byte = 'H'.code.toByte()
   const val FRAME: Byte = 'F'.code.toByte()
+  /** Authentication handshake on the LAN road (issue 12), before any header/frame. */
+  const val AUTH: Byte = 'A'.code.toByte()
 
   fun writeRecord(out: DataOutputStream, type: Byte, payload: ByteArray) {
     out.writeInt(payload.size + 1)
@@ -118,6 +124,124 @@ object CameraFeedWire {
         (r != 0 && r != 90 && r != 180 && r != 270)) null else Triple(w, h, r)
     } catch (_: Exception) {
       null
+    }
+  }
+
+  /* -----------------------------------------------------------------------------------------
+   * LAN authentication (issue 12). The feed port used to accept any sender on the
+   * WiFi/hotspot: a stranger could inject a fake picture or hold the one sender
+   * slot so the real Camera 2 never connected. Now Camera 1 challenges with a
+   * fresh nonce and Camera 2 answers HMAC-SHA256 under the join-secret-derived
+   * key (feedAuthKey in protocol.ts — the same secret that locks the WebRTC
+   * signalling). The key itself never crosses the LAN, and a captured proof
+   * cannot be replayed against the next connection's nonce.
+   * --------------------------------------------------------------------------------------- */
+
+  private fun hex(bytes: ByteArray): String =
+    bytes.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+
+  private fun unhex(text: String): ByteArray? {
+    if (text.length % 2 != 0 || text.isEmpty()) return null
+    val out = ByteArray(text.length / 2)
+    for (i in out.indices) {
+      val hi = Character.digit(text[2 * i], 16)
+      val lo = Character.digit(text[2 * i + 1], 16)
+      if (hi < 0 || lo < 0) return null
+      out[i] = ((hi shl 4) or lo).toByte()
+    }
+    return out
+  }
+
+  /** The 32-byte feed key from its hex form, or null when absent/malformed (fail closed). */
+  fun authKeyBytes(authKeyHex: String): ByteArray? =
+    unhex(authKeyHex.trim().lowercase())?.takeIf { it.size == 32 }
+
+  /** A fresh challenge for one connection: JSON {v:1, nonce} plus the nonce itself. */
+  fun authChallenge(): Pair<ByteArray, ByteArray> {
+    val nonce = ByteArray(32)
+    SecureRandom().nextBytes(nonce)
+    val json = JSONObject().apply {
+      put("v", 1)
+      put("nonce", hex(nonce))
+    }.toString().toByteArray(Charsets.UTF_8)
+    return Pair(json, nonce)
+  }
+
+  /** The nonce Camera 1 challenged with, or null when the record is not a challenge. */
+  fun parseAuthChallenge(payload: ByteArray): ByteArray? {
+    return try {
+      val j = JSONObject(String(payload, Charsets.UTF_8))
+      if (j.optInt("v", 0) != 1) return null
+      unhex(j.optString("nonce", "").lowercase())?.takeIf { it.size == 32 }
+    } catch (_: Exception) {
+      null
+    }
+  }
+
+  private fun proofBytes(key: ByteArray, nonce: ByteArray): ByteArray {
+    val mac = Mac.getInstance("HmacSHA256")
+    mac.init(SecretKeySpec(key, "HmacSHA256"))
+    mac.update("cricketwithmoosa:feed-auth-proof:v1:".toByteArray(Charsets.UTF_8))
+    return mac.doFinal(nonce)
+  }
+
+  /** Camera 2's answer: JSON {v:1, proof}, or null when this phone holds no key. */
+  fun authProof(authKeyHex: String, nonce: ByteArray): ByteArray? {
+    val key = authKeyBytes(authKeyHex) ?: return null
+    return JSONObject().apply {
+      put("v", 1)
+      put("proof", hex(proofBytes(key, nonce)))
+    }.toString().toByteArray(Charsets.UTF_8)
+  }
+
+  /**
+   * Reads the one handshake record with a TOTAL deadline and a small size
+   * cap. A plain soTimeout is per-read: a trickling stranger (a byte every
+   * 2.9 s) held the accept loop — and the real Camera 2 — indefinitely.
+   * Exact reads only, so the stream resumes cleanly for the next reader.
+   * Null on timeout, oversize, or a broken stream.
+   */
+  fun readAuthRecord(socket: java.net.Socket, timeoutMs: Long = 3000): Pair<Byte, ByteArray>? {
+    val deadline = System.currentTimeMillis() + timeoutMs
+    val input = socket.getInputStream()
+    fun readExact(count: Int): ByteArray? {
+      val buf = ByteArray(count)
+      var filled = 0
+      while (filled < count) {
+        val remaining = deadline - System.currentTimeMillis()
+        if (remaining <= 0) return null
+        socket.soTimeout = remaining.toInt().coerceAtLeast(1)
+        val n = try {
+          input.read(buf, filled, count - filled)
+        } catch (_: Exception) {
+          return null
+        }
+        if (n < 0) return null
+        filled += n
+      }
+      return buf
+    }
+    val header = readExact(5) ?: return null
+    val length = ((header[0].toInt() and 0xFF) shl 24) or
+      ((header[1].toInt() and 0xFF) shl 16) or
+      ((header[2].toInt() and 0xFF) shl 8) or
+      (header[3].toInt() and 0xFF)
+    // Challenge/proof JSON is ~100 bytes; anything bigger is not a handshake.
+    if (length < 1 || length > 512) return null
+    val payload = readExact(length - 1) ?: return null
+    return Pair(header[4], payload)
+  }
+
+  /** True only when the answer proves the join secret for THIS connection's nonce. */
+  fun verifyAuthProof(authKeyHex: String, nonce: ByteArray, payload: ByteArray): Boolean {
+    val key = authKeyBytes(authKeyHex) ?: return false
+    return try {
+      val j = JSONObject(String(payload, Charsets.UTF_8))
+      if (j.optInt("v", 0) != 1) return false
+      val given = unhex(j.optString("proof", "").lowercase()) ?: return false
+      MessageDigest.isEqual(proofBytes(key, nonce), given)
+    } catch (_: Exception) {
+      false
     }
   }
 

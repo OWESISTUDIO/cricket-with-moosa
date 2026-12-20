@@ -1,3 +1,7 @@
+## FAISAL's standing rule: update EVERY surface (2026-12-19)
+
+Whatever is changed must be updated everywhere it appears — main match/camera app, owner scoring phone, joining scorer, web scoring, camera sheet, graphics sheet, split view. A fix on one surface is not done. FAISAL must never have to repeat this. Audit every surface before calling a change complete, and pin the surfaces in tests where practical.
+
 This is an Expo/React Native mobile application. Prioritize mobile-first patterns, performance, and cross-platform compatibility.
 
 ## Expo has changed — do not trust your training data

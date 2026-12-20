@@ -1,11 +1,77 @@
 package expo.modules.livestudio
 
 import expo.modules.kotlin.modules.Module
+import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.ModuleDefinition
 
 class LiveStudioModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("LiveStudio")
+
+    AsyncFunction("hasDetachedLive") {
+      LiveService.background() != null
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("openDetachedLive") {
+      val activity = appContext.currentActivity
+      if (activity != null && LiveService.background() != null) {
+        activity.startActivity(LiveService.monitorIntent(activity))
+        true
+      } else false
+    }.runOnQueue(Queues.MAIN)
+
+    // Camera-screen immersive mode (FAISAL, 2026-12-20): on phones with
+    // navigation BUTTONS (no gesture bar) the system bar sat over the
+    // camera's side rails and swallowed taps meant for LIVE/Replay.
+    // Hiding both system bars the MX Player way — a swipe from the edge
+    // where they live brings them back for a moment, then they hide
+    // themselves again (BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE / the
+    // legacy IMMERSIVE_STICKY flags). Content draws edge-to-edge while
+    // immersive so the rails get the bar's strip; turning it off (the
+    // camera screen closing) restores the bars and the normal fit.
+    AsyncFunction("setImmersiveMode") { enabled: Boolean ->
+      val activity = appContext.currentActivity
+      if (activity == null || activity.isFinishing || activity.isDestroyed) {
+        false
+      } else {
+        val window = activity.window
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+          androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, !enabled)
+          val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+          if (enabled) {
+            controller.systemBarsBehavior =
+              androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+          } else {
+            controller.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+          }
+        } else {
+          @Suppress("DEPRECATION")
+          window.decorView.systemUiVisibility = if (enabled) {
+            android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+              android.view.View.SYSTEM_UI_FLAG_FULLSCREEN or
+              android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+              android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+              android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+              android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+          } else {
+            android.view.View.SYSTEM_UI_FLAG_VISIBLE
+          }
+        }
+        true
+      }
+    }.runOnQueue(Queues.MAIN)
+
+    // Keep the current task and its encoder view mounted. Popping the
+    // route calls OnViewDestroys and shuts down all publishing clients.
+    AsyncFunction("minimizeLive") {
+      val activity = appContext.currentActivity
+      if (!LiveService.ready || activity == null || activity.isFinishing || activity.isDestroyed) {
+        false
+      } else {
+        activity.moveTaskToBack(true)
+      }
+    }.runOnQueue(Queues.MAIN)
 
     // Cuts the 4s, 6s and wickets out of a recorded match into one video (no re-encode).
     AsyncFunction("makeHighlights") { input: String, segments: List<List<Double>>, output: String ->
@@ -107,46 +173,46 @@ class LiveStudioModule : Module() {
     View(LiveStudioView::class) {
       Events("onStatus", "onZoom", "onExposure", "onFocusTap", "onRecord", "onReplay", "onAdVideo", "onMirror", "onFeed", "onLens")
 
-      Prop("urls") { view: LiveStudioView, urls: List<String>? -> view.setUrls(urls ?: emptyList()) }
-      Prop("resumeBreak") { view: LiveStudioView, on: Boolean? -> view.setResumeBreak(on == true) }
-      Prop("streaming") { view: LiveStudioView, on: Boolean? -> view.setStreaming(on == true) }
-      Prop("facing") { view: LiveStudioView, facing: String? -> view.setFacing(facing ?: "back") }
+      Prop("urls") { view: LiveStudioView, urls: List<String>? -> view.session?.setUrls(urls ?: emptyList()) }
+      Prop("resumeBreak") { view: LiveStudioView, on: Boolean? -> view.session?.setResumeBreak(on == true) }
+      Prop("streaming") { view: LiveStudioView, on: Boolean? -> view.session?.setStreaming(on == true) }
+      Prop("facing") { view: LiveStudioView, facing: String? -> view.session?.setFacing(facing ?: "back") }
       /** "main" | "ultrawide": which back lens opens (ultra-wide where the phone has one). */
-      Prop("lens") { view: LiveStudioView, lens: String? -> view.setLens(lens ?: "main") }
+      Prop("lens") { view: LiveStudioView, lens: String? -> view.session?.setLens(lens ?: "main") }
       /** JSON {back, front}: remembered pinch zoom per camera, restored on start/switch. */
-      Prop("zoomLevels") { view: LiveStudioView, v: String? -> view.setZoomLevels(v ?: "") }
-      Prop("overlay") { view: LiveStudioView, json: String? -> view.setOverlay(json) }
-      Prop("overlayImage") { view: LiveStudioView, uri: String? -> view.setOverlayImage(uri) }
+      Prop("zoomLevels") { view: LiveStudioView, v: String? -> view.session?.setZoomLevels(v ?: "") }
+      Prop("overlay") { view: LiveStudioView, json: String? -> view.session?.setOverlay(json) }
+      Prop("overlayImage") { view: LiveStudioView, uri: String? -> view.session?.setOverlayImage(uri) }
       /** The manual graphic on the stream ("" = none): a change plays its whoosh. */
-      Prop("graphic") { view: LiveStudioView, g: String? -> view.setGraphic(g ?: "") }
+      Prop("graphic") { view: LiveStudioView, g: String? -> view.session?.setGraphic(g ?: "") }
       /** Graphic show/hide whooshes in the stream (default on). */
-      Prop("graphicSounds") { view: LiveStudioView, on: Boolean? -> view.setGraphicSounds(on != false) }
+      Prop("graphicSounds") { view: LiveStudioView, on: Boolean? -> view.session?.setGraphicSounds(on != false) }
       /** The scoreboard itself is on air: a flip animates it in/out with its whoosh. */
-      Prop("scoreBar") { view: LiveStudioView, on: Boolean? -> view.setScoreBar(on == true) }
+      Prop("scoreBar") { view: LiveStudioView, on: Boolean? -> view.session?.setScoreBar(on == true) }
       /** The scoreboard size factor (item 85) for the fallback painter's own bar. */
-      Prop("barScale") { view: LiveStudioView, v: Double? -> view.setBarScale(v?.toFloat() ?: 1f) }
+      Prop("barScale") { view: LiveStudioView, v: Double? -> view.session?.setBarScale(v?.toFloat() ?: 1f) }
       /** JSON {uri, corner} of the persistent corner sponsor logo, or "" for none. */
-      Prop("sponsorBug") { view: LiveStudioView, json: String? -> view.setSponsorBug(json) }
-      Prop("orientation") { view: LiveStudioView, o: String? -> view.setScreenWay(o ?: "") }
-      Prop("mic") { view: LiveStudioView, on: Boolean? -> view.setMic(on != false) }
-      Prop("quality") { view: LiveStudioView, q: Int? -> view.setQuality(q ?: 1080) }
+      Prop("sponsorBug") { view: LiveStudioView, json: String? -> view.session?.setSponsorBug(json) }
+      Prop("orientation") { view: LiveStudioView, o: String? -> view.session?.setScreenWay(o ?: "") }
+      Prop("mic") { view: LiveStudioView, on: Boolean? -> view.session?.setMic(on != false) }
+      Prop("quality") { view: LiveStudioView, q: Int? -> view.session?.setQuality(q ?: 1080) }
       /** Stream frame rate: 30 or 60 (60 falls back to 30 natively when the phone cannot sustain it). */
-      Prop("fps") { view: LiveStudioView, f: Int? -> view.setFps(f ?: 30) }
-      Prop("recordOnly") { view: LiveStudioView, on: Boolean? -> view.setRecordOnly(on == true) }
-      Prop("replayAsk") { view: LiveStudioView, v: String? -> view.setReplayAsk(v ?: "") }
-      Prop("record") { view: LiveStudioView, on: Boolean? -> view.setRecord(on != false) }
+      Prop("fps") { view: LiveStudioView, f: Int? -> view.session?.setFps(f ?: 30) }
+      Prop("recordOnly") { view: LiveStudioView, on: Boolean? -> view.session?.setRecordOnly(on == true) }
+      Prop("replayAsk") { view: LiveStudioView, v: String? -> view.session?.setReplayAsk(v ?: "") }
+      Prop("record") { view: LiveStudioView, on: Boolean? -> view.session?.setRecord(on != false) }
       /** JSON of the Adjust panel's native grade values; brightness rides along inside it. */
-      Prop("grade") { view: LiveStudioView, json: String? -> view.setGrade(json ?: "") }
-      Prop("focusAt") { view: LiveStudioView, f: String? -> view.setFocusAt(f ?: "") }
-      Prop("adVideo") { view: LiveStudioView, v: String? -> view.setAdVideo(v ?: "") }
-      Prop("mirror") { view: LiveStudioView, v: String? -> view.setMirror(v ?: "") }
-      Prop("celebration") { view: LiveStudioView, json: String? -> view.setCelebration(json) }
+      Prop("grade") { view: LiveStudioView, json: String? -> view.session?.setGrade(json ?: "") }
+      Prop("focusAt") { view: LiveStudioView, f: String? -> view.session?.setFocusAt(f ?: "") }
+      Prop("adVideo") { view: LiveStudioView, v: String? -> view.session?.setAdVideo(v ?: "") }
+      Prop("mirror") { view: LiveStudioView, v: String? -> view.session?.setMirror(v ?: "") }
+      Prop("celebration") { view: LiveStudioView, json: String? -> view.session?.setCelebration(json) }
       /** JSON {port}: listen on the LAN for the second camera's feed (main camera). */
-      Prop("feedListen") { view: LiveStudioView, json: String? -> view.setFeedListen(json ?: "") }
+      Prop("feedListen") { view: LiveStudioView, json: String? -> view.session?.setFeedListen(json ?: "") }
       /** WebRTC signalling from Camera 2 (via MQTT), for the internet road. */
-      Prop("feedSignal") { view: LiveStudioView, json: String? -> if (!json.isNullOrEmpty()) view.setFeedSignal(json) }
+      Prop("feedSignal") { view: LiveStudioView, json: String? -> if (!json.isNullOrEmpty()) view.session?.setFeedSignal(json) }
       /** "1|id" / "2|id": which camera angle is live (a new id applies it once). */
-      Prop("angle") { view: LiveStudioView, v: String? -> view.setAngle(v ?: "") }
+      Prop("angle") { view: LiveStudioView, v: String? -> view.session?.setAngle(v ?: "") }
 
       // Guarded: a release throw escaped the destroy callback into
       // Expo's own view teardown.
@@ -161,6 +227,8 @@ class LiveStudioModule : Module() {
       Prop("sending") { view: CameraFeedView, on: Boolean? -> view.setSending(on == true) }
       /** WebRTC signalling from Camera 1 (via MQTT), for the internet road. */
       Prop("signal") { view: CameraFeedView, json: String? -> if (!json.isNullOrEmpty()) view.setSignal(json) }
+      /** Join-secret-derived LAN feed key: proves this sender to Camera 1. */
+      Prop("auth") { view: CameraFeedView, auth: String? -> view.setAuth(auth ?: "") }
 
       OnViewDestroys { view: CameraFeedView -> try { view.release() } catch (_: Throwable) {} }
     }
