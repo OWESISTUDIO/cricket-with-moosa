@@ -1,7 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, useWindowDimensions, View } from 'react-native';
-import { graphicsFor } from '@/camera/Graphics';
+import { graphicSlotsFor } from '@/camera/graphicSlots';
+import { ReplayBallPicker } from '@/camera/ReplayBallPicker';
 import { oversText } from '@/engine/replay';
 import { feedQualityLabel, TWO_CAMERAS_SHORT, type CameraAngle } from '@/live/cameraAngles';
 import { loadBroadcastAds, setGraphicSoundsOn, useBroadcastAds } from '@/store/broadcastAds';
@@ -80,7 +81,7 @@ function SelectedChip() {
  * red "Show" top-right; active = navy fill + red border + red dot (no
  * ON AIR / live text — FAISAL removed that wording).
  */
-export function GraphicTile({ label, active, onPress, onLongPress, dense }: { dense?: boolean; icon?: keyof typeof Ionicons.glyphMap; label: string; active: boolean; onPress: () => void; onLongPress?: () => void }) {
+export function GraphicTile({ label, active, onPress, onLongPress, dense, disabled }: { dense?: boolean; icon?: keyof typeof Ionicons.glyphMap; label: string; active: boolean; onPress: () => void; onLongPress?: () => void; disabled?: boolean }) {
   // Quick Graphics chip exactly like FAISAL's design image: light chip,
   // centred bold navy name, no "Show" text. Active = navy chip, white name,
   // red border + dot (no ON AIR wording — FAISAL removed that).
@@ -114,31 +115,38 @@ export function GraphicTile({ label, active, onPress, onLongPress, dense }: { de
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
+      accessibilityState={{ disabled: !!disabled, selected: active }}
+      disabled={disabled}
       onPress={onPress}
       onLongPress={onLongPress}
       style={({ pressed }) => ({
         flexGrow: 1,
         flexBasis: wide ? '21%' : '29%',
         maxWidth: wide ? '23.5%' : '32%',
-        minHeight: dense ? 40 : 54,
+        // Fixed height, not minHeight: a two-line label growing its tile
+        // stretched the whole row and pushed every row below it down.
+        height: dense ? 42 : 56,
         paddingHorizontal: dense ? 2 : 5,
         paddingVertical: dense ? 3 : 8,
         borderRadius: 14,
-        backgroundColor: active ? '#0A1F44' : '#EEF1F6',
+        backgroundColor: active && !disabled ? '#0A1F44' : '#EEF1F6',
         borderWidth: 2,
-        borderColor: active ? '#D10F25' : 'transparent',
+        borderColor: active && !disabled ? '#D10F25' : 'transparent',
         alignItems: 'center',
         justifyContent: 'center',
-        opacity: pressed ? 0.75 : 1,
+        // A graphic that cannot show right now keeps its slot, dimmed
+        // (FAISAL, 2026-12-18: buttons must never move) — it never
+        // vanishes and lets the rest jump into its place.
+        opacity: disabled ? 0.38 : pressed ? 0.75 : 1,
       })}
     >
       <Text
-        style={{ color: active ? '#FFFFFF' : '#0A1F44', fontWeight: '800', fontSize: dense ? 11.5 : 12, lineHeight: 15, textAlign: 'center' }}
+        style={{ color: active && !disabled ? '#FFFFFF' : '#0A1F44', fontWeight: '800', fontSize: dense ? 11.5 : 12, lineHeight: 15, textAlign: 'center' }}
         maxFontSizeMultiplier={1}
       >
         {short}
       </Text>
-      {active ? <View style={{ position: 'absolute', top: 6, right: 6, width: 7, height: 7, borderRadius: 4, backgroundColor: '#D10F25' }} /> : null}
+      {active && !disabled ? <View style={{ position: 'absolute', top: 6, right: 6, width: 7, height: 7, borderRadius: 4, backgroundColor: '#D10F25' }} /> : null}
     </Pressable>
   );
 }
@@ -173,6 +181,33 @@ export function BroadcastControls({ match: m, catalog, send, refreshCatalog, con
   const c = useColors();
   void sections; // Design 1 always: stacked sections, never tabs (FAISAL 2026-12-12).
   const [graphic, setGraphic] = useState<string | null>(null);
+  // A long-press shows the graphic for 10 seconds (the camera sheet's
+  // rule, issue 22): the camera hides it itself, so this panel's
+  // optimistic active look must expire with it or the next tap sends
+  // "hide" for a graphic that is already gone.
+  const graphicTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (graphicTimer.current) clearTimeout(graphicTimer.current); }, []);
+  const pickGraphic = (id: string, seconds?: number) => {
+    if (graphicTimer.current) clearTimeout(graphicTimer.current);
+    graphicTimer.current = null;
+    const next = !seconds && graphic === id ? null : id;
+    setGraphic(next);
+    dispatch(
+      seconds ? { graphic: next, graphicSeconds: 10 } : { graphic: next },
+      () => setGraphic(graphic),
+      // Start the panel's expiry only once the order was accepted: a
+      // refused timed show reverts to the previous graphic, and a timer
+      // started anyway would clear that graphic's look 10 s later while
+      // the camera still shows it.
+      () => {
+        if (!seconds || !next) return;
+        graphicTimer.current = setTimeout(() => {
+          graphicTimer.current = null;
+          setGraphic((g) => (g === next ? null : g));
+        }, 10_000);
+      },
+    );
+  };
   const [bugId, setBugId] = useState<string | null>(null);
   // Optimistic ad pick: catalog.active only updates when the camera phone
   // reports back (up to 15 s), so without this the row never looked ON AIR
@@ -237,6 +272,7 @@ export function BroadcastControls({ match: m, catalog, send, refreshCatalog, con
   // (lost-ack re-sends), and a tap inside that window sent a second order
   // that queued a second replay behind the first. The confirmation note
   // already on screen is the feedback.
+  const [ballPickerOpen, setBallPickerOpen] = useState(false);
   const lastReplayTap = useRef(0);
   const lastHideTap = useRef(0);
   const replayInFlight = useRef(0);
@@ -310,17 +346,43 @@ export function BroadcastControls({ match: m, catalog, send, refreshCatalog, con
       fail('Camera phone ko control nahi gaya. Dobara tap karen.');
     }
   };
+  // Issue 34: Replay (last ball) and Replay ball (chosen older ball)
+  // share one send path and one duplicate guard.
+  const sendReplay = (replayBall?: number) => {
+    // Tap handler, not render: the nonce is the tap's own time.
+    // eslint-disable-next-line react-hooks/purity
+    const now = Date.now();
+    if (replayInFlight.current || now - lastReplayTap.current < 1500) return;
+    hideInFlight.current = 0;
+    lastHideTap.current = 0;
+    lastReplayTap.current = now;
+    replayInFlight.current = now;
+    dispatch({ replayAt: now, ...(replayBall != null ? { replayBall } : {}) },
+      () => { if (lastReplayTap.current === now) lastReplayTap.current = 0; },
+      () => setReplayNote({ text: 'Replay camera ko bhej diya ✓', at: now }),
+      () => { if (replayInFlight.current === now) replayInFlight.current = 0; },
+    );
+  };
   const state = m ? stateOf(m) : null;
-  const graphics = state ? graphicsFor(state) : [];
-  const remoteGraphics = [
-    { id: 'card', label: 'Scorecard', icon: 'list-outline' as const },
-    ...graphics.filter(({ id }) => id !== 'card'),
-  ];
+  // Fixed slots (FAISAL, 2026-12-18): the same buttons in the same
+  // places after every ball, wicket and over — a graphic that cannot
+  // show right now stays dimmed in its slot instead of vanishing and
+  // letting Break/Replay jump up into its place. No match loaded yet
+  // still renders the full grid (all dimmed) so nothing shifts when
+  // the score arrives.
+  // Points table availability is the camera phone's truth (its catalog
+  // report); an older camera does not report it, so fall back to this
+  // match's tournament link — the table graphic itself is old enough
+  // that such a camera can still show it.
+  const tableAvailable = catalog?.pointsTable ?? !!m?.tournament;
+  const remoteGraphics = state
+    ? graphicSlotsFor(state, { tableAvailable })
+    : graphicSlotsFor({ current: { order: [], striker: null, nonStriker: null, bowler: null }, innings: [{}], setup: {}, result: null, target: null } as never, { tableAvailable }).map((g) => ({ ...g, available: false }));
   // 42C: 41C's key missed the header connection line (status text
   // wrapping to two lines pushes every tile down), ad names (a rename
   // wraps its tile/row), and the camera-feed state (its quality/lost
   // line appears under the camera rows, shifting rows below).
-  const layoutKey = `${remoteGraphics.map((g) => g.id).join(',')}|${(catalog?.ads ?? []).map((a) => `${a.id}:${a.kind}:${a.name}`).join(',')}|${(cameras ?? []).map((cam) => cam.role).join(',')}|${tickerOn ? 1 : 0}|${error?.text ?? ''}|${catalogError ?? ''}|${replayNote?.at ?? ''}|${status ?? (connected ? 'on' : 'off')}|${feed ?? ''}`;
+  const layoutKey = `${remoteGraphics.map((g) => `${g.slot}${g.available ? '' : '!'}`).join(',')}|${(catalog?.ads ?? []).map((a) => `${a.id}:${a.kind}:${a.name}`).join(',')}|${(cameras ?? []).map((cam) => cam.role).join(',')}|${tickerOn ? 1 : 0}|${error?.text ?? ''}|${catalogError ?? ''}|${replayNote?.at ?? ''}|${status ?? (connected ? 'on' : 'off')}|${feed ?? ''}`;
   useEffect(() => { shiftedAt.current = Date.now(); }, [layoutKey]);
 
   useEffect(() => {
@@ -409,32 +471,24 @@ export function BroadcastControls({ match: m, catalog, send, refreshCatalog, con
       </View>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
         <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: connected ? c.good : c.danger }} />
-        <Text style={{ color: c.muted, fontSize: 12, flex: 1 }}>{connectionLine}</Text>
+        <Text style={{ color: c.muted, fontSize: 12, flex: 1, minHeight: 30 }}>{connectionLine}</Text>
       </View>
-      {error?.text ?? catalogError ? <Text style={{ color: /^Instant replay off/i.test(error?.text ?? '') ? c.primary : c.danger, fontSize: 12, fontWeight: '700' }}>{error?.text ?? catalogError}</Text> : null}
-      {/* The confirmation shows even beside an ads-catalog (or other
-          control's) error: suppressing it there left a successful replay
-          tap with no feedback at all, so scorers tapped again and queued
-          a second replay. A replay refusal clears the note itself. */}
-      {replayNote ? <Text style={{ color: c.primary, fontSize: 12, fontWeight: '700' }}>{replayNote.text} · Check camera status</Text> : null}
     </View>
 
     {true ? (
     <Section title="Quick Graphics" first={false}>
     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-      {remoteGraphics.map(({ id, label, icon }) => {
+      {remoteGraphics.map(({ slot, id, label, icon, available }) => {
         const on = graphic === id;
         return (
           <GraphicTile
-            key={id}
+            key={slot}
             icon={icon}
-            label={label}
+            label={id === 'card' ? 'Scorecard' : label}
             active={on}
-            onPress={() => {
-              const next = on ? null : id;
-              setGraphic(next);
-              dispatch({ graphic: next }, () => setGraphic(graphic));
-            }}
+            disabled={!available}
+            onPress={() => pickGraphic(id)}
+            onLongPress={() => pickGraphic(id, 10)}
           />
         );
       })}
@@ -445,28 +499,17 @@ export function BroadcastControls({ match: m, catalog, send, refreshCatalog, con
         onPress={() => {
           const next = !breakSlate;
           setBreakSlate(next);
-          dispatch({ breakSlate: next }, () => setBreakSlate(breakSlate));
+          // The slate takes the frame from any sponsor ad for good
+          // (issue 23): clear the optimistic ad pick with it, or this
+          // panel keeps showing the ad active behind the break and the
+          // tap after the break sends the wrong order. A refused slate
+          // restores both rows.
+          const prevAdPick = adPick;
+          if (next) setAdPick(null);
+          dispatch({ breakSlate: next }, () => { setBreakSlate(breakSlate); setAdPick(prevAdPick); });
         }}
       />
-      <GraphicTile label="Replay" active={false} onPress={() => {
-        const now = Date.now();
-        if (replayInFlight.current || now - lastReplayTap.current < 1500) return;
-        // This order supersedes any Hide still awaiting its ack: freeing
-        // Hide's guard means Replay → Hide → Replay works, instead of the
-        // last tap being silently swallowed by the first Hide's ack wait.
-        hideInFlight.current = 0;
-        lastHideTap.current = 0;
-        lastReplayTap.current = now;
-        replayInFlight.current = now;
-        // A refused tap frees the duplicate guard at once: fixing the
-        // cause and re-tapping inside 1.5 s used to be silently ignored,
-        // leaving the old refusal on screen as if it still applied.
-        dispatch({ replayAt: now },
-          () => { if (lastReplayTap.current === now) lastReplayTap.current = 0; },
-          () => setReplayNote({ text: 'Replay camera ko bhej diya ✓', at: now }),
-          () => { if (replayInFlight.current === now) replayInFlight.current = 0; },
-        );
-      }} />
+      <GraphicTile label="Replay" active={false} onPress={() => sendReplay()} />
       <GraphicTile label="Hide replay" active={false} onPress={() => {
         const now = Date.now();
         if (hideInFlight.current || now - lastHideTap.current < 1500) return;
@@ -482,9 +525,29 @@ export function BroadcastControls({ match: m, catalog, send, refreshCatalog, con
           () => { if (hideInFlight.current === now) hideInFlight.current = 0; },
         );
       }} />
+      <GraphicTile label="Replay ball" active={ballPickerOpen} onPress={() => setBallPickerOpen((v) => !v)} />
     </View>
+    <Text style={{ color: c.muted, fontSize: 11 }}>Tap to show, tap again to hide. Hold a graphic to show it for 10 seconds. Replay ball se purani ball ka replay chunen.</Text>
+    {ballPickerOpen && m && state ? (
+      <ReplayBallPicker
+        match={m}
+        state={state}
+        times={m.times}
+        pieces={m.recordings}
+        onPick={(eventIndex) => { setBallPickerOpen(false); sendReplay(eventIndex); }}
+        onClose={() => setBallPickerOpen(false)}
+      />
+    ) : null}
     </Section>
     ) : null}
+
+    {/* Refusals/confirmations sit BELOW the graphic buttons: above
+        them, a message appearing pushed every button down and its
+        clearing let them jump back up (FAISAL, 2026-12-18). The
+        confirmation still shows beside an ads-catalog (or other
+        control's) error; a replay refusal clears the note itself. */}
+    {error?.text ?? catalogError ? <Text style={{ color: /^Instant replay off/i.test(error?.text ?? '') ? c.primary : c.danger, fontSize: 12, fontWeight: '700' }}>{error?.text ?? catalogError}</Text> : null}
+    {replayNote ? <Text style={{ color: c.primary, fontSize: 12, fontWeight: '700' }}>{replayNote.text} · Check camera status</Text> : null}
 
     {true ? (
     <Section title="Stream settings" first={false}>
@@ -666,10 +729,15 @@ export function BroadcastControls({ match: m, catalog, send, refreshCatalog, con
               key={n}
               icon="videocam-outline"
               label={`Camera ${n}`}
-              sub={n === 2 ? (feed === 'connected' ? 'Second angle — linked' : feed === 'lost' ? 'Second angle — link lost' : 'Second angle') : 'Main camera'}
+              sub={n === 2 ? (feed === 'connected' ? 'Second angle — linked' : feed === 'lost' ? 'Second angle — link lost, pehle connect karen' : 'Second angle — pehle connect karen') : 'Main camera'}
               active={live}
-              onPress={() => { if (!absorbed()) onAngle?.(n); }}
-              right={live ? <OnAirChip /> : <Text style={{ color: c.primary, fontWeight: '700', fontSize: 12 }}>Use</Text>}
+              // Use camera 2 with no feed linked sent the angle order into
+              // a camera that had no second picture: it claimed angle 2,
+              // the native side held a pending switch, and the tap read
+              // as a crash/hang on the camera phone (FAISAL, 2026-12-18).
+              // RemoteDesk already refused this; this row now matches.
+              onPress={() => { if (!absorbed() && (n === 1 || feed === 'connected')) onAngle?.(n); }}
+              right={live ? <OnAirChip /> : <Text style={{ color: n === 2 && feed !== 'connected' ? c.muted : c.primary, fontWeight: '700', fontSize: 12 }}>{n === 2 && feed !== 'connected' ? 'Wait' : 'Use'}</Text>}
             />
           );
         })}

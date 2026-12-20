@@ -308,24 +308,42 @@ export async function deletableVideoPath(): Promise<(path: string) => boolean> {
   return (path: string) => isAppOwnedPath(path, pkg, roots);
 }
 
-/** Deletes the given recording files, each best-effort, app-owned files only. */
-export async function deleteVideoFiles(paths: readonly string[]): Promise<void> {
+/**
+ * Deletes the given recording files, each best-effort, app-owned files
+ * only. Returns the paths that REMAIN on disk afterwards (issue 38):
+ * delete used to swallow every failure and the Videos screen then
+ * claimed "deleted completely" over files still sitting there. A
+ * file outside the app's folders is kept by the guard and reported
+ * remaining, never silently counted as deleted. Callers that only
+ * clean up working files may ignore the result, as before.
+ */
+export async function deleteVideoFiles(paths: readonly string[]): Promise<string[]> {
+  const unique = [...new Set(paths.map((p) => plainPath(p)).filter(Boolean))];
   const FS = await legacyFs();
-  if (!FS) return;
+  if (!FS) return unique;
   const roots = [FS.documentDirectory ?? '', FS.cacheDirectory ?? ''];
   const pkg = await packageName();
+  const remaining: string[] = [];
   await Promise.all(
-    // Plain form, as waitForReadableVideos keys it (45B): a piece
-    // handed in as file:// statted fine but keyed under the URI,
-    // so every plain-path lookup read a present recording as gone.
-    // A form naming no file drops out (pass 46B).
-    [...new Set(paths.map((p) => plainPath(p)).filter(Boolean))].map(async (p) => {
-      if (!isAppOwnedPath(p, pkg, roots)) return;
+    unique.map(async (p) => {
+      if (!isAppOwnedPath(p, pkg, roots)) {
+        // Kept by the guard: if it is really there, it remains.
+        try {
+          if ((await FS.getInfoAsync(fileUri(p))).exists) remaining.push(p);
+        } catch { /* cannot tell: do not claim it either way */ }
+        return;
+      }
       try {
         await FS.deleteAsync(fileUri(p), { idempotent: true });
       } catch {
-        // Already gone (or never writable) is fine: the record is what matters.
+        // Verified below: a failed delete over a present file remains.
+      }
+      try {
+        if ((await FS.getInfoAsync(fileUri(p))).exists) remaining.push(p);
+      } catch {
+        // Unreadable after delete: treat as gone, as before.
       }
     }),
   );
+  return remaining;
 }

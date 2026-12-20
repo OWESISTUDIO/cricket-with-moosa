@@ -4,7 +4,7 @@ import { Text } from '@/ui/Text';
 import { chipFor, stripFor } from '@/design/scoreModel';
 import { designById } from '@/design/themes';
 import { TABULAR } from '@/design/type';
-import { oversText } from '@/engine/replay';
+import { inningsQuotaOvers, oversText } from '@/engine/replay';
 import type { BallMark, MatchState, PlayerId } from '@/engine/types';
 import type { StoredMatch } from '@/store/matches';
 import { radius, space } from '@/ui/tokens';
@@ -58,7 +58,7 @@ export function ScoreHeader({ match, state, compact, dense }: { match: StoredMat
       <View style={{ paddingHorizontal: dense ? 12 : space(5), paddingTop: dense ? 6 : space(3), paddingBottom: dense ? 6 : space(4) }}>
         <Text style={{ color: NAVY, fontWeight: '800', fontSize: 15, letterSpacing: 0.6 }} numberOfLines={1}>
           {team.name.toUpperCase()}
-          {state.innings.length === 2 ? '  ·  2ND INNINGS' : ''}
+          {inn.superOver ? '  ·  SUPER OVER' : state.innings.length === 2 ? '  ·  2ND INNINGS' : ''}
         </Text>
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end' }}>
           <Text style={[TABULAR, { color: NAVY, fontSize: dense ? 42 : compact ? 52 : 64, fontWeight: '900', lineHeight: dense ? 45 : compact ? 56 : 68 }]}>
@@ -67,7 +67,7 @@ export function ScoreHeader({ match, state, compact, dense }: { match: StoredMat
           </Text>
           <View style={{ alignItems: 'flex-end', paddingBottom: dense ? 0 : 8 }}>
             <Text style={[TABULAR, { color: NAVY, fontSize: 24, fontWeight: '800' }]}>{oversText(inn.legalBalls, bpo)}</Text>
-            <Text style={{ color: MUTED, fontSize: 13, fontWeight: '600' }}>of {match.setup.overs} overs</Text>
+            <Text style={{ color: MUTED, fontSize: 13, fontWeight: '600' }}>of {inningsQuotaOvers(state, inn)} overs</Text>
           </View>
         </View>
 

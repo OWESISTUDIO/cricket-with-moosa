@@ -7,10 +7,11 @@ import { endFailedWarning, endSavedSessions, platformsOfSaved, platformsOfSessio
 import type { LiveSession } from '@/accounts/youtubeApi';
 import { FEED_PORT, clearLiveAngle, setLiveAngle, type CameraAngle } from '@/live/cameraAngles';
 import { getBroadcastAds } from '@/store/broadcastAds';
-import { allMatches, getMatch, recordIfBase, setLiveSession, setWatch, stateOf, subscribeMatches, undoIfBase } from '@/store/matches';
+import { allMatches, editEvent, getMatch, recordIfBase, setLiveSession, setWatch, stateOf, subscribeMatches, undoIfBase } from '@/store/matches';
 import { loadStreamKeys } from '@/store/streamKeys';
 import { applyCommand } from './apply';
-import { suggestAutoSpeed } from '@/live/autoSpeed';
+import { noteAutoSpeedDropped, suggestAutoSpeed } from '@/live/autoSpeed';
+import { speedKeyStillMatches } from '@/live/speedBall';
 import { TeamHost, keysFor } from './link';
 import { refreshPro } from '@/pro/license';
 import { FacebookChat, resolveFbChatTarget } from '@/live/facebookChat';
@@ -83,7 +84,7 @@ export function registerLocalCamera(id: string): () => void {
   const host = match?.team ? hosts.get(id)?.host : undefined;
   if (match?.team && host) {
     const state = getBroadcastAds();
-    setCam(id, { ads: { ads: state.ads.map(({ id, name, kind }) => ({ id, name, kind })), active: state.activeAdId, breakSlate: state.breakSlate, endOfOver: state.endOfOverGraphic, breakHighlights: state.breakHighlights, tickerScores: state.tickerScores, ...(localReplay.has(id)?{replayFeedback:localReplay.get(id)!}:{}) } });
+    setCam(id, { ads: { ads: state.ads.map(({ id, name, kind }) => ({ id, name, kind })), active: state.activeAdId, breakSlate: state.breakSlate, endOfOver: state.endOfOverGraphic, breakHighlights: state.breakHighlights, tickerScores: state.tickerScores, pointsTable: !!match.tournament, ...(localReplay.has(id)?{replayFeedback:localReplay.get(id)!}:{}) } });
   }
   let released = false;
   return () => {
@@ -211,7 +212,7 @@ function publishCameraOrders(id: string): void {
   // strictly-increasing guarantee survives a clock set backwards.
   const replayNonce = Math.max(held.replayAt ?? 0, held.replayStopAt ?? 0);
   const base = replayNonce && Date.now() - replayNonce > 60_000
-    ? { ...held, replayAt: undefined, replayStopAt: undefined }
+    ? { ...held, replayAt: undefined, replayStopAt: undefined, replayBall: undefined }
     : held;
   const list = liveCameras(id);
   const cameras = list.map(({ id: cid, role }) => ({ id: cid, role }));
@@ -236,6 +237,7 @@ function publishCameraOrders(id: string): void {
         // played the replay over its own feed as well.
         replayAt: undefined,
         replayStopAt: undefined,
+        replayBall: undefined,
         forCamera: cam.id,
         urls: ['', ''] as [string, string],
         live: false,
@@ -647,6 +649,7 @@ function hostFor(id: string, liveCode: string, secret: string): TeamHost {
       const at = Math.max(Date.now(), (localControlTimes.get(id) ?? 0) + 1);
       const control = readCameraControl(c.control, at);
       if (!control) return Promise.resolve({ ok: false, why: 'Invalid camera control.' });
+      if (catalog?.mirroring) return Promise.resolve({ ok: false, why: 'Mirror chal raha hai. Controls source phone par istemal karen.' });
       // Replay show/hide generation: Hide applies at once below while a
       // Replay waits on async Pro/setting checks, so without this the
       // Replay landed AFTER the Hide and the replay came back unasked.
@@ -655,6 +658,9 @@ function hostFor(id: string, liveCode: string, secret: string): TeamHost {
       const replaySuperseded = () => replaySeq !== 0 && !replayGate.isCurrent(replaySeq);
       if (control.graphic && (catalog?.active || catalog?.breakSlate || catalog?.replayFeedback === 'playing')) {
         return Promise.resolve({ ok: false, why: 'Stop the ad, break or replay first, then show the graphic.' });
+      }
+      if (control.graphic === 'table' && catalog?.pointsTable === false) {
+        return Promise.resolve({ ok: false, why: 'Points table is match ke tournament ki nahi hai — camera phone par tournament match kholen.' });
       }
       if (route === 'relay' && !catalog && control.graphic) {
         return Promise.resolve({ ok: false, why: 'Main camera has not checked in. Open its camera screen and retry.' });
@@ -767,9 +773,37 @@ function hostFor(id: string, liveCode: string, secret: string): TeamHost {
       // swap (see autoSpeed.ts). A suggestion delayed past the next
       // ball still tags the new count — the wire carries no count of
       // its own, so that last permutation needs a protocol field.
-      suggestSpeed: (speedKmh, confidence, at) => {
+      suggestSpeed: (speedKmh, confidence, at, ballIndex, ballKey) => {
         const m = getMatch(id);
-        suggestAutoSpeed(speedKmh, confidence, at, m ? `${id}|${String(m.events.filter((e) => e.type === 'ball').length)}|${String(stateOf(m).innings.length)}` : id);
+        const context = m ? `${id}|${String(m.events.filter((e) => e.type === 'ball').length)}|${String(stateOf(m).innings.length)}` : id;
+        // Background measure: the speed belongs to that exact ball,
+        // not the next one scored. Identity first (issue 17): the key
+        // must still match the ball standing at that index — undo/edit
+        // and a different ball at the same number discards it, counted
+        // in the panel, never re-homed. An older camera that sends no
+        // key cannot prove its ball, so nothing attaches by index
+        // alone; its suggestion stays for the scorer's single Use tap.
+        if (m && ballIndex !== undefined && ballKey !== undefined && confidence !== 'low') {
+          if (!speedKeyStillMatches(ballKey, id, m.events, ballIndex)) {
+            noteAutoSpeedDropped(id, 1, 'ball changed before its speed landed');
+            return;
+          }
+          const ev = m.events[ballIndex];
+          if (ev?.type !== 'ball') { noteAutoSpeedDropped(id, 1, 'ball changed before its speed landed'); return; }
+          if (ev.speedKmh !== undefined) {
+            // Already attached (a repeated report): display-only, spent.
+            suggestAutoSpeed(speedKmh, confidence, at, context, { key: ballKey, applied: true });
+            return;
+          }
+          void editEvent(id, ballIndex, { ...ev, speedKmh }).then((problem) => {
+            if (problem) { noteAutoSpeedDropped(id, 1, 'speed could not be attached'); return; }
+            // Applied: the panel shows it on that ball and offers no
+            // Use — the same speed must not land twice (issue 16).
+            suggestAutoSpeed(speedKmh, confidence, Date.now(), context, { key: ballKey, applied: true });
+          }).catch(() => noteAutoSpeedDropped(id, 1, 'speed could not be attached'));
+          return;
+        }
+        suggestAutoSpeed(speedKmh, confidence, at, context, ballKey !== undefined ? { key: ballKey } : undefined);
       },
       // Two angles: a camera phone saying "here I am" (first = Camera 1, second = Camera 2).
       announceCamera: (cameraId, ip, port) => noteCamera(id, { id: cameraId, ip, port, seenAt: Date.now() }),
@@ -787,7 +821,10 @@ function hostFor(id: string, liveCode: string, secret: string): TeamHost {
 
 /** Keeps one listener per match that has a second phone, while the app runs. */
 function sync(): void {
-  const recent = Date.now() - 2 * 24 * 3600_000;
+  // Issue 40: 2 din se purana match rejoin nahi hota tha — host hi
+  // band ho jata tha. Unfinished team match 30 din tak host rehta hai
+  // (finished match ka updatedAt purana hote hi host band, pehle jaisa).
+  const recent = Date.now() - 30 * 24 * 3600_000;
   const want = new Map(allMatches().filter((m) => m.team && m.updatedAt > recent).map((m) => [canonicalId(m.setup.id), m]));
   for (const [id, h] of hosts) {
     const m = want.get(id);

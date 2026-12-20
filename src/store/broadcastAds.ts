@@ -111,6 +111,25 @@ const pendingAdUris = new Map<string, string>();
  *  and persist() below never writes the pre-load defaults over the saved
  *  ads list, which used to wipe every sponsor ad from storage. */
 function update(patch: Partial<BroadcastAdsState>): void {
+  // Break slate and sponsor ad own the frame one at a time (issue 23:
+  // "break khatam purani sponsor image ad khud wapis"). They used to be
+  // independent flags: the slate merely hid the ad (activeAd reads null
+  // while breakSlate), so ending the break resurrected an ad nobody had
+  // just asked for — and an ad picked during the break queued behind it
+  // the same way. Some callers cleared the other flag by hand, others
+  // (the camera sheet's slate toggle and ad Show row, a remote slate
+  // order) did not. The invariant lives here so every surface gets it:
+  // whichever of the two was just turned on wins, the other is cleared
+  // for good. An image ad still stays until Hide and a video ad still
+  // plays in full — only an explicit break/ad takeover ends either,
+  // exactly as the hand-clearing callers already behaved.
+  if (patch.breakSlate === true && patch.activeAdId === undefined) {
+    patch = { ...patch, activeAdId: null };
+    // A pick held for the load must not land over the break either.
+    pendingActiveAdId = undefined;
+  } else if (patch.activeAdId && patch.breakSlate === undefined) {
+    patch = { ...patch, breakSlate: false };
+  }
   if (!loaded) for (const k of Object.keys(patch) as (keyof BroadcastAdsState)[]) changedBeforeLoad.add(k);
   state = { ...state, ...patch };
   emit();

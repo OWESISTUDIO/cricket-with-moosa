@@ -13,6 +13,7 @@ import { getLiveAngle } from '@/live/cameraAngles';
 import { newUid } from '@/live/random';
 import { STALE_SCORE_MESSAGE, helperRoleFor, type OwnerRole } from '@/team/protocol';
 import { allTeams, teamKey } from '@/team/teams';
+import { teamCodeFor } from '@/live/teamPage';
 import { sanitizeLogoUrl, sanitizeSetupLogos, sanitizedSetup } from '@/team/teamLogo';
 import type { Recording } from '@/engine/clips';
 import { recoverOpenPieces, recordingPaths, videosBlocked } from '@/engine/storage';
@@ -153,6 +154,26 @@ export function getPersistError(): string | null {
 /** The current persist failure, if any, for the scoring screen. */
 export function usePersistError(): string | null {
   return useSyncExternalStore(subscribePersistError, () => lastPersistError);
+}
+
+/**
+ * Issue 42: the live snapshot stopped reaching viewers (oversize) —
+ * shown on the scoring screen like the persist error, cleared by the
+ * next publish that lands. Silence here froze viewers mid-match
+ * while the scorer scored on, unaware.
+ */
+let lastPublishError: string | null = null;
+const publishErrorListeners = new Set<() => void>();
+function setPublishError(message: string | null): void {
+  if (lastPublishError === message) return;
+  lastPublishError = message;
+  for (const l of publishErrorListeners) l();
+}
+export function usePublishError(): string | null {
+  return useSyncExternalStore(
+    (l) => { publishErrorListeners.add(l); return () => publishErrorListeners.delete(l); },
+    () => lastPublishError,
+  );
 }
 
 function emit(): void {
@@ -601,6 +622,35 @@ async function doLoadMatches(): Promise<void> {
       if (m) await persist(m).catch(() => undefined);
     }
   }
+  republishAfterLoad();
+}
+
+/**
+ * Issue 40: owner app restart ke baad score dobara publish nahi hota
+ * tha — viewers "waiting" par atke rehte jab tak agli ball na ho
+ * (broker ka retained snapshot gaya ho to). Load ke baad har
+ * unfinished, recent match ka snapshot fresh stamp ke sath dobara
+ * jata hai. Finished matches nahi (unka final state retire ho chuka),
+ * aur card ka lastScoringAt purana hi rehta hai, to abandoned match
+ * Live list mein wapis nahi aata.
+ */
+function republishAfterLoad(): void {
+  const recent = Date.now() - 30 * 24 * 3600_000;
+  // Started matches only, newest few: each republish holds broker
+  // sockets open, and a phone full of old fixtures must not open
+  // dozens on every app start.
+  const candidates = [...matches.values()]
+    .filter((m) => m.updatedAt > recent && (m.startedAt || m.events.length > 0))
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, 10);
+  for (const m of candidates) {
+    try {
+      if (stateOf(m).result) continue;
+    } catch {
+      continue;
+    }
+    broadcast(m, Math.max(Date.now(), m.updatedAt + 1));
+  }
 }
 
 /** The match as stored right now (outside React). */
@@ -672,7 +722,7 @@ export function scoreRevision(events: MatchEvent[]): string {
   return revision;
 }
 
-function snapshot(m: StoredMatch): LiveSnapshot {
+function snapshot(m: StoredMatch, freshStamp?: number): LiveSnapshot {
   const watch = cleanWatchLinks(m.watch);
   return {
     v: 1,
@@ -683,7 +733,7 @@ function snapshot(m: StoredMatch): LiveSnapshot {
     ...(m.team ? { scoreRevision: scoreRevision(m.events) } : {}),
     designId: m.designId,
     teamColours: m.teamColours,
-    updatedAt: m.updatedAt,
+    updatedAt: freshStamp ?? m.updatedAt,
     lastScoringAt: lastScoringAtOf(m),
     ...(m.team ? { helper: helperRoleFor(m.team.ownerRole) } : {}),
     ...(getLiveAngle(m.setup.id) ? { angle: getLiveAngle(m.setup.id) } : {}),
@@ -707,7 +757,17 @@ function cardFor(m: StoredMatch): PublicCard {
   const st = stateOf(m);
   const watch = cleanWatchLinks(m.watch);
   const inn = st.current;
-  const team = (i: 0 | 1) => ({ name: m.setup.teams[i].name, short: m.setup.teams[i].short, colour: m.teamColours[i] });
+  const team = (i: 0 | 1) => {
+    // Issue 44: carry the followed team's stable code when this side
+    // is a saved My Team (exactly one by name), so followers match by
+    // identity — a same-named stranger team is not theirs, and a
+    // rename keeps them. Ambiguous/no saved team: no code, name only.
+    const saved = allTeams().filter((t) => teamKey(t.name) === teamKey(m.setup.teams[i].name));
+    return {
+      name: m.setup.teams[i].name, short: m.setup.teams[i].short, colour: m.teamColours[i],
+      ...(saved.length === 1 ? { code: teamCodeFor(saved[0]) } : {}),
+    };
+  };
   return {
     v: 1,
     code: m.liveCode,
@@ -725,7 +785,7 @@ function cardFor(m: StoredMatch): PublicCard {
 }
 
 /** Mirrors the match to its live link. Cheap to call on every change. */
-function broadcast(m: StoredMatch): void {
+function broadcast(m: StoredMatch, freshStamp?: number): void {
   let p = publishers.get(m.setup.id);
   if (!p) {
     p = new LivePublisher(m.liveCode);
@@ -736,7 +796,8 @@ function broadcast(m: StoredMatch): void {
     retiring.get(m.setup.id)?.close();
     retiring.delete(m.setup.id);
   }
-  p.publish(snapshot(m));
+  p.publish(snapshot(m, freshStamp));
+  setPublishError(p.lastPublishOk ? null : (p.publishError ?? null));
   const finished = stateOf(m).result !== null;
   // In the public list while it is being played; out of it once there is a result.
   if (m.public) p.card(finished ? null : cardFor(m));
@@ -1305,22 +1366,29 @@ export async function deleteMatch(id: string): Promise<void> {
  * already works from `recordings ?? []`). The Settings storage screen's way of
  * freeing space without losing a single score.
  */
-export async function clearMatchRecordings(id: string): Promise<boolean> {
+export type ClearRecordingsResult = 'deleted' | 'blocked' | 'partial';
+
+export async function clearMatchRecordings(id: string): Promise<ClearRecordingsResult> {
   return enqueue(async () => {
     const m = matches.get(canonicalId(id));
-    if (!m || !(m.recordings?.length)) return false;
+    if (!m || !(m.recordings?.length)) return 'blocked';
     // Re-checked here, inside the queue, not only where the button was
     // drawn: a recording piece that opened (or a ball that started the
     // match) after the confirm dialog appeared must not have its file
     // deleted from under the recorder by a stale tap.
-    if (videosBlocked(m, !!stateOf(m).result)) return false;
+    if (videosBlocked(m, !!stateOf(m).result)) return 'blocked';
     const stillUsed = new Set(
       [...matches.values()].filter((x) => x.setup.id !== canonicalId(id)).flatMap((x) => recordingPaths(x)),
     );
-    await deleteVideoFiles(recordingPaths(m).filter((path) => !stillUsed.has(path)));
+    const remaining = await deleteVideoFiles(recordingPaths(m).filter((path) => !stillUsed.has(path)));
     await deleteJoinedVideos(canonicalId(id));
-    await save({ ...m, recordings: [], updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
-    return true;
+    // Issue 38: files that could not be deleted stay BOOKED, so the
+    // Videos screen keeps showing them (and their size) instead of
+    // claiming "deleted completely" over gigabytes still on disk.
+    const remainingSet = new Set(remaining);
+    const kept = (m.recordings ?? []).filter((r) => recordingPaths({ ...m, recordings: [r] }).some((path) => remainingSet.has(path) || stillUsed.has(path)));
+    await save({ ...m, recordings: kept, updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
+    return remaining.length ? 'partial' : 'deleted';
   });
 }
 

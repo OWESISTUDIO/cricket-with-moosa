@@ -4,7 +4,7 @@ import { bytesToHex } from '@noble/hashes/utils';
 import { MqttClient } from '@/live/mqtt';
 import { BROKERS, randomId } from '@/live/sync';
 import { fitsPayload, canonicalCode, canonicalId , parseJsonText} from '@/live/inputLimits';
-import { CamOrderGate, CommandGate, lockCam, lockCameraAds, lockFbChatSend, openCam, openCameraAds, openFbChatRelay, signAck, signCommand, teamKeys, topics, verifyAck, type Ack, type CamOrder, type CameraAdCatalog, type Command, type CommandBody, type FbChatRelaySnapshot, type TeamKeys } from './protocol';
+import { CamOrderGate, CommandGate, camOrderExpired, lockCam, lockCameraAds, lockFbChatSend, openCam, openCameraAds, openFbChatRelay, signAck, signCommand, teamKeys, topics, verifyAck, type Ack, type CamOrder, type CameraAdCatalog, type Command, type CommandBody, type FbChatRelaySnapshot, type TeamKeys } from './protocol';
 
 const keyCache = new Map<string, TeamKeys>();
 /** The slow key step runs once per match; the cache is bounded (oldest out)
@@ -71,8 +71,19 @@ export class TeamHost {
             // The helper sends to both brokers; the first copy is the one that counts.
             const n = (raw as { n?: unknown } | null)?.n;
             if (typeof n === 'string' && handled.has(canonicalId(n))) return;
-            const c = this.gate.check(raw);
-            if (!c) return;
+            const verdict = this.gate.checkDetailed(raw);
+            const c = verdict.command;
+            if (!c) {
+              // Issue 43: a signed command refused only for clock skew
+              // gets a signed answer saying so — silence read as
+              // "owner not answering" and nobody knew to fix the clock.
+              if (verdict.why && verdict.nonce) {
+                const plain: Ack = { n: verdict.nonce, ok: false, why: verdict.why };
+                const ack: Ack = (raw as { ackMac?: unknown })?.ackMac ? signAck(this.keys, plain) : plain;
+                for (const cl of this.clients) cl.publishOnce(this.t.ack, JSON.stringify(ack));
+              }
+              return;
+            }
             // Pruned like the gate's own seen-map: an unpruned set grew
             // with every command (announces, chat polls) all match long.
             const now = Date.now();
@@ -116,8 +127,22 @@ export class TeamHost {
   }
 
   close(): void {
+    if (this.closed) return;
     this.closed = true;
-    for (const c of this.clients) c.close();
+    // Clear the retained camera order before going (issue 11): the host
+    // closes when the second phone is turned off, the match is deleted
+    // or the secret rotates, and the retained "go live" order left on
+    // the broker let an old helper reopen its camera and stream to the
+    // owner's accounts again. An empty retained publish is the clear;
+    // closeAfterFlush so a clear queued while offline still goes out
+    // when a connection comes up (plain close() discards the queue).
+    // Short grace: a secret rotation creates the next host on this same
+    // topic at once, and a late clear from this retired host must not
+    // wipe the new host's fresh retained order.
+    for (const c of this.clients) {
+      c.publish(this.t.cam, '');
+      c.closeAfterFlush(2500);
+    }
   }
 
   get code(): string {
@@ -162,7 +187,15 @@ export class TeamHelper {
             // these public topics is not ours to parse or decrypt.
             if (!fitsPayload(payload, 65_536)) return;
             if (topic === this.t.cam) {
-              const order = openCam(this.keys, payload);
+              const opened = openCam(this.keys, payload);
+              // A leftover retained "go live" order (issue 11): the owner
+              // turned the second phone off / deleted the match / ended
+              // the live and never cleared it, or this helper reopened
+              // long after. Streaming needs a fresh order — the owner
+              // republishes on every announce while it is alive, so a
+              // legit order is never this old. Dropped before the gate,
+              // so it does not advance the newest-seen mark either.
+              const order = opened && camOrderExpired(opened, Date.now()) ? null : opened;
               // The gate holds an addressed order until this phone knows its
               // own camera id (a feeder order once stopped the main camera's
               // stream/graphics), ignores the other camera's, and dedupes the

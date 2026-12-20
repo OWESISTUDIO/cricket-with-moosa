@@ -4,7 +4,7 @@ import { Text } from '@/ui/Text';
 import { readableOn, shadeHex } from '@/design/themes';
 import { CONDENSED, TABULAR } from '@/design/type';
 import { dismissalText, economy, yetToBat } from '@/engine/cardText';
-import { oversText } from '@/engine/replay';
+import { inningsQuotaOvers, oversText } from '@/engine/replay';
 import type { InningsState, MatchState, TeamSetup } from '@/engine/types';
 import { radius, space, useColors } from '@/ui/tokens';
 import { ChromePanel, NOT_OUT_RED, SILVER_INK, SilverBand, SilverCap, TeamLogoDisc } from './BroadcastPanel';
@@ -72,7 +72,7 @@ export function InningsCard({
   const bowlColour = colours ? colours[inn.batting === 0 ? 1 : 0] : (colour ?? c.primary);
   const waiting = yetToBat(inn, state.setup);
   const extras = inn.extras.wide + inn.extras.noball + inn.extras.bye + inn.extras.legbye;
-  const chase = state.innings[1]?.batting === inn.batting ? state.target : null;
+  const chase = inn === state.current ? state.target : null;
   const title = `${state.setup.title.toUpperCase()}${inn.superOver ? ' · SUPER OVER' : ''}`;
 
   const head: TextStyle = { ...(theme ? graphicFont(theme) : cond), color: muted, fontSize: big ? 17 : 11, fontWeight: '800', letterSpacing: 1 };
@@ -169,7 +169,7 @@ export function InningsCard({
           <Text style={[head, { color: ink }]}>TARGET {chase}</Text>
           {!state.result ? (
             <Text style={{ color: muted, flex: 1, fontSize: big ? 19 : 12 }}>
-              {Math.max(0, chase - inn.runs)} needed from {Math.max(0, state.setup.overs * bpo - inn.legalBalls)} balls
+              {Math.max(0, chase - inn.runs)} needed from {Math.max(0, inningsQuotaOvers(state, inn) * bpo - inn.legalBalls)} balls
             </Text>
           ) : null}
         </View>

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Modal, View } from 'react-native';
-import { connectFacebook, connectYouTube, disconnectFacebook, disconnectYouTube, facebookSaved, youTubeAccount } from '@/accounts/auth';
+import { ActivityIndicator, Modal, Pressable, View } from 'react-native';
+import { applyFacebookLongToken, connectFacebook, connectYouTube, disconnectFacebook, disconnectYouTube, facebookSaved, youTubeAccount, youTubeLongSignIn } from '@/accounts/auth';
+import { clearFacebookAppSecret, hasFacebookAppSecret, saveFacebookAppSecret } from '@/accounts/fbAppSecret';
+import { clearGoogleClientSecret, saveGoogleClientSecret } from '@/accounts/googleRefresh';
 import { accountText, AccountError } from '@/accounts/errors';
 import { isFbTargetExpired, type FbTarget } from '@/accounts/facebookApi';
 import { loadPlan, type LivePlan } from '@/accounts/plan';
@@ -10,13 +12,19 @@ import { loadStreamKeys, type StreamKeys } from '@/store/streamKeys';
 import { Group, Row, RowButton } from '@/ui/SettingsKit';
 import { markBack } from '@/ui/backClaim';
 import { OpenAbsorb } from '@/ui/Sheet';
-import { Text } from '@/ui/Text';
-import { space, useColors } from '@/ui/tokens';
+import { Text, TextInput } from '@/ui/Text';
+import { radius, space, useColors } from '@/ui/tokens';
 
 const where = (r: LivePlan['youtube']) => (r === 'account' ? 'Account' : r === 'key' ? 'Stream key' : 'Off');
 
-/** Settings: YouTube and Facebook connected or not (connect / remove), and where live goes. */
-export function AccountsGroup() {
+/**
+ * Settings: YouTube and Facebook connected or not (connect / remove), and where live goes.
+ * The camera's Live settings sheet shows the same group (FAISAL, 2026-12-20:
+ * live-related settings must be reachable without leaving the camera) with
+ * hideGoLiveTo — the camera sheet has its own "Go live to" row wired to the
+ * camera's plan state, and a second one here would save behind its back.
+ */
+export function AccountsGroup({ hideGoLiveTo = false }: { hideGoLiveTo?: boolean } = {}) {
   const c = useColors();
   const [yt, setYt] = useState<string | null>(null);
   const [fb, setFb] = useState<FbTarget[]>([]);
@@ -34,8 +42,20 @@ export function AccountsGroup() {
   const [plan, setPlan] = useState<LivePlan | null>(null);
   const [edit, setEdit] = useState(false);
   const liveSetupBusyRef = useRef(false);
+  // Long sign-in secrets (FAISAL 2026-12-20): entered here, secure store only.
+  const [fbSecret, setFbSecret] = useState(false);
+  const [ytLong, setYtLong] = useState<{ secret: boolean; refresh: boolean }>({ secret: false, refresh: false });
+  const [secretFor, setSecretFor] = useState<'fb' | 'yt' | null>(null);
+  const [secretText, setSecretText] = useState('');
+  const [goodNote, setGoodNote] = useState<string | null>(null);
+
+  const refreshLong = () => {
+    void hasFacebookAppSecret().then(setFbSecret).catch(() => undefined);
+    void youTubeLongSignIn().then(setYtLong).catch(() => undefined);
+  };
 
   useEffect(() => {
+    refreshLong();
     void youTubeAccount().then(setYt);
     void facebookSaved().then((list) => {
       setFb(list);
@@ -69,6 +89,56 @@ export function AccountsGroup() {
   const action = (which: 'yt' | 'fb', joined: boolean, connect: () => void, remove: () => void) =>
     busy === which ? <ActivityIndicator color={c.primary} /> : joined ? <RowButton label="Remove" tone="plain" onPress={remove} /> : <RowButton label="Connect" onPress={connect} />;
 
+  const saveSecret = async () => {
+    if (!secretFor || busyRef.current) return;
+    const which = secretFor;
+    setSecretFor(null);
+    const text = secretText;
+    setSecretText('');
+    setGoodNote(null);
+    await run(which, async () => {
+     try {
+      if (which === 'fb') {
+        if (!(await saveFacebookAppSecret(text))) throw new Error('Ye Facebook app secret nahi lag raha — Meta dashboard se sahi wala copy karo.');
+        refreshLong();
+        if (fb.length) {
+          const result = await applyFacebookLongToken();
+          setFb(result.targets);
+          setGoodNote('Facebook long sign-in ban gaya — profile ~60 din, Page expire nahi hoga.');
+        } else {
+          setGoodNote('Secret save ho gaya. Ab Facebook Connect karo, sign-in ~60 din chalega.');
+        }
+      } else {
+        if (!(await saveGoogleClientSecret(text))) throw new Error('Ye Google client secret nahi lag raha — Google Cloud Console se Web client wala copy karo.');
+        refreshLong();
+        const long = await youTubeLongSignIn();
+        setYtLong(long);
+        setGoodNote(long.refresh
+          ? 'YouTube long sign-in on hai — dobara sign-in nahi mangega.'
+          : 'Secret save ho gaya. Ab YouTube Remove karke dobara Connect karo, phir long sign-in ban jayega.');
+      }
+     } catch (e) {
+       // Plain words here (wrong secret, expired sign-in): accountText's
+       // generic live line would hide the actual reason.
+       setNote(e instanceof AccountError && e.reason === 'expired'
+         ? 'Facebook sign-in expire ho chuka hai — pehle Facebook dobara Connect karo, long sign-in khud ban jayega.'
+         : e instanceof Error ? e.message : 'Secret save nahi hua. Dobara try karo.');
+     }
+    });
+    refreshLong();
+  };
+
+  const removeSecret = async () => {
+    if (!secretFor) return;
+    const which = secretFor;
+    setSecretFor(null);
+    setSecretText('');
+    if (which === 'fb') await clearFacebookAppSecret();
+    else await clearGoogleClientSecret();
+    refreshLong();
+    setGoodNote(which === 'fb' ? 'Facebook secret hata diya.' : 'Google secret hata diya.');
+  };
+
   /* eslint-disable react-hooks/refs -- run() reads busyRef only inside press handlers, never during render */
   return (
     <>
@@ -98,6 +168,7 @@ export function AccountsGroup() {
                     const result = await connectFacebook();
                     if (result) setFb(result.targets);
                     if (result?.pagesError) setNote(accountText('Facebook', result.pagesError));
+                    else if (result?.longTokenError) setNote('Facebook connected, lekin long sign-in nahi bana: ' + result.longTokenError);
                     else if (result?.missingChatPermissions?.length) setNote('Facebook connected, but commenter names/replies need ' + result.missingChatPermissions.join(' + ') + ' in the Meta app login configuration — add them there, then reconnect.');
                   }),
               }
@@ -108,6 +179,7 @@ export function AccountsGroup() {
             // is untouched, so the row must not flip to "Not connected".
             if (result) setFb(result.targets);
             if (result?.pagesError) setNote(accountText('Facebook', result.pagesError));
+                    else if (result?.longTokenError) setNote('Facebook connected, lekin long sign-in nahi bana: ' + result.longTokenError);
                     else if (result?.missingChatPermissions?.length) setNote('Facebook connected, but commenter names/replies need ' + result.missingChatPermissions.join(' + ') + ' in the Meta app login configuration — add them there, then reconnect.');
           }), () => void run('fb', async () => {
             await disconnectFacebook();
@@ -117,13 +189,67 @@ export function AccountsGroup() {
         {/* Not while an account connect/remove runs here: the sheet
             has its own claim, so opening it mid-OAuth raced two
             connect/remove flows against each other. */}
-        <Row icon="options-outline" colour="#6C4BD8" title="Go live to" sub={plan ? `YouTube: ${where(plan.youtube)} · Facebook: ${where(plan.facebook)}` : undefined} onPress={() => { if (!busyRef.current) setEdit(true); }} />
+        <Row
+          icon="key-outline"
+          colour="#1877F2"
+          title="Facebook long sign-in"
+          sub={fbSecret ? 'Secret save hai — sign-in ~60 din, Page expire nahi hoga' : 'App secret lagao, sign-in 1-2 ghante ki jagah ~60 din chalega'}
+          onPress={() => { if (!busyRef.current) { setSecretText(''); setSecretFor('fb'); } }}
+        />
+        <Row
+          icon="key-outline"
+          colour="#FF0000"
+          title="YouTube long sign-in"
+          sub={ytLong.refresh ? 'On hai — dobara sign-in nahi mangega' : ytLong.secret ? 'Secret save hai — YouTube Remove karke dobara Connect karo' : 'Client secret lagao, dobara sign-in nahi mangega'}
+          onPress={() => { if (!busyRef.current) { setSecretText(''); setSecretFor('yt'); } }}
+        />
+        {hideGoLiveTo ? null : <Row icon="options-outline" colour="#6C4BD8" title="Go live to" sub={plan ? `YouTube: ${where(plan.youtube)} · Facebook: ${where(plan.facebook)}` : undefined} onPress={() => { if (!busyRef.current) setEdit(true); }} />}
       </Group>
       {note ? (
         <View style={{ marginTop: -space(4), marginBottom: space(6), marginHorizontal: space(1) }}>
           <Text style={{ color: c.danger, fontSize: 13 }}>{note}</Text>
         </View>
       ) : null}
+      {goodNote ? (
+        <View style={{ marginTop: -space(4), marginBottom: space(6), marginHorizontal: space(1) }}>
+          <Text style={{ color: c.good, fontSize: 13, fontWeight: '600' }}>{goodNote}</Text>
+        </View>
+      ) : null}
+      <Modal visible={secretFor !== null} transparent animationType="fade" onRequestClose={() => { markBack(); setSecretFor(null); setSecretText(''); }}>
+        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', alignItems: 'center', justifyContent: 'center', padding: space(5) }}>
+          <View style={{ width: '100%', maxWidth: 420, backgroundColor: c.surface, borderRadius: radius.lg, padding: space(5), gap: space(3) }}>
+            <Text style={{ color: c.text, fontSize: 17, fontWeight: '800' }}>{secretFor === 'fb' ? 'Facebook app secret' : 'Google client secret'}</Text>
+            <Text style={{ color: c.muted, fontSize: 13, lineHeight: 18 }}>
+              {secretFor === 'fb'
+                ? 'Meta dashboard → App settings → Basic → App secret. Sirf is phone ke secure store mein save hoga, kahin bheja nahi jayega.'
+                : 'Google Cloud Console → Credentials → Web client → Client secret. Sirf is phone ke secure store mein save hoga, kahin bheja nahi jayega.'}
+            </Text>
+            <TextInput
+              value={secretText}
+              onChangeText={setSecretText}
+              placeholder={secretFor === 'fb' ? 'App secret paste karo' : 'GOCSPX-… paste karo'}
+              placeholderTextColor={c.muted}
+              secureTextEntry
+              autoCapitalize="none"
+              autoCorrect={false}
+              style={{ borderWidth: 1, borderColor: c.line, borderRadius: radius.md, paddingHorizontal: space(3), paddingVertical: space(3), color: c.text, fontSize: 15, backgroundColor: c.surface2 }}
+            />
+            <View style={{ flexDirection: 'row', gap: space(2), justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+              {(secretFor === 'fb' ? fbSecret : ytLong.secret) ? (
+                <Pressable accessibilityRole="button" accessibilityLabel="Secret hatao" onPress={() => void removeSecret()} style={{ paddingHorizontal: 14, paddingVertical: 9, borderRadius: 999, backgroundColor: c.dangerSoft }}>
+                  <Text style={{ color: c.danger, fontWeight: '700', fontSize: 13 }}>Secret hatao</Text>
+                </Pressable>
+              ) : null}
+              <Pressable accessibilityRole="button" accessibilityLabel="Cancel" onPress={() => { setSecretFor(null); setSecretText(''); }} style={{ paddingHorizontal: 14, paddingVertical: 9, borderRadius: 999, backgroundColor: c.surface2 }}>
+                <Text style={{ color: c.text, fontWeight: '700', fontSize: 13 }}>Cancel</Text>
+              </Pressable>
+              <Pressable accessibilityRole="button" accessibilityLabel="Save" onPress={() => void saveSecret()} style={{ paddingHorizontal: 16, paddingVertical: 9, borderRadius: 999, backgroundColor: c.primary, opacity: secretText.trim() ? 1 : 0.5 }}>
+                <Text style={{ color: c.onPrimary, fontWeight: '700', fontSize: 13 }}>Save</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
       <Modal visible={edit} transparent animationType="fade" onRequestClose={() => { if (!liveSetupBusyRef.current) { markBack(); setEdit(false); } }}>
         {keys && plan ? (
           <View pointerEvents={edit ? 'auto' : 'none'} style={{ flex: 1 }}>

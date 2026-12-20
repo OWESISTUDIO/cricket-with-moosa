@@ -12,8 +12,8 @@ export interface ApplyDeps {
   /** Undo only if the owner's count is still `base` when the write runs. */
   undo: (base: number) => Promise<string | null>;
   camera: (ask: 'request' | 'stop') => void;
-  /** An auto-measured ball speed from the camera phone, for the next ball. */
-  suggestSpeed: (speedKmh: number, confidence: 'high' | 'medium' | 'low', at: number) => void;
+  /** An auto-measured ball speed from the camera phone, for the ball at ballIndex. */
+  suggestSpeed: (speedKmh: number, confidence: 'high' | 'medium' | 'low', at: number, ballIndex?: number, ballKey?: string) => void;
   /** A camera phone announcing itself for two angles (id, LAN address, feed port). */
   announceCamera: (cameraId: string, ip: string, port: number) => void;
   /** The main camera reporting which angle is live and how the second link is doing. */
@@ -102,10 +102,18 @@ export async function applyCommand(c: Command, d: ApplyDeps): Promise<{ ok: bool
       // The measurement time is the camera's, unchecked by the command
       // gate: a stale one attached to the wrong ball, a future one
       // stayed "fresh" for as long as its clock was ahead.
-      if (!Number.isFinite(c.at) || c.at < Date.now() - 60_000 || c.at > Date.now() + 120_000) {
+      // Background measurement names its ball, so a queued measure
+      // landing minutes later still attaches to the right delivery;
+      // an unnamed suggestion keeps the old one-minute freshness.
+      const ballIndex = Number.isInteger(c.ballIndex) && (c.ballIndex as number) >= 0 ? c.ballIndex : undefined;
+      // The exact ball's identity (speedBall.ts): bounded plain text,
+      // carried unchanged — the host re-derives and compares it.
+      const ballKey = typeof c.ballKey === 'string' && c.ballKey.length > 0 && c.ballKey.length <= 200 && !/[\u0000-\u001f]/.test(c.ballKey) ? c.ballKey : undefined;
+      const freshMs = ballIndex !== undefined ? 300_000 : 60_000;
+      if (!Number.isFinite(c.at) || c.at < Date.now() - freshMs || c.at > Date.now() + 120_000) {
         return { ok: false, why: 'That speed is too old.' };
       }
-      d.suggestSpeed(c.speedKmh, confidence, c.at);
+      d.suggestSpeed(c.speedKmh, confidence, c.at, ballIndex, ballKey);
       return { ok: true };
     }
     case 'ball': {

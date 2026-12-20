@@ -18,7 +18,7 @@ export function resultHeadline(state: MatchState): string {
       ? 'MATCH TIE'
       : r.kind === 'abandoned'
         ? 'MATCH ROKA GAYA'
-        : `${state.setup.teams[r.winner].name.toUpperCase()} WON BY ${String(r.margin)} ${r.by === 'runs' ? (r.margin === 1 ? 'RUN' : 'RUNS') : r.margin === 1 ? 'WICKET' : 'WICKETS'}`;
+        : `${state.setup.teams[r.winner].name.toUpperCase()} WON BY ${String(r.margin)} ${r.by === 'runs' ? (r.margin === 1 ? 'RUN' : 'RUNS') : r.margin === 1 ? 'WICKET' : 'WICKETS'}${r.superOver ? ' (SUPER OVER)' : ''}`;
   }
   const ch = chase(state);
   if (ch) return `${state.setup.teams[state.current.batting].name.toUpperCase()} NEED ${String(ch.runs)} FROM ${String(ch.balls)} BALLS`;
