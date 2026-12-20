@@ -370,6 +370,7 @@ function OrganizerSettings() {
             <Row icon="logo-facebook" colour="#1877F2" title="Facebook live is private?" onPress={() => void Linking.openURL('https://www.facebook.com/settings/?tab=business_tools')} />
             <Row icon="logo-youtube" colour="#FF0000" title="Turn on YouTube live" onPress={() => void Linking.openURL('https://www.youtube.com/features')} />
             <Row icon="shield-checkmark-outline" colour={GREEN} title="Privacy policy" onPress={() => router.push('/privacy' as never)} />
+            <Row icon="document-text-outline" colour={GREEN} title="Terms of use" onPress={() => router.push('/terms' as never)} />
           </Group>
 
           <Group title="About">
@@ -490,6 +491,7 @@ function ViewerSettings() {
 
           <Group title="Help">
             <Row first icon="shield-checkmark-outline" colour={GREEN} title="Privacy policy" onPress={() => router.push('/privacy' as never)} />
+            <Row icon="document-text-outline" colour={GREEN} title="Terms of use" onPress={() => router.push('/terms' as never)} />
           </Group>
 
           <Group title="About">

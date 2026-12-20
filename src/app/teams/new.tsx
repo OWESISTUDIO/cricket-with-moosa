@@ -6,7 +6,7 @@ import { useRef, useState, type ReactNode } from 'react';
 import { Alert, FlatList, Pressable, StyleSheet, View } from 'react-native';
 import { allTeams, createTeam, getTeam, transferPlayer, teamKey, updateTeam } from '@/team/teams';
 import { recordPlayerMove } from '@/team/playerLinks';
-import { unpublishTeamPage } from '@/live/teamPage';
+import { unpublishTeamNameAlias } from '@/live/teamPage';
 import { pickTeamLogo } from '@/team/logoPicker';
 import { DEFAULT_LOGO_KEYS, defaultLogoKey, defaultLogoValue, sanitizeLogoUrl, type DefaultLogoKey } from '@/team/teamLogo';
 import { logoImageSource } from '@/team/defaultLogos';
@@ -130,9 +130,9 @@ function TeamWizard() {
       };
       if (existing) {
         await updateTeam(existing.id, input);
-        // A rename mints a new follower code: the old retained page
-        // (old code + old name) must not stay up beside the new one.
-        if (teamKey(existing.name) !== teamKey(input.name)) unpublishTeamPage(existing);
+        // Issue 44: a rename keeps the follow code — only the old
+        // name alias comes down, followers stay connected.
+        if (teamKey(existing.name) !== teamKey(input.name)) unpublishTeamNameAlias(existing.name);
       } else await createTeam(input);
       markBack();
       if (router.canGoBack()) router.back(); else router.replace('/teams' as never); // 51C: no-stack save left saving=true forever

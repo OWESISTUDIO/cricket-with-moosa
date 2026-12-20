@@ -164,7 +164,8 @@ export default function Tournaments() {
       {/* All four pills on one row, styled exactly like My Matches: spread across the
           full row width with even spacing, each pill white with its own soft-line
           border, the active one red-filled. */}
-      <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 6, marginBottom: space(3) }}>
+      {/* Issue 56: wrap at large font instead of truncating pill labels. */}
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: 6, marginBottom: space(3) }}>
         {FILTERS.map((f) => {
           const on = filter === f.value;
           return (
@@ -176,7 +177,7 @@ export default function Tournaments() {
               onPress={() => setFilter(f.value)}
               style={({ pressed }) => ({ alignItems: 'center', paddingHorizontal: 10, paddingVertical: 9, borderRadius: radius.pill, backgroundColor: on ? c.primary : c.surface, borderWidth: 1, borderColor: on ? c.primary : c.line, opacity: pressed ? 0.85 : 1 })}
             >
-              <Text numberOfLines={1} style={{ color: on ? c.onPrimary : c.text, fontWeight: on ? '800' : '600', fontSize: 12.5 }}>
+              <Text numberOfLines={1} maxFontSizeMultiplier={1.3} style={{ color: on ? c.onPrimary : c.text, fontWeight: on ? '800' : '600', fontSize: 12.5 }}>
                 {f.label}
               </Text>
             </Pressable>

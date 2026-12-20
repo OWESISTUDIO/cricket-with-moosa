@@ -50,15 +50,18 @@ function TeamRow({ team }: { team: StoredTeam }) {
     }, release);
   };
   const action = (label: string, icon: keyof typeof Ionicons.glyphMap, colour: string, onPress: () => void) => (
-    <Pressable accessibilityRole="button" accessibilityLabel={`${label} ${team.name}`} disabled={deleting} onPress={onPress} style={({ pressed }) => ({ width: 44, height: 44, borderRadius: 10, borderWidth: 1, borderColor: c.line, backgroundColor: pressed ? c.surface2 : c.surface, alignItems: 'center', justifyContent: 'center' })}>
+    <Pressable accessibilityRole="button" accessibilityLabel={`${label} ${team.name}`} disabled={deleting} onPress={onPress} style={({ pressed }) => ({ width: 40, height: 44, borderRadius: 10, borderWidth: 1, borderColor: c.line, backgroundColor: pressed ? c.surface2 : c.surface, alignItems: 'center', justifyContent: 'center' })}>
       <Ionicons name={icon} size={18} color={colour} />
     </Pressable>
   );
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={`${team.name}, ${String(team.players.length)} players`} disabled={deleting} onPress={() => { if (!deletingRef.current && claimOpen()) router.push(`/teams/${team.id}` as never); }} style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: c.surface, borderRadius: radius.xl, borderWidth: 1, borderColor: c.line, padding: space(4), opacity: pressed ? 0.85 : 1, shadowColor: '#000', shadowOpacity: 0.14, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 3 })}>
-      <TeamDot name={team.name} colour={team.colour} size={52} logoUrl={team.logoUrl} />
-      <View style={{ flex: 1 }}>
-        <Text style={{ fontWeight: '800', fontSize: 16 }} numberOfLines={1}>
+    <Pressable accessibilityRole="button" accessibilityLabel={`${team.name}, ${String(team.players.length)} players`} disabled={deleting} onPress={() => { if (!deletingRef.current && claimOpen()) router.push(`/teams/${team.id}` as never); }} style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: c.surface, borderRadius: radius.xl, borderWidth: 1, borderColor: c.line, padding: space(3), opacity: pressed ? 0.85 : 1, shadowColor: '#000', shadowOpacity: 0.14, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 3 })}>
+      <TeamDot name={team.name} colour={team.colour} size={46} logoUrl={team.logoUrl} />
+      {/* Issue 53: on a small phone the logo + 3 action buttons left the
+          name ~70dp and it truncated. Smaller logo/buttons/padding and
+          the name may wrap to two lines instead of cutting. */}
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <Text style={{ fontWeight: '800', fontSize: 16 }} numberOfLines={2} maxFontSizeMultiplier={1.3}>
           {team.name}
         </Text>
         {/* Like the image: just the player count here. Captain/keeper show on the detail screen. */}

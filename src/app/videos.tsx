@@ -253,7 +253,13 @@ export default function VideosScreen() {
           setNote(null);
           try {
             const cleared = await clearMatchRecordings(m.setup.id);
-            setNote(cleared ? `Videos deleted for ${m.setup.title}.` : 'Videos were not deleted — the match is live or still recording.');
+            setNote(
+              cleared === 'deleted'
+                ? `Videos deleted for ${m.setup.title}.`
+                : cleared === 'partial'
+                  ? `kuch videos delete nahi huin — file phone par reh gayi hai, is liye list mein dikh rahi hai. Dobara koshish karen. (${m.setup.title})`
+                  : 'Videos were not deleted — the match is live or still recording.',
+            );
           } catch (e) {
             fail(e);
           } finally {
@@ -274,10 +280,17 @@ export default function VideosScreen() {
         setNote(null);
         try {
           let cleared = 0;
-          for (const m of clearable) if (await clearMatchRecordings(m.setup.id)) cleared++;
+          let partial = 0;
+          for (const m of clearable) {
+            const result = await clearMatchRecordings(m.setup.id);
+            if (result === 'deleted') cleared++;
+            else if (result === 'partial') partial++;
+          }
           setNote(cleared === clearable.length
             ? 'Videos deleted. Every scorecard and result is still here.'
-            : `Videos deleted for ${String(cleared)} of ${String(clearable.length)} matches — the rest are live or still recording.`);
+            : partial
+              ? `Videos deleted for ${String(cleared)} of ${String(clearable.length)} matches — kuch videos delete nahi huin, file phone par reh gayi hai aur list mein dikh rahi hai.`
+              : `Videos deleted for ${String(cleared)} of ${String(clearable.length)} matches — the rest are live or still recording.`);
         } catch (e) {
           fail(e);
         } finally {
