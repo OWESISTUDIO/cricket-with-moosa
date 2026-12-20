@@ -28,7 +28,7 @@ const clean = read('modules/live-studio/android/src/main/java/expo/modules/lives
 
 describe('pass 23A recording/native', () => {
   it('pass 22 invariants still hold', () => {
-    expect(view).toContain('restartRecording(triesLeft, countedRetry = true)');
+    expect(view).toContain('restartRecording(triesLeft, countedRetry = true, teardownWaits = teardownWaits)'); // issue 29: retry carries its teardown wait
     expect(view).toContain('fun settleCountedRetry()');
     // 33C disposition: 2, not 1 — the second settle is postRestartRetry's
     // postDelayed-throw path; that retry never runs, so it cannot also

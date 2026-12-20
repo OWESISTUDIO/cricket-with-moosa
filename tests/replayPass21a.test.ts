@@ -30,7 +30,7 @@ describe('pass 21A recording/native', () => {
     // read the stash, warned "Recording failed", and cleared the reason
     // the newer loop still owed if it too exhausted.
     expect(view).toContain('private val pendingRestartRetries = java.util.concurrent.atomic.AtomicInteger(0)');
-    expect(view).toContain('private fun postRestartRetry(triesLeft: Int)');
+    expect(view).toContain('private fun postRestartRetry(triesLeft: Int, teardownWaits: Int = 0)');
     expect(view).toContain('} else if (pendingRestartRetries.get() == 0) {');
     // Every retry goes through the counter, and the in-flight claim is
     // released only after the warn/retry decision.

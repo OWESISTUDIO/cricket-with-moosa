@@ -87,7 +87,7 @@ describe('pass 28A recording/native', () => {
       'camera.prepareVideo(width, height, rate, minOf(streamBitrateFor(width), thermalBitrateCap()), rotation)',
     );
     expect(prep).toContain(
-      'currentStreamBitrate = minOf(streamBitrateFor(chosen.first), thermalBitrateCap())',
+      'currentStreamBitrate = minOf(streamBitrateFor(chosen.first), thermalBitrateCap(), congestionCap)',
     );
   });
 

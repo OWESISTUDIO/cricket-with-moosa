@@ -118,7 +118,7 @@ describe('pass 30A recording/native', () => {
       view.indexOf('private fun attachOverlay()'),
     );
     expect(start.indexOf('try { attachOverlay() }')).toBeLessThan(start.indexOf('armLensFrameWatch()'));
-    expect(start.indexOf('armLensFrameWatch()')).toBeLessThan(start.indexOf('startRecording()'));
+    expect(start.indexOf('armLensFrameWatch()')).toBeLessThan(start.indexOf('restartRecording(15)')); // issue 29: piece starts off main via the loop
   });
 
   it('the background return arms the lens watch over the reopened picture', () => {

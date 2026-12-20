@@ -33,7 +33,7 @@ describe('pass 22A recording/native', () => {
     // warning, and left nobody to warn. The count settles inside,
     // exactly once: early exit, re-post (new retry counted first),
     // or claim (before the attempt thread spawns).
-    expect(view).toContain('restartRecording(triesLeft, countedRetry = true)');
+    expect(view).toContain('restartRecording(triesLeft, countedRetry = true, teardownWaits = teardownWaits)');
     expect(view).toContain('fun settleCountedRetry()');
     // 33C disposition: 2, not 1 — the second settle is postRestartRetry's
     // postDelayed-throw path; that retry never runs, so it cannot also
