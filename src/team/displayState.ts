@@ -2,6 +2,7 @@ import type { CameraAdCatalog, CameraControl } from './protocol';
 
 // A relay acknowledgement alone cannot tell us what the camera applied.
 export function applied(c: CameraAdCatalog, request: CameraControl): boolean {
+  if (c.mirroring) return false;
   if (request.angle) return c.angle === request.angle;
   if (request.adPick) return c.active === request.adPick.id;
   if (request.sponsorBug) return c.sponsorBug?.id === request.sponsorBug.id && c.sponsorBug.corner === request.sponsorBug.corner;

@@ -7,9 +7,9 @@ import {
   mergeFbMessages,
   parseFbComment,
   parseFbCommentsPage,
+  FB_AUTH_POLL_MS,
   FB_POLL_MS,
   FB_RATE_POLL_MS,
-  FB_RETRY_POLL_MS,
   FB_WAITING_POLL_MS,
   MAX_FB_CHAT_MESSAGES,
   type FbChatMessage,
@@ -148,7 +148,7 @@ describe('the Facebook chat poller', () => {
       url.includes('/LIVE1?') ? { json: { status: 'LIVE', video: { id: 'VID1' } } } : { status: 403, json: errBody(10, 'permission denied') },
     );
     const chat = new FacebookChat({ target, liveId: 'LIVE1', fetch: f });
-    expect(await chat.step()).toBe(FB_RETRY_POLL_MS);
+    expect(await chat.step()).toBe(FB_AUTH_POLL_MS);
     expect(chat.status).toBe('error');
     expect(chat.notice).toContain('did not allow reading comments');
     chat.stop();
@@ -166,15 +166,22 @@ describe('the Facebook chat poller', () => {
     expect(chat.status).toBe('live');
     expect(await chat.step()).toBe(FB_RATE_POLL_MS);
     expect(chat.status).toBe('live');
+    // 2026-12-19: first transient refusal after comments shows no error
+    // line (backoff unchanged); a persistent one still says so.
+    expect(chat.notice).toBeNull();
+    await chat.step();
+    await chat.step();
+    expect(chat.status).toBe('live');
     expect(chat.notice).toContain('limiting');
     chat.stop();
   });
 
-  it('expired saved token: no network call, reconnect line shown', async () => {
+  it('expired saved token: no network call, calm line, rare retry (live still runs)', async () => {
     const { f, calls } = fakeFetch(() => ({ json: {} }));
     const chat = new FacebookChat({ target: { ...target, expiresAt: Date.now() - 1000 }, liveId: 'LIVE1', fetch: f });
-    expect(await chat.step()).toBe(FB_RETRY_POLL_MS);
-    expect(chat.notice).toContain('expired');
+    expect(await chat.step()).toBe(FB_AUTH_POLL_MS);
+    expect(chat.notice).toContain('live chal raha hai');
+    expect(chat.notice).toContain('comments');
     expect(calls).toHaveLength(0);
     chat.stop();
   });
@@ -253,5 +260,47 @@ describe('the Facebook chat poller', () => {
     expect(await stepping).toBe(0);
     expect(chat.getMessages()).toEqual([]);
     expect(chat.status).toBe('idle');
+  });
+});
+
+describe('comments, then an error, then comments again (FAISAL 2026-12-19)', () => {
+  it('a transient Graph failure after comments keeps Live, no error line, then recovers', async () => {
+    let mode: 'ok' | 'down' = 'ok';
+    const { f } = fakeFetch((url) => {
+      if (url.includes('/LIVE1?')) return { json: { status: 'LIVE', video: { id: 'VID1' } } };
+      if (mode === 'down') return { status: 500, json: errBody(1, 'temporary') };
+      return { json: { data: [comment('c1', 'Babar', 'Six!')] } };
+    });
+    const chat = new FacebookChat({ target, liveId: 'LIVE1', fetch: f });
+    await chat.step();
+    expect(chat.status).toBe('live');
+    mode = 'down';
+    await chat.step();
+    expect(chat.status).toBe('live');
+    expect(chat.notice).toBeNull();
+    expect(chat.getMessages()).toHaveLength(1);
+    mode = 'ok';
+    await chat.step();
+    expect(chat.status).toBe('live');
+    chat.stop();
+  });
+
+  it('a single transient auth refusal after comments retries soon; a persistent one shows', async () => {
+    let mode: 'ok' | 'auth' = 'ok';
+    const { f } = fakeFetch((url) => {
+      if (url.includes('/LIVE1?')) return { json: { status: 'LIVE', video: { id: 'VID1' } } };
+      if (mode === 'auth') return { status: 400, json: errBody(190, 'token expired') };
+      return { json: { data: [] } };
+    });
+    const chat = new FacebookChat({ target, liveId: 'LIVE1', fetch: f });
+    await chat.step();
+    mode = 'auth';
+    expect(await chat.step()).toBe(FB_WAITING_POLL_MS);
+    expect(chat.status).toBe('live');
+    expect(chat.notice).toBeNull();
+    expect(await chat.step()).toBe(FB_AUTH_POLL_MS);
+    expect(chat.status).toBe('error');
+    expect(chat.notice).toContain('comments');
+    chat.stop();
   });
 });

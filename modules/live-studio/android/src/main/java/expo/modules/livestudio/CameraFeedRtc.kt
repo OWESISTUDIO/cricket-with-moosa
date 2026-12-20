@@ -40,9 +40,22 @@ class CameraFeedRtc(
   @Volatile var open = false
     private set
   private val started = AtomicBoolean(false)
+  /** Serialises every native PeerConnection/DataChannel touch:
+   *  signalling arrives on the UI/prop thread, records leave on the
+   *  send thread and close can come from either — concurrent
+   *  setRemoteDescription vs dispose is a native crash shape, and
+   *  no Throwable guard catches a native abort. Callbacks may
+   *  re-enter (Java monitors are reentrant). */
+  private val nativeLock = Object()
   private var remoteSet = false
   private val pendingIce = ArrayList<IceCandidate>()
   private var session = ""
+  /** Issue 36: bumped whenever a fresh offer replaces the peer (and on
+   * close). Every native callback captures the generation it was
+   * created for; a retired peer/channel reporting closed/disconnected
+   * — or delivering late records — must not kill or corrupt the new
+   * session that replaced it. */
+  @Volatile private var peerGeneration = 0
   private var sendSeq = 0
   // Reassembly of chunked records (see sendRecord).
   private var rxSeq = -1
@@ -51,23 +64,27 @@ class CameraFeedRtc(
 
   init {
     session = if (offerer) System.currentTimeMillis().toString(36) else ""
-    pc = createPeer()
+    pc = createPeer(peerGeneration)
     if (pc == null) try { onState("failed", "Camera 2 internet link could not start on this phone") } catch (_: Throwable) {}
   }
 
-  private fun createPeer(): PeerConnection? = try {
+  private fun createPeer(generation: Int): PeerConnection? = try {
     ensureFactory(context)
     val config = PeerConnection.RTCConfiguration(iceServers()).apply {
       sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
       continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
     }
-    factory?.createPeerConnection(config, observer)
+    factory?.createPeerConnection(config, peerObserver(generation))
   } catch (_: Throwable) {
     null
   }
 
+  private fun isCurrent(generation: Int): Boolean = !closed && generation == peerGeneration
+
   /** Offerer: create the channel and send the offer. Answerer: wait for it. */
-  fun start() {
+  fun start() = synchronized(nativeLock) { startLocked() }
+
+  private fun startLocked() {
     if (closed || !started.compareAndSet(false, true)) return
     val peer = pc ?: return
     if (!offerer) return
@@ -77,10 +94,12 @@ class CameraFeedRtc(
         maxRetransmits = 0
       }
       val dc = peer.createDataChannel("cam2", init)
-      if (dc != null) attach(dc)
-      peer.createOffer(sdpObserver { desc ->
+      if (dc != null) attach(dc, peerGeneration)
+      val generation = peerGeneration
+      peer.createOffer(sdpObserver(generation) { desc ->
+        if (!isCurrent(generation) || pc !== peer) return@sdpObserver
         try {
-          peer.setLocalDescription(sdpObserver {}, desc)
+          peer.setLocalDescription(sdpObserver(generation) {}, desc)
           signal(JSONObject().put("kind", "offer").put("session", session).put("sdp", desc.description))
         } catch (_: Throwable) {
         }
@@ -91,7 +110,9 @@ class CameraFeedRtc(
   }
 
   /** A signalling message from the other phone (JSON, via MQTT). */
-  fun setSignal(json: String) {
+  fun setSignal(json: String) = synchronized(nativeLock) { setSignalLocked(json) }
+
+  private fun setSignalLocked(json: String) {
     if (closed) return
     try {
       val o = JSONObject(json)
@@ -105,26 +126,39 @@ class CameraFeedRtc(
             // and re-offers after a failure): reset this answerer
             // onto a new peer connection instead of rejecting the
             // retry forever.
-            try { channel?.close() } catch (_: Throwable) {}
+            val oldChannel = channel
+            val oldPeer = pc
             channel = null
             open = false
-            try { pc?.close() } catch (_: Throwable) {}
-            try { pc?.dispose() } catch (_: Throwable) {}
-            pc = createPeer()
+            // Retire the old peer's callbacks before disposing it:
+            // its closed/disconnected reports land async and used to
+            // mark the NEW session lost (issue 36).
+            val generation = ++peerGeneration
+            pc = createPeer(generation)
+            // Dispose off this lock (see close()): native callbacks
+            // take nativeLock, so disposing under it can deadlock.
+            Thread {
+              try { oldChannel?.close() } catch (_: Throwable) {}
+              try { oldPeer?.close() } catch (_: Throwable) {}
+              try { oldPeer?.dispose() } catch (_: Throwable) {}
+            }.apply { isDaemon = true }.start()
             remoteSet = false
             synchronized(pendingIce) { pendingIce.clear() }
             synchronized(this) { rxSeq = -1; rxParts = emptyArray(); rxGot = 0 }
           }
           session = incoming
           val peer = pc ?: return
+          val generation = peerGeneration
           val desc = SessionDescription(SessionDescription.Type.OFFER, o.optString("sdp"))
-          peer.setRemoteDescription(sdpObserver {
+          peer.setRemoteDescription(sdpObserver(generation) {
+            if (!isCurrent(generation) || pc !== peer) return@sdpObserver
             remoteSet = true
             flushIce()
             try {
-              peer.createAnswer(sdpObserver { answer ->
+              peer.createAnswer(sdpObserver(generation) { answer ->
+                if (!isCurrent(generation) || pc !== peer) return@sdpObserver
                 try {
-                  peer.setLocalDescription(sdpObserver {}, answer)
+                  peer.setLocalDescription(sdpObserver(generation) {}, answer)
                   signal(JSONObject().put("kind", "answer").put("session", session).put("sdp", answer.description))
                 } catch (_: Throwable) {
                 }
@@ -136,8 +170,10 @@ class CameraFeedRtc(
         "answer" -> {
           if (!offerer || o.optString("session") != session) return
           val peer = pc ?: return
+          val generation = peerGeneration
           val desc = SessionDescription(SessionDescription.Type.ANSWER, o.optString("sdp"))
-          peer.setRemoteDescription(sdpObserver {
+          peer.setRemoteDescription(sdpObserver(generation) {
+            if (!isCurrent(generation) || pc !== peer) return@sdpObserver
             remoteSet = true
             flushIce()
           }, desc)
@@ -178,12 +214,24 @@ class CameraFeedRtc(
     try { onSignal(o.toString()) } catch (_: Throwable) {}
   }
 
-  private fun attach(dc: DataChannel) {
+  private fun attach(dc: DataChannel, generation: Int) = synchronized(nativeLock) { attachLocked(dc, generation) }
+
+  private fun attachLocked(dc: DataChannel, generation: Int) {
+    if (!isCurrent(generation)) {
+      // A retired peer's channel arriving late: never install it over
+      // the new session's channel (issue 36).
+      try { dc.close() } catch (_: Throwable) {}
+      return
+    }
     channel = dc
     try {
       dc.registerObserver(object : DataChannel.Observer {
         override fun onBufferedAmountChange(previousAmount: Long) {}
         override fun onStateChange() {
+          // Only the CURRENT channel may move open/state: the old
+          // channel's async CLOSED set open=false and reported the
+          // new session closed (issue 36).
+          if (channel !== dc || !isCurrent(generation)) return
           try {
             val state = dc.state()
             open = state == DataChannel.State.OPEN
@@ -193,6 +241,7 @@ class CameraFeedRtc(
           }
         }
         override fun onMessage(buffer: DataChannel.Buffer) {
+          if (channel !== dc || !isCurrent(generation)) return
           try {
             val data = buffer.data
             val bytes = ByteArray(data.remaining())
@@ -215,10 +264,18 @@ class CameraFeedRtc(
    * recovers the picture, exactly like the LAN queue shedding.
    */
   fun sendRecord(record: ByteArray): Boolean {
-    val dc = channel ?: return false
-    if (!open || closed) return false
+    // Snapshot under the lock, send outside it: a keyframe is hundreds
+    // of KB in 16 KB chunks, and holding nativeLock through the whole
+    // send blocked signalling/close behind it — a tap-time ANR/crash
+    // shape on a weak phone (FAISAL, 2026-12-18).
+    val dc: DataChannel
+    val seq: Int
+    synchronized(nativeLock) {
+      dc = channel ?: return false
+      if (!open || closed) return false
+      seq = ++sendSeq
+    }
     return try {
-      val seq = ++sendSeq
       val count = maxOf(1, (record.size + CHUNK - 1) / CHUNK)
       for (i in 0 until count) {
         val from = i * CHUNK
@@ -274,33 +331,47 @@ class CameraFeedRtc(
     }
   }
 
-  fun bufferedAmount(): Long = try { channel?.bufferedAmount() ?: 0L } catch (_: Throwable) { 0L }
-
-  fun close() {
-    closed = true
-    open = false
-    try { channel?.unregisterObserver() } catch (_: Throwable) {}
-    try { channel?.close() } catch (_: Throwable) {}
-    channel = null
-    try { pc?.close() } catch (_: Throwable) {}
-    try { pc?.dispose() } catch (_: Throwable) {}
-    pc = null
+  fun bufferedAmount(): Long = synchronized(nativeLock) {
+    try { channel?.bufferedAmount() ?: 0L } catch (_: Throwable) { 0L }
   }
 
-  private fun sdpObserver(onSuccess: (SessionDescription) -> Unit): SdpObserver = object : SdpObserver {
+  fun close() {
+    // Capture under the lock, dispose outside it: dispose can wait on
+    // native callback threads, and those callbacks (onDataChannel ->
+    // attach) take nativeLock — disposing under the lock deadlocked
+    // the two and the app died on the tap (FAISAL, 2026-12-18).
+    val dc: DataChannel?
+    val peer: PeerConnection?
+    synchronized(nativeLock) {
+      closed = true
+      peerGeneration++
+      open = false
+      dc = channel
+      channel = null
+      peer = pc
+      pc = null
+    }
+    try { dc?.unregisterObserver() } catch (_: Throwable) {}
+    try { dc?.close() } catch (_: Throwable) {}
+    try { peer?.close() } catch (_: Throwable) {}
+    try { peer?.dispose() } catch (_: Throwable) {}
+  }
+
+  private fun sdpObserver(generation: Int, onSuccess: (SessionDescription) -> Unit): SdpObserver = object : SdpObserver {
     override fun onCreateSuccess(desc: SessionDescription?) {
-      if (desc != null) try { onSuccess(desc) } catch (_: Throwable) {}
+      if (desc != null && isCurrent(generation)) try { onSuccess(desc) } catch (_: Throwable) {}
     }
     override fun onSetSuccess() {}
     override fun onCreateFailure(error: String?) {
-      try { onState("failed", "Camera 2 internet link could not start on this phone") } catch (_: Throwable) {}
+      if (isCurrent(generation)) try { onState("failed", "Camera 2 internet link could not start on this phone") } catch (_: Throwable) {}
     }
     override fun onSetFailure(error: String?) {}
   }
 
-  private val observer = object : PeerConnection.Observer {
+  private fun peerObserver(generation: Int) = object : PeerConnection.Observer {
     override fun onSignalingChange(state: PeerConnection.SignalingState?) {}
     override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
+      if (!isCurrent(generation)) return
       try {
         when (state) {
           PeerConnection.IceConnectionState.CONNECTED,
@@ -316,7 +387,7 @@ class CameraFeedRtc(
     override fun onIceConnectionReceivingChange(receiving: Boolean) {}
     override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) {}
     override fun onIceCandidate(candidate: IceCandidate?) {
-      if (candidate == null) return
+      if (candidate == null || !isCurrent(generation)) return
       try {
         signal(
           JSONObject().put("kind", "ice").put("session", session).put(
@@ -334,7 +405,7 @@ class CameraFeedRtc(
     override fun onAddStream(stream: org.webrtc.MediaStream?) {}
     override fun onRemoveStream(stream: org.webrtc.MediaStream?) {}
     override fun onDataChannel(dc: DataChannel?) {
-      if (dc != null) attach(dc)
+      if (dc != null) attach(dc, generation)
     }
     override fun onRenegotiationNeeded() {}
     override fun onAddTrack(receiver: org.webrtc.RtpReceiver?, streams: Array<out org.webrtc.MediaStream>?) {}

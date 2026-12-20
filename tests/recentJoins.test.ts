@@ -31,7 +31,11 @@ describe('recent joins (pass 15D)', () => {
       ]),
     );
     const { loadRecentJoins } = await import('../src/team/recent');
-    await expect(loadRecentJoins()).resolves.toEqual([{ code: 'AAAAAA-ABCDEFGHJK', title: 'Good', at: now - 1000 }]);
+    // Issue 40: the 3-day-old row now survives (30-day rejoin window).
+    await expect(loadRecentJoins()).resolves.toEqual([
+      { code: 'AAAAAA-ABCDEFGHJK', title: 'Good', at: now - 1000 },
+      { code: 'CCCCCC-ABCDEFGHJK', title: 'Old', at: now - 3 * 24 * 3600_000 },
+    ]);
   });
 
   it('two joins remembered together both survive', async () => {

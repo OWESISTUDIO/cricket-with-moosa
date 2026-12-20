@@ -1,7 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useEffect, useRef, useState } from 'react';
 import { Modal, Pressable, ScrollView, View } from 'react-native';
-import { graphicsFor } from '@/camera/Graphics';
+import { graphicSlotsFor } from '@/camera/graphicSlots';
+import { ReplayBallPicker } from '@/camera/ReplayBallPicker';
 import { stateOf, type StoredMatch } from '@/store/matches';
 import { Text, TextInput } from '@/ui/Text';
 import { Toggle } from '@/ui/SettingsKit';
@@ -33,6 +34,7 @@ export function RemoteDesk({ helper, match, openSecond }: { helper: Helper; matc
   const [draft, edit] = useState<string|null>(null);
   const [report, setReport] = useState<CameraAdCatalog|null>(null);
   const [waiting, setWaiting] = useState(false);
+  const [ballPickerOpen, setBallPickerOpen] = useState(false);
   const [note, notify] = useState('');
   const pending = useRef(new Map<string, {request:CameraControl; until:number}>());
   const refresh = useRef<() => void>(() => {});
@@ -73,7 +75,7 @@ export function RemoteDesk({ helper, match, openSecond }: { helper: Helper; matc
     const key = request.replayAt || request.replayStopAt ? 'replay' : Object.keys(request)[0];
     const last = pending.current.get(key);
     if (last && JSON.stringify(last.request) === JSON.stringify(request)) return;
-    if (request.replayAt && last?.request.replayAt) return;
+    if (request.replayAt && last?.request.replayAt) { notify('Replay pehle hi bheja ja raha hai — ek lamha ruken.'); return; }
     const epoch = generation.current;
     const item = {request, until:Date.now()+12000};
     pending.current.set(key,item);
@@ -88,7 +90,13 @@ export function RemoteDesk({ helper, match, openSecond }: { helper: Helper; matc
     }
     refresh.current();
   };
-  const graphics = [{id:'card',label:'Scorecard'},...graphicsFor(stateOf(match)).filter(g=>g.id!=='card')];
+  // Fixed slots (FAISAL, 2026-12-18): same buttons, same places after
+  // every ball/wicket/over on the joining scorer's phone and web —
+  // unavailable graphics stay dimmed in place, never vanish.
+  // Points table (issue 22): availability is the camera's catalog truth,
+  // falling back to the match's tournament link for an older camera.
+  const tableAvailable = cam?.pointsTable ?? !!match.tournament;
+  const graphics = graphicSlotsFor(stateOf(match), { tableAvailable });
   const active = cam?.ads.find(a=>a.id===cam.active);
   const chosen = cam?.ads.find(a=>a.id===selection);
   const replay = cam?.replayFeedback==='playing'||cam?.replayFeedback==='preparing';
@@ -124,14 +132,27 @@ export function RemoteDesk({ helper, match, openSecond }: { helper: Helper; matc
   return <View style={{gap:6}}>
     <View style={{backgroundColor:'white',padding:8,borderRadius:18,gap:4}}>
       {status}
-      {message}
       <View style={{...row,alignItems:'stretch'}}>
-        {graphics.map(g=><GraphicTile dense key={g.id} active={g.id===cam?.graphic} label={g.label==='Batsman profile'?'Profile':g.label}
-          onPress={()=>void send({graphic:g.id===cam?.graphic?null:g.id})}/>)}
+        {graphics.map(g=><GraphicTile dense key={g.slot} disabled={!g.available} active={g.id===cam?.graphic} label={g.id==='card'?'Scorecard':g.label==='Batsman profile'?'Profile':g.label}
+          onPress={()=>void send({graphic:g.id===cam?.graphic?null:g.id})}
+          onLongPress={()=>void send({graphic:g.id,graphicSeconds: 10})}/>)}
         <GraphicTile dense label="Break" active={!!cam?.breakSlate} onPress={()=>void send({breakSlate:!cam?.breakSlate})}/>
         <GraphicTile dense label="Replay" active={replay} onPress={()=>void send({replayAt:Date.now()})}/>
         <GraphicTile dense label="Hide replay" active={false} onPress={()=>void send({replayStopAt:Date.now()})}/>
+        <GraphicTile dense label="Replay ball" active={ballPickerOpen} onPress={()=>setBallPickerOpen((v)=>!v)}/>
       </View>
+      <Text style={{color:c.muted,fontSize:11}}>Tap to show, tap again to hide. Hold a graphic to show it for 10 seconds. Replay ball se purani ball ka replay chunen.</Text>
+      {ballPickerOpen ? (
+        <ReplayBallPicker
+          match={match}
+          state={stateOf(match)}
+          onPick={(eventIndex)=>{ setBallPickerOpen(false); void send({replayAt:Date.now(), replayBall:eventIndex}); }}
+          onClose={()=>setBallPickerOpen(false)}
+        />
+      ) : null}
+      {/* Message below the buttons: above them it pushed every button
+          down when it appeared and let them jump up when cleared. */}
+      {message}
     </View>
     <View style={row}>
       {(Object.keys(tools) as Tool[]).map(key=><Pressable key={key} accessibilityRole="button"

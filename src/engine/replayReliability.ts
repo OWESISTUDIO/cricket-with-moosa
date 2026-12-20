@@ -22,6 +22,14 @@ export interface RetryOptions {
   timeoutMs?: number;
   /** Return false to stop retrying this error (a permanent refusal). */
   shouldRetry?: (error: unknown, attempt: number) => boolean;
+  /**
+   * Issue 37: a timeout does not cancel the underlying work (a native
+   * highlights cut keeps muxing). Retrying at once ran several cuts
+   * in parallel on a weak phone and left partial files. With this,
+   * the retry waits for the timed-out attempt to actually settle
+   * first — never two cuts at once.
+   */
+  waitForTimedOutAttempt?: boolean;
   /** Injectable for tests. */
   sleep?: (ms: number) => Promise<void>;
 }
@@ -75,9 +83,16 @@ export async function withRetries<T>(fn: (attempt: number) => Promise<T>, opts: 
   const sleep = opts.sleep ?? realSleep;
   let last: unknown;
   for (let attempt = 1; attempt <= attempts; attempt++) {
+    let pending: Promise<T> | undefined;
     try {
-      return await withTimeout(fn(attempt), opts.timeoutMs ?? 0);
+      pending = fn(attempt);
+      return await withTimeout(pending, opts.timeoutMs ?? 0);
     } catch (e) {
+      if (opts.waitForTimedOutAttempt && e instanceof AttemptTimeoutError && pending) {
+        // The timed-out work is still running underneath: let it
+        // settle (its result is discarded) before any retry starts.
+        await pending.catch(() => undefined);
+      }
       last = e;
       if (attempt >= attempts || (opts.shouldRetry && !opts.shouldRetry(e, attempt))) throw e;
       const delay = delays[Math.min(attempt - 1, delays.length - 1)];

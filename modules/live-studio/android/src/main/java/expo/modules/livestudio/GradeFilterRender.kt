@@ -92,6 +92,14 @@ class GradeFilterRender : BaseFilterRender() {
     // the previous surface judged the lens before any new sample.
     blankSamples = 0
     blankWhite = false
+    // Same rule for the frozen-picture hash: a hash from the old
+    // surface must never judge the new one.
+    pictureHash = 0L
+    pictureHashAt = 0L
+    pictureChangedAt = 0L
+    pictureDetailed = false
+    hashCountdown = 0
+    lastSampleAt = 0L
     // Not 0: the first sample reads the framebuffer BEFORE this
     // picture's first frame lands in it — the previous surface's
     // white counted toward this lens's blank verdict.
@@ -137,7 +145,43 @@ class GradeFilterRender : BaseFilterRender() {
    *  Sampling the actual pixels is the only honest evidence. */
   @Volatile var blankWhite = false
     private set
+
+  /** Frozen-picture evidence for the stream watchdog (FAISAL,
+   *  2026-12-18: YouTube duration kept advancing over one standing
+   *  frame). A camera that stops delivering frames does NOT stop
+   *  the GL chain or the encoder: the same texture is drawn and
+   *  encoded at full rate, sent-frame counters keep rising, and
+   *  every counter-based watchdog reads health over a frozen
+   *  picture. The sampled pixels are the only honest evidence —
+   *  the same lesson blankWhite already taught. [pictureHash] is
+   *  an exact hash of the five sampled patches; a live camera,
+   *  even on a still scene, never repeats 1,280 sampled pixels
+   *  byte-for-byte (sensor noise), while a frozen texture does,
+   *  every sample. [pictureChangedAt] is when the hash last
+   *  differed; [pictureHashAt] when it was last sampled (stale =
+   *  the GL chain itself stopped drawing). [pictureDetailed] is
+   *  false for a uniform picture (lens covered, frame clipped to
+   *  black/white): identical samples there prove nothing, so the
+   *  watchdog must not judge by them. */
+  @Volatile var pictureHash = 0L
+    private set
+  @Volatile var pictureHashAt = 0L
+    private set
+  @Volatile var pictureChangedAt = 0L
+    private set
+  @Volatile var pictureDetailed = false
+    private set
+  private var hashCountdown = 0
   private var sampleCountdown = 20
+  /** When pixels were last sampled (GL thread only). Sampling was
+   *  frame-count driven (every 20 draws, hash every 80): on a weak
+   *  phone whose GL chain crawls at a few fps the hash landed every
+   *  ~16 s, older than the watchdog's freshness gate, so the frozen
+   *  check went blind exactly under load (issue 30). The wall clock
+   *  now also makes a sample/hash due, so evidence stays ~1 s fresh
+   *  however slow the chain draws; on a fast phone the countdowns
+   *  still fire first and the readback cost is unchanged. */
+  private var lastSampleAt = 0L
   private var blankSamples = 0
   private val sampleBuffer = ByteBuffer.allocateDirect(16 * 16 * 4).order(ByteOrder.nativeOrder())
   private val viewport = IntArray(4)
@@ -154,6 +198,19 @@ class GradeFilterRender : BaseFilterRender() {
         blankWhite = false
         return
       }
+      val nowMs = System.currentTimeMillis()
+      lastSampleAt = nowMs
+      // The frozen-picture hash rides this sampling about once a
+      // second (every 4th sample, or by the wall clock when draws
+      // crawl — see lastSampleAt): it needs all five patches read,
+      // where the blank verdict below may break out on the first
+      // non-blank one. Between hash samples the readback cost is
+      // exactly what it was.
+      val hashDue = --hashCountdown <= 0 || pictureHashAt == 0L ||
+        nowMs - pictureHashAt >= 1_000
+      if (hashDue) hashCountdown = 4
+      var hash = -3750763034362895579L // FNV-1a 64 offset basis
+      var detailed = false
       // Five patches (centre + quadrant centres), ALL uniform
       // near-white before it counts: a dead lens whites the whole
       // frame, but a bright sky or white sightscreen filling only
@@ -188,16 +245,43 @@ class GradeFilterRender : BaseFilterRender() {
         // scene clipped to exact neutral 255 in every patch is
         // still indistinguishable from the dead texture.
         val spread = maxOf(rSum, gSum, bSum) / n - minOf(rSum, gSum, bSum) / n
-        if (!(mean > 250.0 && std < 2.5 && spread <= 4.0)) { allBlank = false; break }
+        if (hashDue) {
+          // Detail = real picture content in the patch. A uniform
+          // patch (covered lens, clipped sky) repeats byte-for-byte
+          // on a healthy camera, so it cannot evidence a freeze.
+          if (std > 4.0) detailed = true
+          var j = 0
+          while (j < 16 * 16 * 4) {
+            hash = (hash xor (sampleBuffer.get(j).toLong() and 0xFF)) * 1099511628211L
+            j++
+          }
+        }
+        if (!(mean > 250.0 && std < 2.5 && spread <= 4.0)) {
+          allBlank = false
+          // The blank verdict is settled; only a due hash still
+          // needs the remaining patches.
+          if (!hashDue) break
+        }
       }
       if (allBlank) blankSamples++ else blankSamples = 0
       blankWhite = blankSamples >= 3
+      if (hashDue) {
+        val now = nowMs
+        if (hash != pictureHash) {
+          pictureHash = hash
+          pictureChangedAt = now
+        }
+        pictureHashAt = now
+        pictureDetailed = detailed
+      }
     } catch (_: Exception) { /* sampling must never break the picture */ }
   }
 
   override fun drawFilter() {
     framesDrawn++
-    if (--sampleCountdown <= 0) { sampleCountdown = 20; sampleBlank() }
+    if (--sampleCountdown <= 0 ||
+      (lastSampleAt > 0 && System.currentTimeMillis() - lastSampleAt >= 1_000)
+    ) { sampleCountdown = 20; sampleBlank() }
     GLES20.glUseProgram(program)
 
     squareVertex.position(SQUARE_VERTEX_DATA_POS_OFFSET)
@@ -248,6 +332,11 @@ class GradeFilterRender : BaseFilterRender() {
     initContext = null
     blankSamples = 0
     blankWhite = false
+    pictureHash = 0L
+    pictureHashAt = 0L
+    pictureChangedAt = 0L
+    pictureDetailed = false
+    lastSampleAt = 0L
   }
 
   private fun isNeutral(): Boolean =

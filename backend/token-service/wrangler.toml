@@ -1,0 +1,19 @@
+name = "cwm-token-service"
+main = "worker.ts"
+compatibility_date = "2026-12-10"
+workers_dev = true
+
+# Public IDs only. Secrets via `wrangler secret put`:
+# META_APP_SECRET, GOOGLE_CLIENT_SECRET, TOKEN_ENCRYPTION_KEY (base64 32 bytes)
+[vars]
+META_APP_ID = "1442839851358172"
+META_GRAPH_VERSION = "v22.0"
+GOOGLE_WEB_CLIENT_ID = "849339393601-mn5tnddav0nv87t368vm01tv78i51v76.apps.googleusercontent.com"
+
+[[durable_objects.bindings]]
+name = "VAULT"
+class_name = "TokenVault"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["TokenVault"]

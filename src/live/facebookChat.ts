@@ -51,6 +51,13 @@ export const FB_WAITING_POLL_MS = 15_000;
 export const FB_RATE_POLL_MS = 60_000;
 /** After a plain failure (network, permission, sign-in), retry on this slower beat. */
 export const FB_RETRY_POLL_MS = 30_000;
+/**
+ * Sign-in/permission/blocked cannot heal by polling — only reconnecting
+ * Facebook fixes them, and a fresh token restarts the poller at once. Ask
+ * rarely instead of demanding sign-in again and again through an innings
+ * while the live itself runs fine (FAISAL, 2026-12-18).
+ */
+export const FB_AUTH_POLL_MS = 5 * 60_000;
 
 const isRecord = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
 
@@ -135,7 +142,7 @@ export function classifyFbChatError(status: number, code: number): FbChatErrorKi
 export function fbChatErrorText(kind: FbChatErrorKind, apiMessage?: string): string {
   switch (kind) {
     case 'auth':
-      return 'Facebook sign-in has expired. Reconnect Facebook in Settings, then turn chat off and on.';
+      return 'Facebook sign-in expire ho gaya hai — live chal raha hai, sirf comments band hain. Live setup mein Facebook reconnect kar len, comments khud wapis aa jayenge.';
     case 'permission':
       return 'Facebook did not allow reading comments. Reconnect Facebook and allow everything — comment access needs the Page permissions.';
     case 'rate':
@@ -201,6 +208,9 @@ export class FacebookChat {
   private liveId: string | null;
   private videoId: string | null = null;
   private otherStreak = 0;
+  /** Comments have flowed at least once: one transient poll failure must not flash an error. */
+  private confirmedLive = false;
+  private transientStreak = 0;
   private pollsSinceStatus = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private running = false;
@@ -257,6 +267,26 @@ export class FacebookChat {
     this.timer = setTimeout(() => void this.run(), delay);
   }
 
+  /**
+   * Same rule as YouTube chat (FAISAL, 2026-12-19: comments, then an error,
+   * then comments again): once comments have flowed, the first two
+   * consecutive transient failures keep the panel Live with no error line
+   * and retry soon; only a persistent failure is shown. The owner-side
+   * relay snapshot carries this same status, so the joined camera phone
+   * gets the identical behaviour with no second rule.
+   */
+  private transientFailure(notice: string, delay: number, status: FbChatStatus = 'error', retryCapMs = FB_WAITING_POLL_MS): number {
+    if (this.confirmedLive) {
+      this.transientStreak += 1;
+      if (this.transientStreak <= 2) {
+        this.setStatus('live', null);
+        return Math.min(delay, retryCapMs);
+      }
+    }
+    this.setStatus(status, notice);
+    return delay;
+  }
+
   private waiting(detail: string): number {
     this.setStatus('waiting', detail);
     return FB_WAITING_POLL_MS;
@@ -273,7 +303,7 @@ export class FacebookChat {
     const target = this.deps.target;
     if (isFbTargetExpired(target)) {
       this.setStatus('error', fbChatErrorText('auth'));
-      return FB_RETRY_POLL_MS;
+      return FB_AUTH_POLL_MS;
     }
     try {
       if (!this.liveId) {
@@ -315,6 +345,8 @@ export class FacebookChat {
       }
       // A successful read means comments are open, even when nobody has written yet.
       this.otherStreak = 0;
+      this.confirmedLive = true;
+      this.transientStreak = 0;
       this.pollsSinceStatus += 1;
       // Comments arriving with every author hidden means Facebook is not
       // giving names (pages_read_user_content missing from the Meta login
@@ -335,19 +367,33 @@ export class FacebookChat {
         const kind = classifyFbChatError(e.status, e.code);
         switch (kind) {
           case 'rate':
-            this.setStatus(this.status === 'live' ? 'live' : 'error', fbChatErrorText('rate'));
-            return FB_RATE_POLL_MS;
+            return this.confirmedLive && this.transientStreak < 2
+              ? this.transientFailure(fbChatErrorText('rate'), FB_RATE_POLL_MS, 'live', FB_RATE_POLL_MS)
+              : (this.setStatus(this.status === 'live' ? 'live' : 'error', fbChatErrorText('rate')), FB_RATE_POLL_MS);
           case 'not-found':
+            // After comments have flowed this can be a momentary Graph
+            // inconsistency: keep the ids and stay Live for two tries.
+            if (this.confirmedLive && this.transientStreak < 2) {
+              return this.transientFailure(fbChatErrorText('not-found'), FB_WAITING_POLL_MS, 'waiting');
+            }
             // The ids we hold no longer resolve (live deleted, wrong Page): forget
             // them and look again, saying so instead of spinning on "Starting…".
+            this.confirmedLive = false;
+            this.transientStreak = 0;
             this.liveId = this.deps.liveId || null;
             this.videoId = null;
             return this.waiting(fbChatErrorText('not-found'));
           case 'auth':
           case 'permission':
           case 'blocked':
+            // A genuine expiry/permission problem still shows (second
+            // consecutive failure, then the rare retry); a single
+            // transient Graph refusal no longer flashes over live comments.
+            if (this.confirmedLive && this.transientStreak < 1) {
+              return this.transientFailure(fbChatErrorText(kind), FB_WAITING_POLL_MS);
+            }
             this.setStatus('error', fbChatErrorText(kind));
-            return FB_RETRY_POLL_MS;
+            return FB_AUTH_POLL_MS;
           default: {
             const detail = `Facebook error ${String(e.status)}${e.code ? ` (${String(e.code)})` : ''}${e.message ? `: ${e.message}` : ''}`;
             this.otherStreak += 1;
@@ -358,13 +404,11 @@ export class FacebookChat {
               this.setStatus('error', `${fbChatErrorText('other', detail)} Checking the live again…`);
               return FB_WAITING_POLL_MS;
             }
-            this.setStatus('error', fbChatErrorText('other', detail));
-            return FB_RETRY_POLL_MS;
+            return this.transientFailure(fbChatErrorText('other', detail), FB_RETRY_POLL_MS);
           }
         }
       }
-      this.setStatus('error', 'Could not reach Facebook. Chat will keep trying.');
-      return FB_RETRY_POLL_MS;
+      return this.transientFailure('Could not reach Facebook. Chat will keep trying.', FB_RETRY_POLL_MS);
     }
   }
 
@@ -438,17 +482,22 @@ export function useFacebookChat(opts: { enabled: boolean; target: FbTarget | nul
     setSending(false);
   }
 
-  // The poller is keyed by Page/profile id + live id, not by the target object:
-  // the camera screen reloads the saved targets (fresh objects, same token)
-  // when streaming toggles, and restarting on identity wiped the shown
-  // comments and the own-reply marks mid-live. A genuine reconnect while the
-  // panel is open is picked up by turning chat off and on — which is exactly
-  // what the expired-sign-in notice already tells the operator to do.
+  // The poller is keyed by Page/profile id + live id + token fingerprint, not
+  // by the target object: the camera screen reloads the saved targets (fresh
+  // objects, same token) when streaming toggles, and restarting on identity
+  // wiped the shown comments mid-live. But a genuine reconnect mid-innings
+  // (the sign-in expired, the scorer reconnected in Live setup) MUST restart
+  // the poller with the fresh token at once — before, it kept serving the
+  // expired token's error until chat was toggled off and on, so sign-in was
+  // demanded again and again while the live ran fine (FAISAL, 2026-12-18).
+  // The reset key above excludes the token, so shown comments survive.
   const targetRef = useRef<FbTarget | null>(target);
   useEffect(() => {
     targetRef.current = target;
   });
   const targetId = target?.id ?? null;
+  let tokenFingerprint = 0;
+  if (target) for (let i = 0; i < target.token.length; i++) tokenFingerprint = (tokenFingerprint * 31 + target.token.charCodeAt(i)) | 0;
   useEffect(() => {
     const t = targetRef.current;
     if (!enabled || !t || t.id !== targetId) return;
@@ -467,7 +516,7 @@ export function useFacebookChat(opts: { enabled: boolean; target: FbTarget | nul
       c.stop();
       chatRef.current = null;
     };
-  }, [enabled, targetId, liveId]);
+  }, [enabled, targetId, liveId, tokenFingerprint]);
 
   const send = useCallback(async (text: string): Promise<string | null> => {
     const c = chatRef.current;
@@ -537,6 +586,8 @@ export function useRelayedFacebookChat(opts: { enabled: boolean; transport: FbCh
   const [notice, setNotice] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const epochRef = useRef<number>(0);
+  const confirmedLiveRef = useRef(false);
+  const transportFailureStreakRef = useRef(0);
   const transportRef = useRef<FbChatRelayTransport | null>(transport);
   useEffect(() => {
     transportRef.current = transport;
@@ -559,6 +610,8 @@ export function useRelayedFacebookChat(opts: { enabled: boolean; transport: FbCh
   }
 
   useEffect(() => {
+    confirmedLiveRef.current = false;
+    transportFailureStreakRef.current = 0;
     if (!enabled || !transport) return;
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -575,12 +628,24 @@ export function useRelayedFacebookChat(opts: { enabled: boolean; transport: FbCh
         if (snap.epoch && epochRef.current && snap.epoch !== epochRef.current) setMessages([...snap.messages]);
         else setMessages((prev) => mergeFbMessages(prev, snap.messages));
         if (snap.epoch) epochRef.current = snap.epoch;
+        if (snap.status === 'live') {
+          confirmedLiveRef.current = true;
+          transportFailureStreakRef.current = 0;
+        }
         setStatus(snap.status);
         setNotice(snap.notice);
         delay = relayPollDelay(snap.status, true);
       } else {
-        setStatus((prev) => (prev === 'live' ? 'live' : 'error'));
-        setNotice(answer.problem);
+        // Joined camera: a momentary owner/MQTT miss must not flash an
+        // error over comments that were flowing (same rule as local).
+        transportFailureStreakRef.current += 1;
+        if (confirmedLiveRef.current && transportFailureStreakRef.current <= 2) {
+          setStatus('live');
+          setNotice(null);
+        } else {
+          setStatus((prev) => (prev === 'live' ? 'live' : 'error'));
+          setNotice(answer.problem);
+        }
         delay = relayPollDelay('error', false);
       }
       if (alive && delay > 0) timer = setTimeout(() => void poll(), delay);

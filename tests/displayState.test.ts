@@ -11,6 +11,12 @@ const camera: CameraAdCatalog = {
 };
 
 describe('Remote scorer display state',()=>{
+  it('keeps the mirror flag through encryption and rejects stale confirmations', () => {
+    const report = openCameraAds(keys, lockCameraAds(keys, { ...camera, mirroring: true }, new Uint8Array(24)));
+    expect(report?.mirroring).toBe(true);
+    expect(applied(report!, { graphic: 'profileNS' })).toBe(false);
+    expect(applied(report!, { replayAt: 1 })).toBe(false);
+  });
   it('routes signed show and hide through a simulated owner, returning only the camera state',()=>{
     const gate = new CommandGate(keys);
     let previous;

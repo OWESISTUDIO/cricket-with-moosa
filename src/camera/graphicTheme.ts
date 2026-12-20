@@ -123,19 +123,19 @@ function inkForStops(stops: string[]): string {
 }
 
 const SERIF: Layout[] = ['editorial', 'artdeco'];
-const MONO: Layout[] = ['led', 'hud', 'cyberpunk', 'neonline', 'retrofuture'];
+const MONO: Layout[] = ['led', 'hud', 'neonline'];
 const ITALIC: Layout[] = ['angled', 'versus', 'synthwave', 'vaporwave', 'retrobroadcast', 'modernbroadcast', 'arrow'];
 const DOTS: Layout[] = ['led', 'hud', 'memphis'];
-const STRIPES: Layout[] = ['angled', 'versus', 'maximal', 'anglesteps', 'flat3d', 'isometric', 'blocks'];
-const GRID: Layout[] = ['cyberpunk', 'glassneon', 'neonline', 'synthwave'];
-const RULE: Layout[] = ['editorial', 'artdeco', 'swiss', 'neobrutal', 'brutal'];
+const STRIPES: Layout[] = ['angled', 'versus', 'maximal', 'flat3d', 'isometric', 'blocks'];
+const GRID: Layout[] = ['glassneon', 'neonline', 'synthwave'];
+const RULE: Layout[] = ['editorial', 'artdeco', 'neobrutal', 'brutal'];
 const SPECTRUM: Layout[] = ['holographic', 'y2k', 'vaporwave', 'liquid', 'glassneon'];
 const HARD_SHADOW: Layout[] = ['brutal', 'neobrutal', 'memphis', 'flat3d'];
-const FRAMED: Layout[] = ['brutal', 'neobrutal', 'memphis', 'swiss', 'editorial', 'artdeco'];
+const FRAMED: Layout[] = ['brutal', 'neobrutal', 'memphis', 'editorial', 'artdeco'];
 
 function radiusFor(layout: Layout, shape: 'pill' | 'sharp' | 'soft'): number {
-  if (['brutal', 'neobrutal', 'swiss', 'editorial', 'artdeco', 'led', 'hud', 'cyberpunk'].includes(layout)) return 6;
-  if (['clay', 'neumorph', 'bento', 'liquid', 'organic', 'minimal'].includes(layout)) return 30;
+  if (['brutal', 'neobrutal', 'editorial', 'artdeco', 'led', 'hud'].includes(layout)) return 6;
+  if (['neumorph', 'bento', 'liquid', 'organic'].includes(layout)) return 30;
   if (shape === 'pill') return 28;
   if (shape === 'sharp') return 10;
   return 20;
@@ -202,7 +202,7 @@ export function graphicTheme(designId: string | undefined): GraphicTheme {
     hardShadow: HARD_SHADOW.includes(layout),
     font: SERIF.includes(layout) ? 'serif' : MONO.includes(layout) ? 'mono' : 'condensed',
     italic: ITALIC.includes(layout),
-    titleTracking: layout === 'artdeco' || layout === 'editorial' ? 2.5 : layout === 'swiss' ? 0.5 : 1,
+    titleTracking: layout === 'artdeco' || layout === 'editorial' ? 2.5 : 1,
     texture: DOTS.includes(layout) ? 'dots' : STRIPES.includes(layout) ? 'stripes' : GRID.includes(layout) ? 'grid' : RULE.includes(layout) ? 'rule' : 'sheen',
     darkHeader,
     accent: pal.accent.toUpperCase(),

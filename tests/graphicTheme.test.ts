@@ -87,8 +87,8 @@ describe('stream graphics follow the selected scorecard design (item 6)', () => 
     expect(graphicTheme('futuristic-hud').font).toBe('mono');
     expect(graphicTheme('synthwave').italic).toBe(true);
     expect(graphicTheme('brutalism')).toMatchObject({ hardShadow: true, borderWidth: 3, radius: 6 });
-    expect(graphicTheme('clay').radius).toBe(30);
-    expect(graphicTheme('swiss')).toMatchObject({ radius: 6, texture: 'rule' });
+    expect(graphicTheme('neumorphism').radius).toBe(30);
+    expect(graphicTheme('neobrutalism')).toMatchObject({ radius: 6, texture: 'rule' });
     // Iridescent families get the spectrum pinstripe (four / accent / six).
     const holo = DESIGNS.find((d) => d.id === 'holographic');
     expect(graphicTheme('holographic').pinstripe).toEqual([

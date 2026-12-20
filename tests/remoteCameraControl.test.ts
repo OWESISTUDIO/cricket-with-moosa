@@ -179,8 +179,9 @@ describe('wiring (host/link/studio cannot be imported in tests)', () => {
 
   it('the scorer panel reverts its optimistic ON AIR row on a refusal', () => {
     const panel = read('src/team/BroadcastControls.tsx');
-    expect(panel).toContain('dispatch({ graphic: next }, () => setGraphic(graphic));');
-    expect(panel).toContain('{ replayAt: now },');
+    expect(panel).toContain('seconds ? { graphic: next, graphicSeconds: 10 } : { graphic: next }');
+    expect(panel).toContain('() => setGraphic(graphic)');
+    expect(panel).toContain('dispatch({ replayAt: now, ...(replayBall != null ? { replayBall } : {}) },'); // issue 34 shared send
   });
 });
 
@@ -322,6 +323,6 @@ describe('replay pass 12D: camera roles, retained commands, transport race', () 
     // A superseded prepare ends its broadcast instead of ordering it live.
     expect(host).toContain('await Promise.allSettled(p.sessions.map((session) => session.end()));');
     const matches = readFileSync(join(__dirname, '..', 'src/store/matches.ts'), 'utf8');
-    expect(matches).toContain('if (videosBlocked(m, !!stateOf(m).result)) return false;');
+    expect(matches).toContain("if (videosBlocked(m, !!stateOf(m).result)) return 'blocked';"); // issue 38 result type
   });
 });

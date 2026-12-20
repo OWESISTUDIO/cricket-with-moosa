@@ -79,8 +79,8 @@ function record(draw: (ctx: never) => void): Op[] {
  * measured-box lane (app picture / RN bar) is held inside its box.
  */
 describe('every design: 50/100 truck + duck fit the board (canvas painter)', () => {
-  it('all 65 designs audited', () => {
-    expect(DESIGNS.length).toBe(65);
+  it('all 55 designs audited', () => {
+    expect(DESIGNS.length).toBe(55);
   });
   const fit = painterBarFitScale(1);
   for (const d of DESIGNS) {

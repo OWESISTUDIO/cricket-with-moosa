@@ -207,7 +207,7 @@ describe('a settings change cannot restart the preview under a recording piece (
     expect(view).toContain('if (camera.isStreaming || camera.isRecording || startInFlight.get()) {\n      previewRestartDeferred = true');
     // Applied once recording/live truly ends, never into a successor piece.
     expect(view).toContain('!(recordOn && (recordOnly || wantLive))');
-    expect(view).toContain('if (previewRestartDeferred && !released && !try { camera.isRecording } catch (_: Exception) { true }) try { restartPreview() } catch (_: Exception) {}'); // 37A: getter + restart guarded
+    expect(view).toContain('if (previewRestartDeferred && !released && !surfaceTeardownInFlight && !try { camera.isRecording } catch (_: Exception) { true }) try { restartPreview() } catch (_: Exception) {}'); // 37A: getter + restart guarded
     // The next piece prepares at the new orientation without a preview
     // restart, so prepare() re-pairs the tap flag with the encoder rotation.
     expect(view).toContain('tapFilter?.portraitFrame = upright');
