@@ -5,15 +5,20 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Linking, Platform } from 'react-native';
 
 /**
- * This build's number and version, read from the app config (app.json) — the single source of
- * truth. Never hardcode them here: a stale copy once told v1.0.21 users that v1.0.21 was a new
- * update, forever (the update loop bug).
+ * This build's number and version. Never hardcode them here: a stale copy once told v1.0.21
+ * users that v1.0.21 was a new update, forever (the update loop bug).
+ *
+ * The build number is the LARGER of the app config (app.json versionCode) and the installed
+ * APK's own versionCode (nativeBuildVersion, from android/app/build.gradle). The two drifted
+ * once — app.json said 54 while the shipped 1.0.55 APK was build 55 — and trusting app.json
+ * alone would have told every 1.0.55 user to "update" to 1.0.55 the moment version.json was
+ * published. Taking the max means a stale copy on either side can only suppress a prompt,
+ * never invent one. (tests/update.test.ts also pins app.json and gradle to the same numbers.)
  */
 const expoConfig = Constants.expoConfig;
-export const APP_BUILD: number =
-  typeof expoConfig?.android?.versionCode === 'number'
-    ? expoConfig.android.versionCode
-    : Number(Constants.nativeBuildVersion ?? 0) || 0;
+const configBuild = typeof expoConfig?.android?.versionCode === 'number' ? expoConfig.android.versionCode : 0;
+const nativeBuild = Number(Constants.nativeBuildVersion ?? 0) || 0;
+export const APP_BUILD: number = Math.max(configBuild, nativeBuild);
 export const APP_VERSION: string = expoConfig?.version ?? Constants.nativeAppVersion ?? '';
 
 const VERSION_URL = 'https://owesistudio.github.io/cricket-live/version.json';
@@ -40,14 +45,41 @@ function normalizeHash(value: unknown): string | null {
   return /^[0-9a-f]{64}$/.test(hash) ? hash : null;
 }
 
+/** "1.0.55" -> [1, 0, 55]; null when the string is not a dotted number version. */
+function parseVersion(value: unknown): number[] | null {
+  if (typeof value !== 'string' || !/^\d+(\.\d+)*$/.test(value.trim())) return null;
+  return value.trim().split('.').map(Number);
+}
+
+/** True when version `a` is the same as or older than version `b` (both dotted numbers). */
+function versionNotNewer(a: number[], b: number[]): boolean {
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const d = (a[i] ?? 0) - (b[i] ?? 0);
+    if (d !== 0) return d < 0;
+  }
+  return true;
+}
+
 /**
  * Parse one version.json payload into an update, or null when it lists nothing newer than
  * this build (or is malformed). Pure — unit-tested in tests/update.test.ts.
+ *
+ * Never prompts for the installed release itself: a remote build at or below the installed
+ * build is rejected, and so is a remote version at or below the installed version even if
+ * its build number is higher (a re-published or mis-numbered version.json must not send
+ * users "updating" to the version already on their phone).
  */
-export function parseUpdateInfo(v: unknown, currentBuild: number = APP_BUILD): UpdateInfo | null {
+export function parseUpdateInfo(
+  v: unknown,
+  currentBuild: number = APP_BUILD,
+  currentVersion: string = APP_VERSION,
+): UpdateInfo | null {
   if (!v || typeof v !== 'object') return null;
   const r = v as Partial<UpdateInfo> & { hash?: unknown; sha256?: unknown };
   if (typeof r.build !== 'number' || r.build <= currentBuild) return null;
+  const remoteVersion = parseVersion(r.version);
+  const installedVersion = parseVersion(currentVersion);
+  if (remoteVersion && installedVersion && versionNotNewer(remoteVersion, installedVersion)) return null;
   if (typeof r.url !== 'string' || !r.url.startsWith('https://')) return null;
   const info: UpdateInfo = {
     build: r.build,

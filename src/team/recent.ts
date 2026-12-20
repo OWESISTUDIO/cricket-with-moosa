@@ -11,7 +11,8 @@ export interface RecentJoin {
 }
 
 const KEY = 'cwm:recentJoins';
-const KEEP_MS = 2 * 24 * 3600_000;
+// Issue 40: rejoin row 2 din mein gayab ho jati thi; match 30 din tak rejoin ho sakta hai.
+const KEEP_MS = 30 * 24 * 3600_000;
 
 export async function loadRecentJoins(): Promise<RecentJoin[]> {
   try {

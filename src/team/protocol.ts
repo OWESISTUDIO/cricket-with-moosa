@@ -61,6 +61,19 @@ export function teamKeys(liveCode: string, secret: string): TeamKeys {
   return { mac: k.slice(0, 32), box: k.slice(32) };
 }
 
+/**
+ * The key both camera phones use to authenticate the Camera 2 LAN feed
+ * (issue 12): Camera 1 challenges, Camera 2 answers HMAC-SHA256 under this
+ * key, so a stranger on the same WiFi/hotspot can neither inject a fake
+ * picture nor hold the feed slot. Derived from the join secret like the
+ * WebRTC signalling lock, but domain-separated from the command MAC key —
+ * a LAN capture of the proof must never hand over MQTT signing.
+ */
+export function feedAuthKey(liveCode: string, secret: string): string {
+  const { mac } = teamKeys(liveCode, secret);
+  return bytesToHex(hmac(sha256, mac, utf8ToBytes('cricketwithmoosa:feed-auth:v1')));
+}
+
 export const topics = (liveCode: string) => {
   const base = `cricketwithmoosa/v1/${canonicalCode(liveCode)}`;
   return { cmd: `${base}/cmd`, ack: `${base}/ack`, cam: `${base}/cam`, signal: `${base}/cam2-signal` };
@@ -77,7 +90,7 @@ export type CommandBody =
   | { op: 'ads'; payload: string }
   | { op: 'camera-catalog' }
   | { op: 'camera-control'; control: CameraControl; requestId?: string }
-  | { op: 'speed'; speedKmh: number; confidence: 'high' | 'medium' | 'low'; at: number }
+  | { op: 'speed'; speedKmh: number; confidence: 'high' | 'medium' | 'low'; at: number; ballIndex?: number; ballKey?: string }
   /**
    * Facebook chat on a joined camera phone, relayed through the owner (see
    * FbChatRelaySnapshot below): the camera asks for the latest comments, or
@@ -123,26 +136,46 @@ export class CommandGate {
   constructor(private readonly keys: TeamKeys) {}
 
   check(raw: unknown, now = Date.now()): Command | null {
+    return this.checkDetailed(raw, now).command;
+  }
+
+  /**
+   * Issue 43: a phone clock more than 2 minutes off made every signed
+   * command vanish silently — the joining scorer only ever saw
+   * "owner not answering". Signature is verified FIRST; only a
+   * genuinely signed command earns the clock explanation (unsigned
+   * junk still gets silence, so strangers learn nothing). The owner
+   * answers that ack and the helper shows the real reason.
+   */
+  checkDetailed(raw: unknown, now = Date.now()): { command: Command | null; why?: string; nonce?: string } {
     const c = raw as Partial<Command> | null;
     // Shape first, signature second: a nonce is 16 hex chars and a mac 64,
     // and a non-finite `at` would slip past the freshness window below
     // (every comparison with NaN is false).
     if (!c || c.v !== 1 || typeof c.n !== 'string' || !canonicalId(c.n) || c.n.length > 128 ||
       typeof c.at !== 'number' || !Number.isFinite(c.at) ||
-      typeof c.mac !== 'string' || canonicalId(c.mac).length !== 64) return null;
-    if (Math.abs(now - c.at) > 120_000 || this.seen.has(canonicalId(c.n))) return null;
+      typeof c.mac !== 'string' || canonicalId(c.mac).length !== 64) return { command: null };
     const { mac, ...rest } = c as Command;
     const want = signature(this.keys, { ...rest, n: canonicalId(rest.n) });
     const macLower = canonicalId(mac).toLowerCase();
-    if (want.length !== macLower.length) return null;
+    if (want.length !== macLower.length) return { command: null };
     let diff = 0;
     for (let i = 0; i < want.length; i++) diff |= want.charCodeAt(i) ^ macLower.charCodeAt(i);
-    if (diff !== 0) return null;
+    if (diff !== 0) return { command: null };
+    if (Math.abs(now - c.at) > 120_000) {
+      const mins = Math.max(1, Math.round(Math.abs(now - c.at) / 60_000));
+      return {
+        command: null,
+        nonce: canonicalId(c.n),
+        why: `Phone ki ghari (clock) owner ke phone se taqreeban ${String(mins)} minute ${c.at > now ? 'aage' : 'peeche'} hai — dono phones par Settings mein Automatic date & time on karen, phir dobara koshish karen.`,
+      };
+    }
+    if (this.seen.has(canonicalId(c.n))) return { command: null };
     this.seen.set(canonicalId(c.n), now);
     for (const [n, t] of this.seen) if (now - t > 300_000) this.seen.delete(n);
     // The ack echoes this nonce and the helper waits on the trimmed one it
     // signed with: a padded copy must answer under the same name.
-    return { ...(c as Command), n: canonicalId(c.n) };
+    return { command: { ...(c as Command), n: canonicalId(c.n) } };
   }
 }
 
@@ -208,9 +241,23 @@ export interface CamOrder {
   /** Remote graphic id (e.g. 'scorecard', 'summary') or null to hide. */
   graphic?: string | null;
   graphicAt?: number;
+  /**
+   * Show the graphic for this many seconds, then hide it (the camera
+   * sheet's long-press, issue 22 — joining/web scorers had no way to ask
+   * for it). Absent = stays until hidden, as before; an older camera
+   * ignores the field and the graphic simply stays up.
+   */
+  graphicSeconds?: number;
   graphicSounds?: boolean;
   /** Timestamp nonce when the scoring phone triggers a replay on the camera phone. */
   replayAt?: number;
+  /**
+   * Issue 34: which ball to replay (index into match.events), chosen
+   * in the ball picker on the joining/owner scorer's phone. Absent =
+   * the last ball, as before. An older camera ignores it and replays
+   * the last ball.
+   */
+  replayBall?: number;
   replayStopAt?: number;
   /**
    * The owner's Instant-replay setting. A joined camera records for replay
@@ -252,6 +299,7 @@ export interface CamOrder {
 
 export type ReplayFeedback = 'off'|'starting'|'recording'|'preparing'|'playing'|'ended'|'failed'|'locked';
 export interface CameraAdCatalog {
+  mirroring?: boolean;
   angle?: 1 | 2;
   secondConnected?: boolean;
   graphic?: string | null;
@@ -272,21 +320,41 @@ export interface CameraAdCatalog {
   endOfOver?: boolean;
   breakHighlights?: boolean;
   tickerScores?: boolean;
+  /**
+   * Whether the camera phone can show the tournament Points table for
+   * this match (issue 22). Absent from an older camera: the scorer
+   * surfaces fall back to the match's own tournament link.
+   */
+  pointsTable?: boolean;
 }
 
 // 'record' is owner-only: readCameraControl never accepts it from a
 // joining scorer, only the owner's own panel sends it.
-export type CameraControl = Pick<CamOrder, 'graphic' | 'graphicSounds' | 'replayAt' | 'replayStopAt' | 'breakSlate' | 'ticker' | 'adPick' | 'angle' | 'sponsorBug' | 'endOfOver' | 'breakHighlights' | 'tickerScores' | 'record'>;
+export type CameraControl = Pick<CamOrder, 'graphic' | 'graphicSeconds' | 'graphicSounds' | 'replayAt' | 'replayBall' | 'replayStopAt' | 'breakSlate' | 'ticker' | 'adPick' | 'angle' | 'sponsorBug' | 'endOfOver' | 'breakHighlights' | 'tickerScores' | 'record'>;
 
 /** Normalize a scorer's command using the camera phone's clock. */
 export function readCameraControl(input: CameraControl | undefined, at: number): CameraControl | null {
   if (!input || typeof input !== 'object') return null;
   if (input.angle === 1 || input.angle === 2) return { angle: input.angle };
   if (input.graphic === null || (typeof input.graphic === 'string' && /^[a-zA-Z][a-zA-Z0-9-]{0,39}$/.test(canonicalId(input.graphic)))) {
-    return { graphic: input.graphic === null ? null : canonicalId(input.graphic) };
+    const seconds = input.graphicSeconds;
+    return {
+      graphic: input.graphic === null ? null : canonicalId(input.graphic),
+      // Only a sane timed show rides along; junk seconds are dropped,
+      // never clamped into a timer nobody asked for.
+      ...(input.graphic !== null && typeof seconds === 'number' && Number.isInteger(seconds) && seconds >= 1 && seconds <= 60
+        ? { graphicSeconds: seconds }
+        : {}),
+    };
   }
   if (typeof input.replayStopAt === 'number' && Number.isFinite(input.replayStopAt)) return { replayStopAt: at };
-  if (typeof input.replayAt === 'number' && Number.isFinite(input.replayAt)) return { replayAt: at };
+  if (typeof input.replayAt === 'number' && Number.isFinite(input.replayAt)) {
+    const ball = input.replayBall;
+    return {
+      replayAt: at,
+      ...(typeof ball === 'number' && Number.isInteger(ball) && ball >= 0 && ball <= 10_000 ? { replayBall: ball } : {}),
+    };
+  }
   if (typeof input.graphicSounds === 'boolean') return { graphicSounds: input.graphicSounds };
   if (typeof input.breakSlate === 'boolean') return { breakSlate: input.breakSlate };
   if (typeof input.endOfOver === 'boolean') return { endOfOver: input.endOfOver };
@@ -345,9 +413,23 @@ export function mergeCameraControl(
   // and the second tap silently vanished. Keep them strictly increasing
   // across both fields, so the newest command always wins the dedupe.
   if (patch.graphic !== undefined) next.graphicAt = Math.max(at, (prev?.graphicAt ?? 0) + 1);
+  // A new graphic order carries its own timer or none: a plain show (or a
+  // hide) after a timed one must not inherit the old countdown and vanish
+  // early. Unrelated controls leave a timed graphic's seconds untouched.
+  if (patch.graphic !== undefined) {
+    if (patch.graphic && patch.graphicSeconds) next.graphicSeconds = patch.graphicSeconds;
+    else delete next.graphicSeconds;
+  }
   const lastReplayNonce = Math.max(prev?.replayAt ?? 0, prev?.replayStopAt ?? 0);
   if (patch.replayAt != null) next.replayAt = Math.max(patch.replayAt, at, lastReplayNonce + 1);
   if (patch.replayStopAt != null) next.replayStopAt = Math.max(patch.replayStopAt, at, lastReplayNonce + 1);
+  // Issue 34: the chosen ball belongs to ITS replay ask. A plain
+  // Replay (or a Hide) after a ball replay must not inherit the old
+  // ball and show it again instead of the last ball.
+  if (patch.replayAt != null || patch.replayStopAt != null) {
+    if (patch.replayAt != null && patch.replayBall != null) next.replayBall = patch.replayBall;
+    else delete next.replayBall;
+  }
   // The camera dedupes ad picks by the same "newer than last seen" rule:
   // two picks inside one millisecond carried the same stamp and the
   // second sponsor ad never showed.
@@ -376,6 +458,29 @@ export class LatestReplayGate {
   isCurrent(seq: number): boolean {
     return seq === this.current;
   }
+}
+
+/**
+ * How old a retained "go live" order may be and still start a stream
+ * (issue 11). While the owner is alive the order is republished on every
+ * camera announce (~20 s), so a fresh copy is always seconds old; twelve
+ * hours only covers an owner app restart mid-match (held order lost, the
+ * retained copy is the camera's way back) and clock skew between phones.
+ * Past it, the order is a leftover — second phone turned off, match
+ * deleted, live ended while the owner never came back to clear it — and
+ * an old helper reopening its camera must not stream to the owner's
+ * accounts again on a same stream key.
+ */
+export const CAM_ORDER_MAX_AGE_MS = 12 * 3600_000;
+
+/**
+ * True only for a stream-starting order too old to trust. Stop, feeder
+ * and control-only orders never expire: they cannot start a stream, and
+ * a stale stop landing late is still the safe direction.
+ */
+export function camOrderExpired(order: CamOrder, now: number): boolean {
+  if (order.controlOnly || !order.live || !(order.urls[0] || order.urls[1])) return false;
+  return now - order.at > CAM_ORDER_MAX_AGE_MS;
 }
 
 /**
@@ -523,11 +628,18 @@ export function openCam(keys: TeamKeys, payload: string): CamOrder | null {
     order.graphic = o.graphic === null ? null : canonicalId(o.graphic);
     const graphicAt = num(o.graphicAt);
     if (graphicAt !== undefined) order.graphicAt = graphicAt;
+    const seconds = o.graphicSeconds;
+    if (order.graphic && typeof seconds === 'number' && Number.isInteger(seconds) && seconds >= 1 && seconds <= 60) {
+      order.graphicSeconds = seconds;
+    }
   }
   const replayAt = num(o.replayAt);
   if (replayAt !== undefined) order.replayAt = replayAt;
   const replayStopAt = num(o.replayStopAt);
   if (replayStopAt !== undefined) order.replayStopAt = replayStopAt;
+  if (typeof o.replayBall === 'number' && Number.isInteger(o.replayBall) && o.replayBall >= 0 && o.replayBall <= 10_000) {
+    order.replayBall = o.replayBall;
+  }
   const record = bool(o.record);
   if (record !== undefined) order.record = record;
   const adId = idOrNull(o.adPick?.id);
@@ -596,6 +708,7 @@ function cameraDisplay(c: Partial<CameraAdCatalog>) {
   return {
     ...(c.angle === 1 || c.angle === 2 ? {angle:c.angle} : {}),
     ...(typeof c.secondConnected === 'boolean' ? {secondConnected:c.secondConnected} : {}),
+    ...(typeof c.mirroring === 'boolean' ? { mirroring: c.mirroring } : {}),
     ...(readCameraControl({ graphic: c.graphic }, 0) ?? {}),
     ...(readCameraControl({ graphicSounds: c.graphicSounds }, 0) ?? {}),
     ...(readCameraControl({ ticker: c.ticker }, 0) ?? {}),
@@ -620,6 +733,7 @@ export function lockCameraAds(keys: TeamKeys, catalog: CameraAdCatalog, nonce24:
     ...(typeof catalog.breakHighlights === 'boolean' ? { breakHighlights: catalog.breakHighlights } : {}),
     ...(typeof catalog.replayFeedback==='string' && ['off','starting','recording','preparing','playing','ended','failed','locked'].includes(catalog.replayFeedback) ? {replayFeedback:catalog.replayFeedback}:{}),
     ...(typeof catalog.tickerScores === 'boolean' ? { tickerScores: catalog.tickerScores } : {}),
+    ...(typeof catalog.pointsTable === 'boolean' ? { pointsTable: catalog.pointsTable } : {}),
   };
   return lockPayload(keys, { ads, active: ads.some((ad) => canonicalId(ad.id) === canonicalId(catalog.active ?? '')) ? canonicalId(catalog.active as string) : null, ...switches }, nonce24);
 }
@@ -645,6 +759,7 @@ export function openCameraAds(keys: TeamKeys, payload: string): CameraAdCatalog 
     ...(typeof catalog.breakHighlights === 'boolean' ? { breakHighlights: catalog.breakHighlights } : {}),
     ...(typeof catalog.replayFeedback==='string' && ['off','starting','recording','preparing','playing','ended','failed','locked'].includes(catalog.replayFeedback) ? {replayFeedback:catalog.replayFeedback}:{}),
     ...(typeof catalog.tickerScores === 'boolean' ? { tickerScores: catalog.tickerScores } : {}),
+    ...(typeof catalog.pointsTable === 'boolean' ? { pointsTable: catalog.pointsTable } : {}),
   };
 }
 

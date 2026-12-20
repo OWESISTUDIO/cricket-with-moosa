@@ -7,7 +7,7 @@ import {
   releaseKmh,
 } from '../src/engine/ballSpeed';
 import { replay } from '../src/engine/replay';
-import { stripFor } from '../src/design/scoreModel';
+import { bugStripFor, rotatingFacts, scoreModel, stripFor } from '../src/design/scoreModel';
 import { isSnapshot } from '../src/live/sync';
 import { DEFAULT_RULES, type MatchEvent, type MatchSetup } from '../src/engine/types';
 
@@ -83,6 +83,36 @@ describe('ball speed: engine and overlay wiring', () => {
     expect(last?.speedKmh).toBe(142);
     expect(last?.label).toBe('4');
     expect(stripFor(state).some((s) => s.text === 'LAST BALL 142 KM/H (EST)')).toBe(true);
+  });
+
+  it('the speed leads the rotating facts every design actually draws', () => {
+    // Regression (FAISAL, 2026-12-18: speed kabhi scoreboard par nazar nahi
+    // aati, kisi design par bhi): the speed lived only in the strip, but
+    // every renderer (RN ScoreBar, canvas drawScore, native ScorePainter)
+    // prefers the rotating facts once a legal ball is bowled, and the facts
+    // never carried it — so a measured speed was invisible on all 65 designs.
+    const open: MatchEvent = { type: 'openers', striker: 'A1', nonStriker: 'A2', bowler: 'B1' };
+    const state = replay(setup(), [open, { type: 'ball', runs: 1, speedKmh: 142 }]);
+    const facts = rotatingFacts(state);
+    expect(facts[0]).toMatchObject({ key: 'speed', text: 'LAST BALL 142 KM/H (EST)', urgent: false });
+    // The model every renderer consumes carries it in facts AND ahead of CRR
+    // in the strip (first-item / first-two strip designs reach it too).
+    const model = scoreModel(state, 'classic', ['#1e7a4c', '#2563a8']);
+    expect(model.facts.some((f) => f.key === 'speed')).toBe(true);
+    const strip = stripFor(state).map((x) => x.text);
+    expect(strip.indexOf('LAST BALL 142 KM/H (EST)')).toBeLessThan(strip.findIndex((t) => t.startsWith('CRR')));
+    expect(bugStripFor(state, stripFor(state))).toContain('LAST BALL 142 KM/H (EST)');
+  });
+
+  it('an unmeasured next ball clears the speed everywhere', () => {
+    const open: MatchEvent = { type: 'openers', striker: 'A1', nonStriker: 'A2', bowler: 'B1' };
+    const state = replay(setup(), [
+      open,
+      { type: 'ball', runs: 1, speedKmh: 142 },
+      { type: 'ball', runs: 0 },
+    ]);
+    expect(rotatingFacts(state).some((f) => f.key === 'speed')).toBe(false);
+    expect(stripFor(state).some((x) => x.text.includes('KM/H'))).toBe(false);
   });
 
   it('an untimed ball shows no speed on the strip', () => {

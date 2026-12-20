@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { META, META_GRAPH_VERSION } from '../src/accounts/config';
 import { AccountError, accountText } from '../src/accounts/errors';
-import { checkFacebookResume, facebookTargets, isFbTargetExpired, resumeFacebook, startFacebook, type FbTarget } from '../src/accounts/facebookApi';
+import { canResumeFacebookAfterCheck, checkFacebookResume, facebookTargets, fbSignInLeftText, isFbTargetExpired, resumeFacebook, startFacebook, type FbTarget } from '../src/accounts/facebookApi';
 import { buildYouTubeThumbnailMultipart, checkYouTubeResume, endYouTubeBroadcast, MAX_YOUTUBE_THUMBNAIL_BYTES, resumeYouTube, setYouTubeThumbnail, sniffYouTubeThumbnailMime, startYouTube, youTubeViewers } from '../src/accounts/youtubeApi';
 
 interface Call {
@@ -41,9 +41,11 @@ describe('YouTube live through the account', () => {
     const made = JSON.parse(calls[0].body ?? '{}') as { snippet: { title: string }; status: { privacyStatus: string }; contentDetails: { enableAutoStart: boolean; enableAutoStop: boolean } };
     expect(made.snippet.title).toBe('Lions vs Tigers');
     expect(made.status.privacyStatus).toBe('unlisted');
-    // Starts by itself; does not end by itself, so a dropped stream can come back to it.
+    // Starts by itself, and auto-stop is the safety net: if the end call
+    // fails, YouTube ends it ~1 minute after video stops instead of sitting
+    // LIVE for hours (FAISAL, 2026-12-20).
     expect(made.contentDetails.enableAutoStart).toBe(true);
-    expect(made.contentDetails.enableAutoStop).toBe(false);
+    expect(made.contentDetails.enableAutoStop).toBe(true);
     expect(calls[2].url).toContain('id=B1');
     expect(calls[2].url).toContain('streamId=S1');
     await s.end();
@@ -122,7 +124,7 @@ describe('Facebook live through the account', () => {
     expect(pagesError).toBeNull();
     expect(targets).toEqual([
       { id: 'P1', name: 'Club Page', kind: 'page', token: 'ptok' },
-      { id: 'U1', name: 'Moosa', kind: 'profile', token: 'utok', limited: true },
+      { id: 'U1', name: 'Moosa', kind: 'profile', token: 'utok', limited: true, tokenKind: 'short-lived' },
     ]);
     expect(calls[0].url).toContain('access_token=utok');
   });
@@ -133,7 +135,7 @@ describe('Facebook live through the account', () => {
       ['/me/accounts?', 500, { error: { code: 1, message: 'boom' } }],
     ]);
     const { targets, pagesError } = await facebookTargets('utok', f);
-    expect(targets).toEqual([{ id: 'U1', name: 'Moosa', kind: 'profile', token: 'utok', limited: true }]);
+    expect(targets).toEqual([{ id: 'U1', name: 'Moosa', kind: 'profile', token: 'utok', limited: true, tokenKind: 'short-lived' }]);
     expect(pagesError).toBeInstanceOf(AccountError);
     expect(pagesError?.reason).toBe('pages');
     expect(accountText('Facebook', pagesError)).toContain('Pages could not be loaded');
@@ -150,6 +152,19 @@ describe('Facebook live through the account', () => {
     expect(isFbTargetExpired(targets[0])).toBe(false);
     expect(isFbTargetExpired({ id: 'U1', name: 'Moosa', kind: 'profile', token: 'utok' })).toBe(false);
     expect(isFbTargetExpired({ id: 'U1', name: 'Moosa', kind: 'profile', token: 'utok', expiresAt: Date.now() - 1000 })).toBe(true);
+  });
+
+  it('shows remaining sign-in time and only a proven-ended live blocks resume', () => {
+    const now = 1_700_000_000_000;
+    const base: FbTarget = { id: 'P1', name: 'Club', kind: 'page', token: 'ptok' };
+    expect(fbSignInLeftText(base, now)).toBeNull();
+    expect(fbSignInLeftText({ ...base, expiresAt: now - 1000 }, now)).toBe('sign-in expired');
+    expect(fbSignInLeftText({ ...base, expiresAt: now + 45 * 60_000 }, now)).toContain('45 min');
+    expect(fbSignInLeftText({ ...base, expiresAt: now + 80 * 60_000 }, now)).toContain('1 ghanta 20 min');
+    // Mid-innings expiry / network failure: resume the running live.
+    expect(canResumeFacebookAfterCheck(new AccountError('expired'))).toBe(true);
+    expect(canResumeFacebookAfterCheck(new TypeError('offline'))).toBe(true);
+    expect(canResumeFacebookAfterCheck(new AccountError('broadcast-ended'))).toBe(false);
   });
 
   it('refuses a live on an expired token without calling Facebook', async () => {
@@ -342,13 +357,28 @@ describe('ending a YouTube live', () => {
     expect(calls).toHaveLength(1);
   });
 
+  it('returns once auto-stop has ended it after the transition was refused', async () => {
+    const { f, calls } = fakeFetch([
+      ['/liveBroadcasts?part=status&id=B1', 200, { items: [{ status: { lifeCycleStatus: 'live' } }] }],
+      ['/liveBroadcasts/transition?', 403, { error: { errors: [{ reason: 'quotaExceeded' }] } }],
+      // Next try, after the backoff: auto-stop ended it meanwhile.
+      ['/liveBroadcasts?part=status&id=B1', 200, { items: [{ status: { lifeCycleStatus: 'complete' } }] }],
+    ]);
+    await endYouTubeBroadcast('B1', async () => 'tok', f, async () => undefined);
+    expect(calls.filter((c) => c.url.includes('transition'))).toHaveLength(1);
+  });
+
   it('throws when YouTube never ends it, so the caller can warn and offer retry', async () => {
     const answers: Array<[string, number, unknown]> = [];
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 8; i++) {
       answers.push(['/liveBroadcasts?part=status&id=B1', 500, { error: { errors: [{ reason: 'backendError' }] } }]);
     }
     const { f } = fakeFetch(answers);
-    await expect(endYouTubeBroadcast('B1', async () => 'tok', f, async () => undefined)).rejects.toBeInstanceOf(AccountError);
+    const waits: number[] = [];
+    await expect(endYouTubeBroadcast('B1', async () => 'tok', f, async (ms) => { waits.push(ms); })).rejects.toBeInstanceOf(AccountError);
+    // Retries span ~4 minutes, past auto-stop's ~1 minute, so a later try can
+    // observe the auto-stopped broadcast as complete instead of warning.
+    expect(waits).toEqual([2000, 5000, 10000, 20000, 30000, 60000, 120000]);
   });
 });
 

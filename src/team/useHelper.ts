@@ -27,7 +27,7 @@ export interface HelperView {
   loadCameraCatalog: () => Promise<CameraAdCatalog | null>;
   controlCamera: (control: CameraControl) => Promise<string | null>;
   /** An auto-measured ball speed from this camera phone, for the owner's next ball. */
-  reportSpeed: (speedKmh: number, confidence: 'high' | 'medium' | 'low') => Promise<string | null>;
+  reportSpeed: (speedKmh: number, confidence: 'high' | 'medium' | 'low', ballIndex?: number, ballKey?: string) => Promise<string | null>;
   /** Whether the owner's phone has answered this phone yet. */
   ownerHeard: boolean;
   /** This phone's stable camera id (for two angles). */
@@ -204,7 +204,9 @@ export function useHelper(code: string | undefined): HelperView {
             if (gen !== replayGen.current) throw new Error('superseded');
             const fresh: CameraControl = control.replayStopAt
               ? { replayStopAt: Date.now() + attempt }
-              : { replayAt: Date.now() + attempt };
+              // Issue 34: the retry must keep the chosen ball — a
+              // fresh nonce alone replayed the last ball instead.
+              : { replayAt: Date.now() + attempt, ...(control.replayBall != null ? { replayBall: control.replayBall } : {}) };
             const problem = await sendOnce(fresh);
             if (problem) throw new Error(problem);
             return null;
@@ -221,9 +223,9 @@ export function useHelper(code: string | undefined): HelperView {
     return sendOnce(control);
   }, []);
 
-  const reportSpeed = useCallback(async (speedKmh: number, confidence: 'high' | 'medium' | 'low') => {
+  const reportSpeed = useCallback(async (speedKmh: number, confidence: 'high' | 'medium' | 'low', ballIndex?: number, ballKey?: string) => {
     if (!helper.current) return 'The scoring phone is connecting. Try again in a moment.';
-    const ack = await helper.current.send({ op: 'speed', speedKmh, confidence, at: Date.now() });
+    const ack = await helper.current.send({ op: 'speed', speedKmh, confidence, at: Date.now(), ...(ballIndex !== undefined ? { ballIndex } : {}), ...(ballKey !== undefined ? { ballKey } : {}) });
     return ack.ok ? null : ack.why ?? 'The scoring phone did not accept the speed.';
   }, []);
 

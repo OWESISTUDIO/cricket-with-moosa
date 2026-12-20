@@ -254,3 +254,58 @@ describe('ads list before the load lands (pass 14D)', () => {
     expect(deletedFiles).toEqual(['file:///doc/broadcast-ads/real.png']);
   });
 });
+
+describe('23 — break slate and sponsor ad never resurrect each other', () => {
+  const seed = () => disk.set(KEY, JSON.stringify({
+    tickerOn: false, tickerText: 'T', tickerPos: 'bottom',
+    ads: [
+      { id: 'img', name: 'Image', kind: 'image', uri: 'file:///doc/broadcast-ads/img.png' },
+      { id: 'vid', name: 'Video', kind: 'video', uri: 'file:///doc/broadcast-ads/vid.mp4' },
+    ],
+  }));
+
+  it('ending the break does not bring back the image ad that was on before it', async () => {
+    seed();
+    const store = await import('../src/store/broadcastAds');
+    await store.loadBroadcastAds();
+    store.setActiveBroadcastAd('img');
+    expect(store.getBroadcastAds().activeAdId).toBe('img');
+    store.setBreakSlate(true);
+    expect(store.getBroadcastAds()).toMatchObject({ breakSlate: true, activeAdId: null });
+    store.setBreakSlate(false);
+    expect(store.getBroadcastAds()).toMatchObject({ breakSlate: false, activeAdId: null });
+  });
+
+  it('showing an ad during the break replaces the slate instead of queueing behind it', async () => {
+    seed();
+    const store = await import('../src/store/broadcastAds');
+    await store.loadBroadcastAds();
+    store.setBreakSlate(true);
+    store.setActiveBroadcastAd('img');
+    expect(store.getBroadcastAds()).toMatchObject({ breakSlate: false, activeAdId: 'img' });
+    // Hide rule preserved: the image stays until explicitly hidden.
+    store.setActiveBroadcastAd(null);
+    expect(store.getBroadcastAds()).toMatchObject({ breakSlate: false, activeAdId: null });
+  });
+
+  it('a video ad interrupted by the break does not restart after it', async () => {
+    seed();
+    const store = await import('../src/store/broadcastAds');
+    await store.loadBroadcastAds();
+    store.setActiveBroadcastAd('vid');
+    store.setBreakSlate(true);
+    store.setBreakSlate(false);
+    expect(store.getBroadcastAds().activeAdId).toBeNull();
+  });
+
+  it('an ad pick held before the load cannot resurrect over a break started after it', async () => {
+    seed();
+    const store = await import('../src/store/broadcastAds');
+    store.setActiveBroadcastAd('img');
+    store.setBreakSlate(true);
+    await store.loadBroadcastAds();
+    expect(store.getBroadcastAds()).toMatchObject({ breakSlate: true, activeAdId: null });
+    store.setBreakSlate(false);
+    expect(store.getBroadcastAds().activeAdId).toBeNull();
+  });
+});

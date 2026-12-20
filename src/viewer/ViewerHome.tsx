@@ -60,9 +60,11 @@ export function ViewerHome() {
     const code = prefs.followCode;
     return watchTeamPage(code, (page) => setFoundPage({ code, page }));
   }, [prefs.followCode]);
+  // Issue 44: a follower holding the legacy (pre-rename-safe) code
+  // still lands on the page; the page carries both codes.
   const teamPage = foundPage && foundPage.code === prefs.followCode ? foundPage.page : null;
 
-  const teamLive = teamPage ? liveCardForTeam(cards, teamPage.name) : undefined;
+  const teamLive = teamPage ? liveCardForTeam(cards, teamPage.name, [teamPage.code, teamPage.legacyCode ?? '', prefs.followCode]) : undefined;
   const others = otherLiveCards(cards, teamLive?.code);
 
   const onUpdateTap = async () => {

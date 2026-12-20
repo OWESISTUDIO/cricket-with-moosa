@@ -66,7 +66,8 @@ export function BottomNav({ active }: { active: Tab }) {
       <Squish accessibilityLabel={t.label} accessibilityRole="tab" accessibilityState={{ selected: on }} onPress={() => !on && go(t.href)} box={{ flex: 1 }} style={{ alignItems: 'center', paddingVertical: 6 }}>
         <Ionicons name={on ? t.on : t.icon} size={22} color={colour} />
         {/* 10pt: "Tournaments" at the active 800 weight still fits a quarter of a phone bar — at 11pt it truncated to "Tourname…". */}
-        <Text numberOfLines={1} style={{ fontSize: 10, marginTop: 3, color: colour, fontWeight: on ? '800' : '600' }}>
+        {/* Issue 56: cap + shrink so "Tournaments" survives large font. */}
+        <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75} maxFontSizeMultiplier={1.15} style={{ fontSize: 10, marginTop: 3, color: colour, fontWeight: on ? '800' : '600' }}>
           {t.label}
         </Text>
         <View style={{ width: 56, height: 4, borderRadius: 2, marginTop: 4, backgroundColor: on ? NAV_ACTIVE : 'transparent' }} />

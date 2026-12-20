@@ -4,7 +4,7 @@ import { router } from 'expo-router';
 import { useRef } from 'react';
 import { Alert, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { scoreModel } from '@/design/scoreModel';
-import { oversText } from '@/engine/replay';
+import { inningsQuotaOvers, oversText, wonByText } from '@/engine/replay';
 import { tossPending } from '@/engine/toss';
 import type { MatchState } from '@/engine/types';
 import { deleteMatch, startMatch, stateOf, type StoredMatch } from '@/store/matches';
@@ -56,7 +56,7 @@ export const scoreOf = (m: StoredMatch, st: MatchState, side: 0 | 1) => {
 export function resultLine(m: StoredMatch, st: MatchState): string {
   const r = st.result;
   if (!r) return '';
-  if (r.kind === 'won') return `${m.setup.teams[r.winner].name} won by ${String(r.margin)} ${r.by === 'runs' ? (r.margin === 1 ? 'run' : 'runs') : r.margin === 1 ? 'wicket' : 'wickets'}`;
+  if (r.kind === 'won') return wonByText(st) ?? '';
   return r.kind === 'tie' ? 'Match tied' : 'No result';
 }
 
@@ -102,7 +102,7 @@ export function LiveCard({ m, width, compact, onLongPress, selected }: { m: Stor
   const crr = inn.legalBalls ? ((inn.runs * bpo) / inn.legalBalls).toFixed(2) : '0.00';
   const target = st.target;
   const need = target ? target - inn.runs : null;
-  const left = m.setup.overs * bpo - inn.legalBalls;
+  const left = inningsQuotaOvers(st, inn) * bpo - inn.legalBalls;
   const sides: (0 | 1)[] = [m.setup.battingFirst, m.setup.battingFirst === 0 ? 1 : 0];
   const chips = started ? scoreModel(st, m.designId, m.teamColours).chips : [];
 
