@@ -125,7 +125,8 @@ describe('team page (phase 8)', () => {
     expect(teamCodeFor(team)).toBe(teamCodeFor({ ...team }));
     expect(teamCodeFor(team)).toMatch(/^[A-HJ-KMNP-Z2-9]{6}$/);
     expect(teamCodeFor({ ...team, id: 'team-bb' })).not.toBe(teamCodeFor(team));
-    expect(teamCodeFor({ ...team, name: 'Alpha Aces XI' })).not.toBe(teamCodeFor(team));
+    // Issue 44: rename keeps the follow code (identity is the id).
+    expect(teamCodeFor({ ...team, name: 'Alpha Aces XI' })).toBe(teamCodeFor(team));
   });
 
   it('builds the record, squad, players and result line from stored matches', () => {

@@ -42,10 +42,11 @@ describe('highlights', () => {
     ]);
     const m = highlights(setup, events);
     expect(m.filter((x) => x.kind === 'six')).toHaveLength(7);
-    expect(m.filter((x) => x.kind === 'four')).toHaveLength(1);
+    // Issue 14: the no-ball four is a four in highlights too.
+    expect(m.filter((x) => x.kind === 'four')).toHaveLength(2);
     const fifty = m.find((x) => x.kind === 'fifty');
     expect(fifty?.text).toContain('A 1 reaches 50: 51');
-    expect(m.findIndex((x) => x.kind === 'fifty')).toBe(m.findIndex((x) => x.kind === 'four') + 1);
+    expect(m.findIndex((x) => x.kind === 'fifty')).toBe(m.map((x) => x.kind).lastIndexOf('four') + 1);
     const w = m.find((x) => x.kind === 'wicket');
     expect(w?.text).toContain('A 1 out (51)');
     expect(w?.over).toBe('1.5');

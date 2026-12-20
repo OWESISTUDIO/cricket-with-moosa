@@ -58,8 +58,9 @@ describe('isCard — public directory cards', () => {
     expect(isCard(card({ watch: ['', 'https://www.facebook.com/watch/?v=1'] }))).toBe(true);
   });
 
-  it('rejects a future-dated card — a negative age is NOT fresh', () => {
-    expect(isCard(card({ updatedAt: now() + 60 * 60 * 1000 }))).toBe(false);
+  it('tolerates a fast scorer clock (issue 43), rejects far-future spoof', () => {
+    // 1 h fast = a phone clock, clamped on read (batch4 pins the clamp).
+    expect(isCard(card({ updatedAt: now() + 60 * 60 * 1000 }))).toBe(true);
     expect(isCard(card({ updatedAt: now() + 24 * 60 * 60 * 1000 }))).toBe(false);
     // A phone whose clock is a minute fast is fine.
     expect(isCard(card({ updatedAt: now() + 60 * 1000 }))).toBe(true);
@@ -199,10 +200,12 @@ describe('watchDirectory — end to end over a fake broker', () => {
     expect(seen.at(-1)?.[0]?.score).toBe('LHR 50/1 (7.3)');
   });
 
-  it('never lists a future-dated card', () => {
+  it('never lists a far-future card; a fast-clock card lists clamped (issue 43)', () => {
     const { seen, socket } = connect();
-    socket.deliver('cricketwithmoosa/v1/public/ABC123', JSON.stringify(card({ updatedAt: now() + 60 * 60 * 1000 })));
+    socket.deliver('cricketwithmoosa/v1/public/ABC123', JSON.stringify(card({ updatedAt: now() + 24 * 60 * 60 * 1000 })));
     expect(seen).toEqual([]);
+    socket.deliver('cricketwithmoosa/v1/public/ABC123', JSON.stringify(card({ updatedAt: now() + 60 * 60 * 1000 })));
+    expect(seen.at(-1)?.[0]?.updatedAt).toBeLessThanOrEqual(now() + CLOCK_SKEW_MS + 1000);
   });
 
   it('rejects mismatched topics, oversized cards and code impersonation', () => {
@@ -328,7 +331,7 @@ describe('watchLive — newest-wins still works, far-future snapshots blocked', 
     const { seen, socket } = connect();
     const t = now();
     const topic = 'cricketwithmoosa/v1/ABC123/state';
-    socket.deliver(topic, JSON.stringify(snapshot({ updatedAt: t + 60 * 60 * 1000 })));
+    socket.deliver(topic, JSON.stringify(snapshot({ updatedAt: t + 24 * 60 * 60 * 1000 })));
     expect(seen).toHaveLength(0);
     // The attack must not poison the session: a genuine current snapshot still flows.
     socket.deliver(topic, JSON.stringify(snapshot({ updatedAt: t })));

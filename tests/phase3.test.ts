@@ -231,4 +231,27 @@ describe('end-of-over data (item 19)', () => {
     expect(d?.runs).toBe(4);
     expect(d?.batsmen.join(' ')).toContain('A 3');
   });
+
+  it('bowler figures exclude byes/leg-byes and run-outs, include wide/no-ball penalties', () => {
+    const st = play(mk(), [
+      { type: 'openers', striker: 'A1', nonStriker: 'A2', bowler: 'B1' },
+      ball(2, { extra: 'bye' }), // team +2, bowler +0
+      ball(1, { extra: 'legbye' }), // team +1, bowler +0, cross to A2
+      ball(0, { extra: 'wide' }), // team +1, bowler +1
+      ball(2, { extra: 'noball' }), // team +3, bowler +3 (bat runs + penalty)
+      ball(1, { wicket: { kind: 'runout', out: 'A2' } }), // team +1, bowler +1, not his wicket
+      { type: 'batter', player: 'A3', onStrike: false },
+      ball(0, { wicket: { kind: 'bowled', out: 'A1' } }), // bowler's wicket
+      { type: 'batter', player: 'A4', onStrike: true },
+      ball(4, { boundary: true }),
+      ball(0),
+    ]);
+    const d = endOfOverData(st);
+    // The over's team story is unchanged: 12 runs, 2 wickets.
+    expect(d?.runs).toBe(12);
+    expect(d?.wickets).toBe(2);
+    // The bowler's own figures: 1 wicket (bowled only), 9 runs
+    // (wide 1 + no-ball 3 + run-out ball 1 + four 4; no byes/leg-byes).
+    expect(d?.bowlerOver).toBe('1-9');
+  });
 });

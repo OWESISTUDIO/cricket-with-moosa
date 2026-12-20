@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { contributionSplit, partnership } from '../src/engine/partnership';
+import { contributionSplit, partnership, standContributions } from '../src/engine/partnership';
 import { replay } from '../src/engine/replay';
 import { DEFAULT_RULES, type MatchEvent, type MatchSetup } from '../src/engine/types';
 
@@ -42,9 +42,51 @@ describe('partnership', () => {
     expect(partnership(s.current)).toEqual({ runs: 8, balls: 3 });
   });
 
+  it('balls count a no-ball faced but not a wide', () => {
+    const s = replay(setup(), [open, ball(2, { extra: 'noball' }), ball(0, { extra: 'wide' }), ball(1)]);
+    // Runs: 2 off the bat + no-ball penalty + wide penalty + 1 = 5.
+    // Balls faced: the no-ball and the legal ball; the wide is not faced.
+    expect(partnership(s.current)).toEqual({ runs: 5, balls: 2 });
+  });
+
+  it('balls after a wicket still count no-balls in the new stand only', () => {
+    const s = replay(setup(), [
+      open,
+      ball(2, { extra: 'noball' }),
+      ball(0, { wicket: { kind: 'bowled', out: 'A1' } }),
+      { type: 'batter', player: 'A3', onStrike: true },
+      ball(1, { extra: 'noball' }),
+      ball(0, { extra: 'wide' }),
+      ball(3),
+    ]);
+    // Stand: (1 + penalty) + wide penalty + 3 = 6 runs off 2 balls faced.
+    expect(partnership(s.current)).toEqual({ runs: 6, balls: 2 });
+  });
+
   it('a fresh pair at the crease has a scoreless stand', () => {
     const s = replay(setup(), [open, ball(0, { wicket: { kind: 'bowled', out: 'A1' } }), { type: 'batter', player: 'A3', onStrike: true }]);
     expect(partnership(s.current)).toEqual({ runs: 0, balls: 0 });
+  });
+});
+
+describe('standContributions', () => {
+  it('counts only runs scored in this stand, not the whole innings', () => {
+    const s = replay(setup(), [
+      open,
+      ball(4), ball(1), // A1 to 5, crossing to A2
+      ball(0, { wicket: { kind: 'bowled', out: 'A2' } }),
+      { type: 'batter', player: 'A3', onStrike: true },
+      ball(2), ball(1), // A3: 3 in the stand, crossing to A1
+      ball(4), // A1: 4 in the stand (9 in the innings)
+    ]);
+    expect(partnership(s.current)).toEqual({ runs: 7, balls: 3 });
+    // Striker A1 first, then A3 — aligned with the ids asked for.
+    expect(standContributions(s.current, ['A1', 'A3'])).toEqual([4, 3]);
+  });
+
+  it('byes and wides are not a batter’s contribution; no-ball bat runs are', () => {
+    const s = replay(setup(), [open, ball(2, { extra: 'bye' }), ball(0, { extra: 'wide' }), ball(3, { extra: 'noball' })]);
+    expect(standContributions(s.current, ['A1', 'A2'])).toEqual([3, 0]);
   });
 });
 

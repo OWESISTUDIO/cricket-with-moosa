@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { youTubeViewers } from '../src/accounts/youtubeApi';
 import { applyCut, parScore, resourcePct } from '../src/engine/dls';
-import { problemWith, replay } from '../src/engine/replay';
+import { chase, problemWith, replay } from '../src/engine/replay';
+import { isThriller } from '../src/engine/thriller';
+import { winProbability } from '../src/engine/winProb';
 import { summaryText } from '../src/engine/summary';
 import { DEFAULT_RULES, type MatchEvent, type MatchSetup, type MatchState } from '../src/engine/types';
 
@@ -92,6 +94,26 @@ describe('super over', () => {
     ]);
     expect(twice.innings).toHaveLength(6);
     expect(twice.result).toEqual({ kind: 'won', winner: 1, by: 'runs', margin: 6, superOver: true });
+  });
+
+  it('a super over in a 20-over match is one over: need, RRR, thriller and win prob use 6 balls', () => {
+    // Tied at 10 each (innings ended early), B make 10 in the Super Over,
+    // A dot the first ball of theirs: 11 needed off 5, not off 119.
+    const st = play(mk({ overs: 20 }), [
+      { type: 'openers', striker: 'A1', nonStriker: 'A2', bowler: 'B1' },
+      ball(6, { boundary: true }), ball(4, { boundary: true }), { type: 'end-innings', reason: 'declared' },
+      { type: 'openers', striker: 'B1', nonStriker: 'B2', bowler: 'A1' },
+      ball(6, { boundary: true }), ball(4, { boundary: true }), { type: 'end-innings', reason: 'declared' },
+      { type: 'super-over' },
+      { type: 'openers', striker: 'B1', nonStriker: 'B2', bowler: 'A1' },
+      ball(6, { boundary: true }), ball(4, { boundary: true }), ball(0), ball(0), ball(0), ball(0),
+      { type: 'openers', striker: 'A1', nonStriker: 'A2', bowler: 'B1' },
+      ball(0),
+    ]);
+    expect(st.target).toBe(11);
+    expect(chase(st)).toEqual({ runs: 11, balls: 5, rate: 13.2 });
+    expect(isThriller(st)).toBe(true);
+    expect(winProbability(st)?.batting).toBeLessThan(50);
   });
 
   it('a super over is refused on a match that is not tied', () => {
@@ -209,6 +231,32 @@ describe('rain: the simplified DLS-style model', () => {
     // Nothing bowled yet in the chase: no par.
     const fresh = play(base, [...first, { type: 'openers', striker: 'B1', nonStriker: 'B2', bowler: 'A1' }]);
     expect(parScore(fresh)).toBeNull();
+  });
+
+  it('par score after an overs cut: a level chase is level, not 40 behind', () => {
+    // 20-over match, A make 160. Rain cuts the chase to 10 overs before it
+    // starts: resource 50%, revised target 81 (applyCut). B reach 40/0 off
+    // 5 overs — exactly half the revised chase, so par is 40, not the 80
+    // the uncut 160 would imply.
+    const cut = applyCut({ firstRuns: 160, fromOvers: 20, toOvers: 10, ballsBowled: 0, wicketsLost: 0, ballsPerOver: 6 });
+    const s = mk({ overs: 10, targetOverride: cut.target, dls: { innings1Overs: 20, team2Resource: cut.team2Resource } });
+    const innings = (bat: 'A' | 'B', bowl: 'A' | 'B', balls: number[]): MatchEvent[] => {
+      const ev: MatchEvent[] = [{ type: 'openers', striker: `${bat}1`, nonStriker: `${bat}2`, bowler: `${bowl}1` }];
+      let b = 1;
+      balls.forEach((r, i) => {
+        if (i > 0 && i % 6 === 0) {
+          b = b === 1 ? 2 : 1;
+          ev.push({ type: 'bowler', player: `${bowl}${String(b)}` });
+        }
+        ev.push(ball(r));
+      });
+      return ev;
+    };
+    const first: MatchEvent[] = [...innings('A', 'B', [...Array(26).fill(6), 4]), { type: 'end-innings', reason: 'declared' }];
+    const st = play(s, [...first, ...innings('B', 'A', [...Array(20).fill(2), ...Array(10).fill(0)])]);
+    expect(st.innings[0]?.runs).toBe(160);
+    expect(st.innings[1]?.runs).toBe(40);
+    expect(parScore(st)).toBe(40);
   });
 });
 
