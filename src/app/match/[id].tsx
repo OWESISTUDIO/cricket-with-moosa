@@ -284,8 +284,14 @@ function Scoring() {
           {/* Keyed by phase (FAISAL, 2026-12-15): picker -> pad must mount
               fresh, or the pad keeps the picker's tall layout and spills
               past this box over the panel below (remote scorer, every over). */}
-          <View key={`padbox-${state.result ? 'result' : state.current.needs ?? 'pad'}`} style={state.result || state.current.needs ? undefined : { height: 260, marginTop: -6 }}>
-            <ScoringPanel key={`${match.setup.id}-${state.result ? 'result' : state.current.needs ?? 'pad'}`} match={match} state={state} split shiftKey={note ?? ''} />
+          {/* Fixed pad-box height in EVERY phase (FAISAL, 2026-12-18):
+              the bowler/batter picker used to replace the pad at its
+              own height, pushing the graphics buttons below down —
+              then the pad returned and they jumped back up. The
+              picker now floats inside this same box (own scroll for
+              a long player list), so the graphics below never move. */}
+          <View key={`padbox-${state.result ? 'result' : state.current.needs ?? 'pad'}`} style={{ height: 260, marginTop: -6 }}>
+            <ScoringPanel key={`${match.setup.id}-${state.result ? 'result' : state.current.needs ?? 'pad'}`} match={match} state={state} split floatPickers shiftKey={note ?? ''} />
           </View>
           {match.team?.ownerRole === 'score' ? <OwnerLivePanel key={match.setup.id} matchId={match.setup.id} sections /> : null}
         </ScrollView>

@@ -165,7 +165,9 @@ function OrganizerHome() {
                 {row.map((t) => (
                   <Pressable key={t.label} accessibilityRole="button" accessibilityLabel={t.label} onPress={() => { if (claimTile()) t.go(); }} style={{ flex: 1, backgroundColor: c.surface, borderRadius: 18, borderWidth: 1, borderColor: c.line, paddingVertical: 16, paddingHorizontal: 2, alignItems: 'center', gap: 3, shadowColor: '#000', shadowOpacity: 0.18, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 4 }}>
                     <Ionicons name={t.icon} size={30} color={TILE_NAVY} />
-                    <Text style={{ fontSize: 12, fontWeight: '700', color: c.text }} numberOfLines={1}>
+                    {/* Issue 56: large system font must wrap/shrink the tile
+                        label ("My Tournaments"), never truncate it. */}
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: c.text, textAlign: 'center' }} numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.75} maxFontSizeMultiplier={1.3}>
                       {t.label}
                     </Text>
                   </Pressable>

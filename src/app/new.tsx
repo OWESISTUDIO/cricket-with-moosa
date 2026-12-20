@@ -248,6 +248,10 @@ export default function NewMatchWizard() {
         }).catch(() => undefined);
       }
       setDone(m);
+    } catch {
+      // Issue 54: a failed create used to be silent — button came back,
+      // no reason. Say it plainly; the draft stays for a retry.
+      setError('Match nahi ban saka. Phone ki storage check karke dobara Create Match dabayen — aapki details mehfooz hain.');
     } finally {
       creatingRef.current = false;
       setCreating(false);
@@ -306,6 +310,7 @@ export default function NewMatchWizard() {
       markBack(); // 35C: replace fallthrough to Back underneath
       router.replace(tossPending(done.setup, done.startedAt, done.events.length) ? `/toss/${done.setup.id}` : `/match/${done.setup.id}`);
     } catch {
+      Alert.alert('Match start nahi ho saka', 'Dobara Start Now dabayen.');
       // Released only on failure: on success this screen is replaced,
       // and freeing the claim first let a last tap start it again.
       startingRef.current = false;
@@ -421,6 +426,9 @@ export default function NewMatchWizard() {
               )}
             </View>
 
+            {error && step > 0 ? (
+              <Text accessibilityLiveRegion="polite" style={{ color: c.danger, fontSize: 13, fontWeight: '700', marginBottom: space(2) }}>{error}</Text>
+            ) : null}
             {/* Footer: Back + Next / Create Match — red primary, white Back. */}
             <View style={{ flexDirection: 'row', gap: 10 }}>
               {step > 0 ? <WizardButton title="Back" disabled={creating} icon={<Ionicons name="chevron-back" size={18} color={c.text} />} onPress={() => { if (!creatingRef.current && claimBack()) setStep(step - 1); }} style={{ flex: 1 }} /> : null}

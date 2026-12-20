@@ -4,6 +4,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
 import { useMemo, useRef, useState } from 'react';
 import { Pressable, Share, View } from 'react-native';
+import { wonByText } from '@/engine/replay';
 import { summaryText, tossText } from '@/engine/summary';
 import { liveUrl } from '@/live/links';
 import { MatchCentre, type CentreTab } from '@/scoring/MatchCentre';
@@ -58,7 +59,7 @@ function Scorecard() {
   const r = state.result;
   const result = r
     ? r.kind === 'won'
-      ? `${state.setup.teams[r.winner].name} won by ${String(r.margin)} ${r.by === 'runs' ? (r.margin === 1 ? 'run' : 'runs') : r.margin === 1 ? 'wicket' : 'wickets'}`
+      ? (wonByText(state) ?? '')
       : r.kind === 'tie'
         ? 'Match tie'
         : 'No result'

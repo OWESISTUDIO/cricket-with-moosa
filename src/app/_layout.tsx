@@ -1,3 +1,4 @@
+import { BackgroundLiveControl } from '@/camera/BackgroundLiveControl';
 import {
   Poppins_400Regular,
   Poppins_400Regular_Italic,
@@ -183,6 +184,7 @@ export default function RootLayout() {
         <Stack.Screen name="new" options={{ title: 'New match', headerShown: false, animation: 'fade' }} />
         <Stack.Screen name="voice" options={{ title: 'My voice', headerShown: false }} />
         <Stack.Screen name="privacy" options={{ title: 'Privacy policy', headerShown: false }} />
+        <Stack.Screen name="terms" options={{ title: 'Terms of use', headerShown: false }} />
         <Stack.Screen name="settings" options={{ title: 'Settings', headerShown: false }} />
         <Stack.Screen name="videos" options={{ title: 'Videos', headerShown: false }} />
         <Stack.Screen name="design" options={{ title: 'Scoreboard design', headerShown: false, animation: 'fade' }} />
@@ -243,6 +245,7 @@ export default function RootLayout() {
           notification when that team's match appears on the public list. */}
       <LiveAlertWatcher />
       <LaunchIntro ready={ready} />
+      <BackgroundLiveControl />
     </SafeAreaProvider>
   );
 }

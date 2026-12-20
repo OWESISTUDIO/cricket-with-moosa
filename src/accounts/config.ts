@@ -32,6 +32,14 @@ export const META = {
 };
 
 /** Where a person finds their own stream key, for the stream-key route. */
+/**
+ * Our token service base URL (HTTPS, no trailing path). Empty until deployed:
+ * Facebook then keeps the short login token and YouTube relies on Google's
+ * silent on-device refresh. Set this only to a service we control — it
+ * receives login tokens/codes. Secrets live on that server, never here.
+ */
+export const TOKEN_SERVICE = { url: '' };
+
 export const KEY_PAGES = {
   youtube: 'https://studio.youtube.com/channel/UC/livestreaming',
   facebook: 'https://www.facebook.com/live/producer',

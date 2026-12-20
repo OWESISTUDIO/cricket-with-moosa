@@ -126,8 +126,12 @@ export default function RemoteMatch() {
               past this box and the desk below overlapped them; rejoining
               (a fresh mount) fixed it until the next over. Key the panel by
               phase so picker -> pad is that same fresh mount, every time. */}
-          <View key={`padbox-${state.result ? 'result' : state.current.needs ?? 'pad'}`} style={state.result || state.current.needs ? undefined : { height: 224 }}>
-            <ScoringPanel key={`${code ?? ''}-${state.result ? 'result' : state.current.needs ?? 'pad'}`} match={h.match} state={state} actions={h.actions} split />
+          {/* Fixed pad-box height in EVERY phase (FAISAL, 2026-12-18):
+              the picker floats inside this box instead of replacing
+              the pad at its own height, so the graphics buttons below
+              never move after an over or a wicket — phone and web. */}
+          <View key={`padbox-${state.result ? 'result' : state.current.needs ?? 'pad'}`} style={{ height: 224 }}>
+            <ScoringPanel key={`${code ?? ''}-${state.result ? 'result' : state.current.needs ?? 'pad'}`} match={h.match} state={state} actions={h.actions} split floatPickers />
           </View>
           <RemoteDesk key={'desk-'+code} helper={h} match={h.match}
             openSecond={h.role === 'score' && Platform.OS !== 'web' ? () => setCamera(true) : undefined} />

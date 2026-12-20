@@ -2,7 +2,7 @@ import { ingestUrls, type StreamKeys } from '@/store/streamKeys';
 import { facebookSaved, youTubeToken } from './auth';
 import type { LivePlan } from './plan';
 import { AccountError, accountText } from './errors';
-import { checkFacebookResume, facebookLiveStatus, resumeFacebook, startFacebook } from './facebookApi';
+import { canResumeFacebookAfterCheck, checkFacebookResume, endFacebookLive, facebookLiveStatus, resumeFacebook, startFacebook, type FbTarget } from './facebookApi';
 import { checkYouTubeResume, resumeYouTube, startYouTube, youTubeLifeCycle, youTubeLiveChatId, type LiveSession, type YouTubeThumbnailSource } from './youtubeApi';
 import { stillLivePlatforms, type SavedLiveSession, type StillLiveProbe } from './liveEnd';
 import type { StoredMatch } from '@/store/matches';
@@ -17,6 +17,26 @@ export {
   type LivePlatform,
   type StillLiveProbe,
 } from './liveEnd';
+
+/**
+ * A Facebook session whose end re-reads the saved sign-in at end time. The
+ * token captured at go-live is short-lived (1-2 hours) and routinely dead by
+ * the last over; if the scorer reconnected Facebook during the match, ending
+ * must use that fresh token, not demand sign-in again while the live sits
+ * running on Facebook (FAISAL, 2026-12-18).
+ */
+function withFreshFacebookEnd(session: LiveSession, fallback: FbTarget): LiveSession {
+  if (!session.id || !session.targetId) return session;
+  const id = session.id;
+  const targetId = session.targetId;
+  return {
+    ...session,
+    end: async () => {
+      const fresh = (await facebookSaved().catch(() => [] as FbTarget[])).find((t) => t.id === targetId);
+      await endFacebookLive(id, fresh ?? fallback);
+    },
+  };
+}
 
 export interface Prepared {
   /** YouTube and Facebook addresses ('' where that one is off or failed). */
@@ -74,7 +94,7 @@ export async function prepareLive(plan: LivePlan, keys: StreamKeys, title: strin
     try {
       const target = (await facebookSaved()).find((t) => t.id === plan.fbTargetId);
       if (!target) throw new AccountError('no-target');
-      const s = await startFacebook(target, title, fetch, plan.fbPrivacy ?? 'EVERYONE');
+      const s = withFreshFacebookEnd(await startFacebook(target, title, fetch, plan.fbPrivacy ?? 'EVERYONE'), target);
       sessions.push(s);
       urls[1] = s.url;
       watch[1] = s.watchUrl;
@@ -117,12 +137,38 @@ export async function resumePrepared(
     try {
       const target = (await facebookSaved()).find((t) => t.id === saved.fb?.targetId);
       if (target) {
-        await checkFacebookResume(saved.fb.id, target);
-        sessions.push(resumeFacebook(saved.fb.id, saved.fb.url, saved.fb.watchUrl, target));
+        try {
+          await checkFacebookResume(saved.fb.id, target);
+        } catch (e) {
+          // Only a proven-ended live blocks resume. An expired sign-in is
+          // the normal mid-innings case and the live is still running on
+          // Facebook — resume sending on the saved address and say plainly
+          // that chat/end need a reconnect, instead of demanding sign-in
+          // again and again while viewers watch (FAISAL, 2026-12-18).
+          if (!canResumeFacebookAfterCheck(e)) throw e;
+          problems.push('Facebook live resume ho raha hai. Sign-in expire hai — comments aur live band karne ke liye Live setup mein Facebook reconnect kar len.');
+        }
+        sessions.push(withFreshFacebookEnd(resumeFacebook(saved.fb.id, saved.fb.url, saved.fb.watchUrl, target), target));
         urls[1] = saved.fb.url;
         watch[1] = saved.fb.watchUrl;
       } else {
-        problems.push('Facebook: saved page not found.');
+        // No saved sign-in at all: the saved stream address can still resume
+        // the running live; only chat/end are unavailable until reconnect.
+        problems.push('Facebook live resume ho raha hai. Comments aur live band karne ke liye Facebook account dobara connect karen.');
+        sessions.push({
+          platform: 'facebook',
+          id: saved.fb.id,
+          targetId: saved.fb.targetId,
+          url: saved.fb.url,
+          watchUrl: saved.fb.watchUrl,
+          end: async () => {
+            const fresh = (await facebookSaved().catch(() => [] as FbTarget[])).find((t) => t.id === saved.fb?.targetId);
+            if (!fresh) throw new AccountError('expired');
+            await endFacebookLive(saved.fb!.id, fresh);
+          },
+        });
+        urls[1] = saved.fb.url;
+        watch[1] = saved.fb.watchUrl;
       }
     } catch (e) {
       problems.push(accountText('Facebook', e));
@@ -151,7 +197,7 @@ export async function savedSessions(
   }
   if (saved.fb && !exclude.has(saved.fb.id)) {
     const target = (await facebookSaved()).find((t) => t.id === saved.fb?.targetId);
-    if (target) sessions.push(resumeFacebook(saved.fb.id, saved.fb.url, saved.fb.watchUrl, target));
+    if (target) sessions.push(withFreshFacebookEnd(resumeFacebook(saved.fb.id, saved.fb.url, saved.fb.watchUrl, target), target));
     else problems.push('Facebook: saved page not found, so that live could not be ended from here.');
   }
   return { sessions, problems };
@@ -161,7 +207,7 @@ export async function savedSessions(
  * Ends every saved account live and reports plainly what could not be ended.
  * "Start new live" MUST run this first: the save holds one broadcast per
  * platform, so overwriting it without ending the old one orphaned a YouTube
- * broadcast that — auto-stop being off — could sit LIVE for hours with no
+ * broadcast that could sit LIVE for hours (pre-auto-stop broadcasts) with no
  * screen left that knew its id. Callers abort the new live when problems
  * come back, keeping the save (and the retry paths) intact.
  */

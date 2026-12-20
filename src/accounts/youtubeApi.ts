@@ -67,7 +67,7 @@ export async function startYouTube(token: string, opts: { title: string; privacy
   const broadcast = await call<{ id: string; snippet?: { liveChatId?: string } }>(f, token, 'POST', '/liveBroadcasts?part=snippet,status,contentDetails', {
     snippet: { title, description, scheduledStartTime: opts.startTime ?? new Date().toISOString() },
     status: { privacyStatus: opts.privacy, selfDeclaredMadeForKids: false },
-    contentDetails: { enableAutoStart: true, enableAutoStop: false, latencyPreference: 'low', monitorStream: { enableMonitorStream: false } },
+    contentDetails: { enableAutoStart: true, enableAutoStop: true, latencyPreference: 'low', monitorStream: { enableMonitorStream: false } },
   });
   let stream: CreatedStream | undefined;
   try {
@@ -116,9 +116,13 @@ export async function startYouTube(token: string, opts: { title: string; privacy
     // no such field). Keep it so the camera screen's YouTube chat panel never
     // has to go looking for it on a fresh live.
     liveChatId: broadcast.snippet?.liveChatId,
-    // Auto-stop is off (so a dropped connection can come back to the same live), so
-    // ending MUST land here. A fresh token each try: the creation token dies after
-    // ~1 hour, and a long match ending on it left YouTube live for hours (FAISAL).
+    // Auto-stop is ON as the safety net (FAISAL, 2026-12-20: a stopped live sat
+    // LIVE on YouTube for hours): if the end call below fails for any reason
+    // (dead token, quota, no internet), YouTube itself ends the broadcast
+    // around a minute after video stops arriving. The trade-off is real: a
+    // connection drop longer than that minute also ends it, and resuming then
+    // needs a new live/link. Ending promptly matters more. A fresh token each
+    // try: the creation token dies after ~1 hour.
     end: () => endYouTubeBroadcast(broadcast.id, opts.getToken ?? (async () => token), f),
   };
 }
@@ -145,8 +149,9 @@ const ENDED = new Set(['complete', 'revoked']);
  * minutes, or a scheduled one called off) cannot transition to complete, so
  * it is deleted instead, which also guarantees it can never go live later.
  * Throws when every try fails — callers must warn loudly and offer a retry,
- * never swallow: with auto-stop off, a silent failure leaves the channel
- * live for hours.
+ * never swallow. Auto-stop (on at creation) is the backstop, but a broadcast
+ * made before that fix, or one whose encoder is somehow still sending, can
+ * still sit LIVE for hours on a silent failure.
  */
 export async function endYouTubeBroadcast(
   id: string,
@@ -156,7 +161,10 @@ export async function endYouTubeBroadcast(
 ): Promise<void> {
   let last: unknown;
   let forceFresh = false;
-  for (const wait of [0, 2000, 5000, 10000, 20000, 30000]) {
+  // Long enough to outlast auto-stop (~1 minute after video stops) plus a
+  // quota/token hiccup: the lifecycle read at the top of a later try then
+  // sees complete and returns instead of warning over an ended live.
+  for (const wait of [0, 2000, 5000, 10000, 20000, 30000, 60000, 120000]) {
     if (wait) await sleep(wait);
     try {
       const token = await getToken(forceFresh);

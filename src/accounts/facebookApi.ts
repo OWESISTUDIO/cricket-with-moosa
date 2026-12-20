@@ -12,11 +12,44 @@ export interface FbTarget {
   limited?: boolean;
   /** When this token stops working, in ms since the epoch. Absent = unknown (old saves), never expired. */
   expiresAt?: number;
+  /** How durable this token is; page-long-lived/system-user have no expiry date. */
+  tokenKind?: 'page-long-lived' | 'system-user' | 'user-long-lived' | 'short-lived';
 }
 
 /** True when a saved token is known to be past its expiry. No expiry stored means unknown, not expired. */
 export function isFbTargetExpired(t: FbTarget): boolean {
   return typeof t.expiresAt === 'number' && Date.now() >= t.expiresAt;
+}
+
+/**
+ * Plain remaining sign-in time for the live setup sheet. Facebook's login
+ * token is short-lived (about 1-2 hours) and there is no silent refresh
+ * without a server holding the app secret, so a long innings outlives it:
+ * the RTMP live keeps running, only chat/end/resume-checks need the token.
+ * Showing the clock lets the scorer reconnect just before go-live instead
+ * of being asked again and again mid-innings (FAISAL, 2026-12-18).
+ */
+export function fbSignInLeftText(t: FbTarget, now = Date.now()): string | null {
+  if (t.tokenKind === 'page-long-lived' || t.tokenKind === 'system-user') return 'sign-in expire nahi hoga';
+  if (typeof t.expiresAt !== 'number') return null;
+  const mins = Math.floor((t.expiresAt - now) / 60_000);
+  if (mins < 0) return 'sign-in expired';
+  if (mins < 60) return `sign-in ${String(Math.max(mins, 1))} min baqi`;
+  // Long-lived sign-in (~60 days): days, not "1440 ghanta".
+  if (mins >= 48 * 60) return `sign-in ${String(Math.floor(mins / (24 * 60)))} din baqi`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return `sign-in ${String(h)} ghanta${m ? ` ${String(m)} min` : ''} baqi`;
+}
+
+/**
+ * Whether a saved Facebook live may resume sending after its status check
+ * failed. Only a proven-ended live blocks: an expired sign-in (the normal
+ * mid-innings case) or a network failure must not stop the stream resuming
+ * on its saved address while the live is still running on Facebook.
+ */
+export function canResumeFacebookAfterCheck(e: unknown): boolean {
+  return !(e instanceof AccountError && e.reason === 'broadcast-ended');
 }
 
 export interface FacebookTargetsResult {
@@ -26,6 +59,8 @@ export interface FacebookTargetsResult {
   pagesError: AccountError | null;
   /** Chat permissions Facebook did not grant (names/replies will not work); null = could not check. */
   missingChatPermissions?: string[] | null;
+  /** Set when the ~60-day exchange failed and the short 1-2 hour sign-in was kept instead. */
+  longTokenError?: string | null;
 }
 
 type Fetch = typeof fetch;
@@ -100,27 +135,86 @@ async function graphChat<T>(f: Fetch, method: 'GET' | 'POST', path: string, para
 }
 
 /**
+ * Short login token -> ~60-day long-lived user token (Meta's fb_exchange_token).
+ * Needs the app secret: FAISAL enters it in Settings and it lives only in this
+ * phone's secure store (fbAppSecret.ts) — never hardcoded, never in the APK.
+ * Sent in the POST body, never the URL, and scrubbed out of any error text.
+ * Page tokens read with the long-lived user token then have no expiry date
+ * (facebookTargets' userTokenLongLived), so a Page sign-in stops expiring;
+ * the profile itself lasts the ~60 days Meta allows, then one reconnect.
+ */
+export async function exchangeFacebookLongLived(
+  shortLivedToken: string,
+  appSecret: string,
+  f: Fetch = fetch,
+): Promise<{ token: string; expiresAt?: number }> {
+  try {
+    const r = await graph<{ access_token?: string; expires_in?: number }>(f, 'POST', '/oauth/access_token', {
+      grant_type: 'fb_exchange_token',
+      client_id: META.appId,
+      client_secret: appSecret,
+      fb_exchange_token: shortLivedToken,
+    });
+    if (!r.access_token) throw new AccountError('other', 'Facebook long-token exchange returned no token');
+    const expiresIn = Number(r.expires_in ?? '');
+    return {
+      token: r.access_token,
+      ...(Number.isFinite(expiresIn) && expiresIn > 0 ? { expiresAt: Date.now() + expiresIn * 1000 } : {}),
+    };
+  } catch (e) {
+    // The secret must never surface in a message, log or screenshot.
+    if (e instanceof Error && appSecret && e.message.includes(appSecret)) {
+      throw new AccountError(e instanceof AccountError ? e.reason : 'other', e.message.split(appSecret).join('•••'));
+    }
+    throw e;
+  }
+}
+
+/**
  * Pages first, then the profile last (marked limited — Meta restricts profile live). The Pages
  * list failing is reported in `pagesError` instead of silently leaving only the profile.
  * `userExpiresAt` is the user token's expiry from the login response, when Facebook gave one.
  */
-export async function facebookTargets(userToken: string, f: Fetch = fetch, userExpiresAt?: number): Promise<FacebookTargetsResult> {
+export async function facebookTargets(userToken: string, f: Fetch = fetch, userExpiresAt?: number, userTokenLongLived = false): Promise<FacebookTargetsResult> {
   const me = await graph<{ id: string; name: string }>(f, 'GET', '/me', { fields: 'id,name', access_token: userToken });
   let pagesError: AccountError | null = null;
-  const pages = await graph<{ data?: { id: string; name: string; access_token?: string }[] }>(f, 'GET', '/me/accounts', {
-    fields: 'id,name,access_token',
-    limit: '100',
-    access_token: userToken,
-  }).catch((e: unknown) => {
-    pagesError = new AccountError('pages', e instanceof Error ? e.message : String(e));
-    return { data: [] as { id: string; name: string; access_token?: string }[] };
-  });
+  // Issue 52: many Pages. Follow paging cursors (bounded) and dedupe by
+  // id; a later page of results failing keeps the Pages already read
+  // instead of failing the whole connect, and a Page without a token is
+  // skipped, never fatal.
+  type PageRow = { id: string; name: string; access_token?: string };
+  const pageRows: PageRow[] = [];
+  const seenPageIds = new Set<string>();
+  let after: string | undefined;
+  for (let hop = 0; hop < 10 && pageRows.length < 500; hop += 1) {
+    const page = await graph<{ data?: PageRow[]; paging?: { cursors?: { after?: string }; next?: string } }>(f, 'GET', '/me/accounts', {
+      fields: 'id,name,access_token',
+      limit: '100',
+      access_token: userToken,
+      ...(after ? { after } : {}),
+    }).catch((e: unknown) => {
+      if (!pageRows.length) pagesError = new AccountError('pages', e instanceof Error ? e.message : String(e));
+      return null;
+    });
+    if (!page) break;
+    for (const row of page.data ?? []) {
+      if (!row?.id || seenPageIds.has(row.id)) continue;
+      seenPageIds.add(row.id);
+      pageRows.push(row);
+    }
+    after = page.paging?.next
+      ? page.paging.cursors?.after ?? new URLSearchParams(page.paging.next.split('?')[1] ?? '').get('after') ?? undefined
+      : undefined;
+    if (!after) break;
+  }
+  const pages = { data: pageRows };
   const list: FbTarget[] = [];
-  // A Page token minted from a short-lived user token dies with it, so the login's
-  // expiry belongs on the Pages too — otherwise an expired Page token looked
-  // connected right up to the go-live failure.
-  for (const p of pages.data ?? []) if (p.access_token) list.push({ id: p.id, name: p.name, kind: 'page', token: p.access_token, ...(userExpiresAt ? { expiresAt: userExpiresAt } : {}) });
-  list.push({ id: me.id, name: me.name, kind: 'profile', token: userToken, limited: true, ...(userExpiresAt ? { expiresAt: userExpiresAt } : {}) });
+  // A Page token minted from a SHORT-lived user token dies with it, so the
+  // login expiry belongs on those Pages too. From a LONG-lived user token
+  // (server exchange) Meta's Page tokens have no expiration date — stamping
+  // the 60-day user expiry on them would wrongly kill a working Page sign-in.
+  for (const p of pages.data ?? []) if (p.access_token) list.push({ id: p.id, name: p.name, kind: 'page', token: p.access_token, ...(userTokenLongLived ? { tokenKind: 'page-long-lived' as const } : userExpiresAt ? { expiresAt: userExpiresAt, tokenKind: 'short-lived' as const } : {}) });
+  list.push({ id: me.id, name: me.name, kind: 'profile', token: userToken, limited: true, ...(userExpiresAt ? { expiresAt: userExpiresAt } : {}), tokenKind: userTokenLongLived ? 'user-long-lived' : 'short-lived' });
   // Which chat permissions actually came back granted. Commenter names need
   // pages_read_user_content and replying needs pages_manage_engagement;
   // while the Login-for-Business config lacks them, Facebook silently omits
@@ -368,4 +462,48 @@ export async function postFacebookComment(videoId: string, target: FbTarget, mes
     access_token: target.token,
   });
   return typeof made.id === 'string' && made.id ? made.id : null;
+}
+
+/**
+ * Issue 52: disconnect must remove the app's Meta permission, not only
+ * the phone's copy. DELETE /me/permissions with the USER token revokes
+ * the whole grant. Best-effort by design: callers clear local storage
+ * whatever this returns, and an already-expired token simply fails here
+ * (the grant then also dies with the token / can be removed in Facebook
+ * Settings, which the privacy page says).
+ */
+export async function revokeFacebookPermissions(userToken: string, f: Fetch = fetch): Promise<boolean> {
+  if (!userToken) return false;
+  try {
+    await graph(f, 'DELETE', '/me/permissions', { access_token: userToken });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Issue 52: SecureStore values are size-limited (~2 KB on Android), so
+ * 100 Page tokens in one JSON value made the whole connect fail at save
+ * time. Targets are stored as ordered chunks, each safely under the
+ * limit; auth.ts writes chunk keys + a count, and still reads the old
+ * single-value save.
+ */
+export const FB_CHUNK_MAX_BYTES = 1800;
+export function chunkFbTargets(targets: FbTarget[], maxBytes = FB_CHUNK_MAX_BYTES): string[] {
+  const chunks: string[] = [];
+  let current: FbTarget[] = [];
+  const size = (list: FbTarget[]) => new TextEncoder().encode(JSON.stringify(list)).length;
+  for (const t of targets) {
+    // A single oversized entry (very long name) is trimmed, not dropped:
+    // losing the Page entirely is worse than a shortened display name.
+    const entry = size([t]) > maxBytes ? { ...t, name: t.name.slice(0, 60) } : t;
+    if (current.length && size([...current, entry]) > maxBytes) {
+      chunks.push(JSON.stringify(current));
+      current = [];
+    }
+    current.push(entry);
+  }
+  if (current.length || !chunks.length) chunks.push(JSON.stringify(current));
+  return chunks;
 }

@@ -135,16 +135,28 @@ export default function Matches() {
       ) : (
         <>
           {/* All four pills fit on one row, like the image — no scrolling, no cut-off pill. */}
-          <View style={{ flexDirection: 'row', gap: 6, marginBottom: space(3) }}>
+          {/* Issue 56: pills wrap to a second row at large font instead of truncating. */}
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: space(3) }}>
             {FILTERS.map((f) => {
               const on = filter === f.value;
               return (
                 <Pressable key={f.value} accessibilityRole="tab" accessibilityLabel={f.label} accessibilityState={{ selected: on }} onPress={() => {setPicked(null);setFilter(f.value);}} style={({ pressed }) => ({ alignItems: 'center', paddingHorizontal: 10, paddingVertical: 9, borderRadius: radius.pill, backgroundColor: on ? c.primary : c.surface, borderWidth: 1, borderColor: on ? c.primary : c.line, opacity: pressed ? 0.85 : 1 })}>
-                  <Text numberOfLines={1} style={{ color: on ? c.onPrimary : c.text, fontWeight: on ? '800' : '600', fontSize: 12.5 }}>{f.label}</Text>
+                  <Text numberOfLines={1} maxFontSizeMultiplier={1.3} style={{ color: on ? c.onPrimary : c.text, fontWeight: on ? '800' : '600', fontSize: 12.5 }}>{f.label}</Text>
                 </Pressable>
               );
             })}
           </View>
+
+          {/* Issue 55: Highlights list was a dead screen (no entry anywhere).
+              It lives with the matches it is built from. */}
+          <Pressable accessibilityRole="button" accessibilityLabel="Highlights" onPress={() => { if (!deletingRef.current) router.push('/highlights' as never); }} style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 10, padding: space(4), marginBottom: space(3), borderRadius: radius.xl, borderWidth: 1, borderColor: c.line, backgroundColor: pressed ? c.surface2 : c.surface })}>
+            <Ionicons name="film-outline" size={22} color={c.primary} />
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={{ fontWeight: '800', fontSize: 15 }} maxFontSizeMultiplier={1.3}>Highlights</Text>
+              <Text style={{ color: c.muted, fontSize: 12.5 }} maxFontSizeMultiplier={1.3}>Finished matches ke best moments</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color={c.muted} />
+          </Pressable>
 
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1, borderColor: c.line, backgroundColor: c.surface, borderRadius: radius.pill, paddingHorizontal: 14, marginBottom: space(3) }}>
             <Ionicons name="search" size={18} color={c.muted} />

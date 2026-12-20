@@ -1,14 +1,14 @@
 const { withGradleProperties } = require('expo/config-plugins');
 
 /**
- * Drop emulator-only ABIs (x86, x86_64) from release builds so the APK
- * only ships native libraries for real devices: armeabi-v7a + arm64-v8a.
+ * Drop every non-arm64 ABI (armeabi-v7a, x86, x86_64) from release builds so the APK
+ * only ships native libraries for arm64-v8a (FAISAL, 2026-12-20: arm64 only).
  * React Native reads the `reactNativeArchitectures` gradle property.
  */
 function withAbiFilters(config) {
   return withGradleProperties(config, (config) => {
     const key = 'reactNativeArchitectures';
-    const value = 'armeabi-v7a,arm64-v8a';
+    const value = 'arm64-v8a';
     const existing = config.modResults.find(
       (item) => item.type === 'property' && item.key === key
     );
@@ -20,7 +20,7 @@ function withAbiFilters(config) {
     // AARs (WebRTC for Camera 2 internet) ship x86 libs too; the RN
     // property does not filter those, so exclude them at packaging.
     const exKey = 'android.packagingOptions.excludes';
-    const exValue = 'lib/x86/**,lib/x86_64/**';
+    const exValue = 'lib/armeabi-v7a/**,lib/x86/**,lib/x86_64/**';
     const exExisting = config.modResults.find(
       (item) => item.type === 'property' && item.key === exKey
     );
