@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { chipFor, stripFor } from '@/design/scoreModel';
-import { oversText } from '@/engine/replay';
+import { inningsQuotaOvers, oversText } from '@/engine/replay';
 import type { MatchEvent, MatchState, PlayerId } from '@/engine/types';
 import { Badge, Card, Segmented, TeamDot } from '@/ui/kit';
 import { Text } from '@/ui/Text';
@@ -105,12 +105,12 @@ export function OverviewCard({ state, colours }: { state: MatchState; colours: [
           <View style={{ flex: 1 }}>
             <Text style={{ color: c.muted, fontWeight: '600', fontSize: 13 }}>
               {team.name}
-              {state.innings.length === 2 ? ' · 2nd innings' : ''}
+              {inn.superOver ? ' · Super Over' : state.innings.length === 2 ? ' · 2nd innings' : ''}
             </Text>
             <Text style={{ color: c.text, fontWeight: '800', fontSize: 34, lineHeight: 40 }}>
               {inn.runs}/{inn.wickets}{' '}
               <Text style={{ color: c.muted, fontWeight: '500', fontSize: 16 }}>
-                ({oversText(inn.legalBalls, bpo)}/{state.setup.overs} ov)
+                ({oversText(inn.legalBalls, bpo)}/{inningsQuotaOvers(state, inn)} ov)
               </Text>
             </Text>
           </View>

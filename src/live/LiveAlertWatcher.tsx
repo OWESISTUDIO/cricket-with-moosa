@@ -6,7 +6,7 @@ import { Platform } from 'react-native';
 import { useRole, useViewerPrefs } from '@/store/role';
 import { watchTeamPage } from './teamPage';
 import { watchDirectory, type PublicCard } from './sync';
-import { appearedForTeam } from './liveAlerts';
+import { alertTransition } from './liveAlerts';
 
 /**
  * Live alerts (item 89) — the live half of src/live/liveAlerts: while a
@@ -95,6 +95,7 @@ export function LiveAlertWatcher() {
   const prefs = useViewerPrefs();
   const active = role === 'viewer' && prefs.followCode !== '' && prefs.liveAlerts;
   const teamNameRef = useRef('');
+  const teamCodesRef = useRef<string[]>([]);
   const seenRef = useRef<Set<string> | null>(null);
 
   // The followed team's name comes from its own published page (retained,
@@ -103,6 +104,8 @@ export function LiveAlertWatcher() {
     if (!active) return;
     return watchTeamPage(prefs.followCode, (page) => {
       teamNameRef.current = page.name;
+      // Issue 44: match cards by stable code (legacy included).
+      teamCodesRef.current = [page.code, page.legacyCode ?? '', prefs.followCode].filter(Boolean);
     });
   }, [active, prefs.followCode]);
 
@@ -130,18 +133,15 @@ export function LiveAlertWatcher() {
     // burying the prompt behind a settings trip. A refusal is remembered by
     // the OS (canAskAgain) and the My Team card explains the state.
     void requestAlertPermission();
+    // New follow = new baseline (issue 41): the old team's seen set
+    // must not swallow or invent this team's first alerts.
+    seenRef.current = null;
     return watchDirectory((cards) => {
-      const name = teamNameRef.current;
-      if (!name) return;
-      if (!seenRef.current) {
-        // The session's first list is the baseline: already-live matches
-        // are not news (see liveAlerts.ts).
-        seenRef.current = new Set(cards.map((card) => card.code));
-        return;
-      }
-      const fresh = appearedForTeam(seenRef.current, cards, name);
-      for (const card of cards) seenRef.current.add(card.code);
-      for (const card of fresh) void fireLiveNotification(card, name);
+      // Baseline is taken even before the team name arrives (issue
+      // 41): skipping it notified already-live matches on app open.
+      const { fresh, seen } = alertTransition(seenRef.current, cards, teamNameRef.current, teamCodesRef.current);
+      seenRef.current = seen;
+      for (const card of fresh) void fireLiveNotification(card, teamNameRef.current || card.title);
     });
   }, [active, prefs.followCode]);
 

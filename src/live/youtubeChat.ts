@@ -320,6 +320,9 @@ export class YouTubeChat {
   private quotaStreak = 0;
   private rateStreak = 0;
   private retryStreak = 0;
+  /** Comments have flowed at least once: one transient poll failure must not flash an error. */
+  private confirmedLive = false;
+  private transientStreak = 0;
   /** The last concrete reason chat could not connect, shown in the panel once waiting drags on. */
   private lastDetail: string | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -388,7 +391,6 @@ export class YouTubeChat {
       this.token = token;
       return token;
     } catch {
-      if (gen === this.generation) this.setStatus('error', chatErrorText('auth'));
       return null;
     }
   }
@@ -421,6 +423,27 @@ export class YouTubeChat {
     return this.notLiveStreak <= WAITING_SLOW_ATTEMPTS ? WAITING_POLL_MS : WAITING_SLOW_POLL_MS;
   }
 
+  /**
+   * FAISAL, 2026-12-19: comments arrived, an error flashed, then comments
+   * arrived again. Once chat has confirmed live, the first two consecutive
+   * transient failures (network, a stale-token 401 that refresh could not
+   * heal in-cycle, quota/rate, a momentary not-live read) keep the panel
+   * Live with no error line and retry soon; only a persistent failure
+   * (third in a row) is shown, truthfully. Before first success, failures
+   * show at once as before.
+   */
+  private transientFailure(notice: string, delay: number, status: YtChatStatus = 'error', retryCapMs = 15_000): number {
+    if (this.confirmedLive) {
+      this.transientStreak += 1;
+      if (this.transientStreak <= 2) {
+        this.setStatus('live', null);
+        return Math.min(delay, retryCapMs);
+      }
+    }
+    this.setStatus(status, notice);
+    return delay;
+  }
+
   async step(): Promise<number> {
     const gen = this.generation;
     const f = this.deps.fetch ?? fetch;
@@ -428,7 +451,7 @@ export class YouTubeChat {
     if (gen !== this.generation) return 0;
     if (!token) {
       this.retryStreak += 1;
-      return quotaBackoffMillis('retry', this.retryStreak);
+      return this.transientFailure(chatErrorText('auth'), quotaBackoffMillis('retry', this.retryStreak));
     }
 
     if (!this.chatId) {
@@ -438,10 +461,12 @@ export class YouTubeChat {
       this.chatId = found;
     }
 
-    try {
+    let currentToken = token;
+    let authRetried = false;
+    for (;;) try {
       // Counted before the call: a refused list call still costs quota.
       this.pollsUsed += 1;
-      const page = parseChatListPage(await listYouTubeChat(token, this.chatId, this.pageToken, f));
+      const page = parseChatListPage(await listYouTubeChat(currentToken, this.chatId, this.pageToken, f));
       if (gen !== this.generation) return 0;
       this.pageToken = page.nextPageToken;
       let fresh = 0;
@@ -463,6 +488,8 @@ export class YouTubeChat {
       this.quotaStreak = 0;
       this.rateStreak = 0;
       this.retryStreak = 0;
+      this.confirmedLive = true;
+      this.transientStreak = 0;
       this.lastDetail = null;
       this.setStatus('live', null);
       return adaptivePollDelayMillis(page.pollingIntervalMillis, this.quietStreak, this.pollsUsed);
@@ -477,6 +504,11 @@ export class YouTubeChat {
             // live starts, so re-resolving it every try would just spend an
             // extra API call per waiting cycle. Only the page token resets.
             this.pageToken = undefined;
+            if (this.confirmedLive && this.transientStreak < 2) {
+              return this.transientFailure(chatErrorText('not-live'), WAITING_FAST_POLL_MS, 'waiting');
+            }
+            this.confirmedLive = false;
+            this.transientStreak = 0;
             return this.waitingStep(`YouTube: ${String(e.status)} ${e.reason} — broadcast chat is not live yet.`);
           case 'chat-ended':
             this.setStatus('ended', chatErrorText('chat-ended'));
@@ -484,20 +516,39 @@ export class YouTubeChat {
           case 'chat-disabled':
             this.setStatus('disabled', chatErrorText('chat-disabled'));
             return 0;
-          case 'auth':
+          case 'auth': {
+            // The common intermittent case: the cached token expired
+            // mid-match. Refresh and retry THIS poll at once instead of
+            // flashing "sign-in expired" for 30s and then recovering.
             this.token = null;
             this.forceFreshToken = true;
-            this.setStatus('error', chatErrorText('auth'));
+            if (!authRetried) {
+              authRetried = true;
+              const fresh = await this.tokenNow(gen);
+              if (gen !== this.generation) return 0;
+              if (fresh) {
+                currentToken = fresh;
+                continue;
+              }
+            }
             this.retryStreak += 1;
-            return quotaBackoffMillis('retry', this.retryStreak);
-          case 'quota':
-            this.setStatus(this.status === 'live' ? 'live' : 'error', chatErrorText('quota'));
+            return this.transientFailure(chatErrorText('auth'), quotaBackoffMillis('retry', this.retryStreak));
+          }
+          case 'quota': {
             this.quotaStreak += 1;
-            return quotaBackoffMillis('quota', this.quotaStreak);
-          case 'rate':
-            this.setStatus(this.status === 'live' ? 'live' : 'error', chatErrorText('quota'));
+            const delay = quotaBackoffMillis('quota', this.quotaStreak);
+            // Backoff is never shortened (quota), only the error flash is held.
+            return this.confirmedLive && this.transientStreak < 2
+              ? this.transientFailure(chatErrorText('quota'), delay, 'live', delay)
+              : (this.setStatus(this.status === 'live' ? 'live' : 'error', chatErrorText('quota')), delay);
+          }
+          case 'rate': {
             this.rateStreak += 1;
-            return quotaBackoffMillis('rate', this.rateStreak);
+            const delay = quotaBackoffMillis('rate', this.rateStreak);
+            return this.confirmedLive && this.transientStreak < 2
+              ? this.transientFailure(chatErrorText('quota'), delay, 'live', delay)
+              : (this.setStatus(this.status === 'live' ? 'live' : 'error', chatErrorText('quota')), delay);
+          }
           default: {
             // Unclassified failure (including a bare 404 with no reason): show
             // YouTube's actual status/reason at once — never dress it up as
@@ -513,15 +564,13 @@ export class YouTubeChat {
               this.setStatus('error', `${chatErrorText('other', detail)} Checking the chat id again…`);
               return WAITING_FAST_POLL_MS;
             }
-            this.setStatus('error', chatErrorText('other', detail));
             this.retryStreak += 1;
-            return quotaBackoffMillis('retry', this.retryStreak);
+            return this.transientFailure(chatErrorText('other', detail), quotaBackoffMillis('retry', this.retryStreak));
           }
         }
       }
-      this.setStatus('error', 'Could not reach YouTube. Chat will keep trying.');
       this.retryStreak += 1;
-      return quotaBackoffMillis('retry', this.retryStreak);
+      return this.transientFailure('Could not reach YouTube. Chat will keep trying.', quotaBackoffMillis('retry', this.retryStreak));
     }
   }
 

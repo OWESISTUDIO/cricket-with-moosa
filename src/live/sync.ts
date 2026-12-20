@@ -82,7 +82,10 @@ export interface PublicCard {
   v: 1;
   code: string;
   title: string;
-  teams: [{ name: string; short: string; colour: string }, { name: string; short: string; colour: string }];
+  teams: [
+    { name: string; short: string; colour: string; code?: string },
+    { name: string; short: string; colour: string; code?: string },
+  ];
   overs: number;
   /** The batting side's score, e.g. "LHR 124/3 (14.2)"; empty before the first ball. */
   score: string;
@@ -130,6 +133,20 @@ const DIRECTORY_TICK_MS = 60 * 1000;
  */
 export const CLOCK_SKEW_MS = 2 * 60 * 1000;
 
+/**
+ * Issue 43: a scorer phone whose clock runs fast (automatic time off)
+ * had every snapshot/card rejected past the 2-minute window — viewers
+ * sat on "waiting" with no reason anywhere. A plausible clock error
+ * (up to 12 h) is now tolerated and CLAMPED to the skew window on
+ * read, so it cannot win newest-wins forever; only a far-future
+ * stamp (the spoof shape) is still rejected outright.
+ */
+export const MAX_CLOCK_SKEW_MS = 12 * 3600_000;
+
+/** A future stamp clamped into the skew window (issue 43). */
+export const clampFutureStamp = (at: number, now: number = Date.now()): number =>
+  Math.min(at, now + CLOCK_SKEW_MS);
+
 /** One team on a public card: the directory renders name and colour unconditionally, so a
  * null or wrongly-typed team entry used to throw on render. Bounds mirror isTeam/isPlayer
  * (short ≤ 12, name ≤ 120); colour is a short string, not a validated colour — any string
@@ -144,7 +161,10 @@ function isCardTeam(x: unknown): boolean {
     x.short.length <= 12 &&
     isStr(x.colour) &&
     canonicalId(x.colour).length > 0 &&
-    x.colour.length <= 64
+    x.colour.length <= 64 &&
+    // Issue 44: the followed team's stable code, when the publisher
+    // knows it. Optional — older cards carry none.
+    (x.code === undefined || (isStr(x.code) && /^[A-Z0-9]{6}$/.test(canonicalCode(x.code))))
   );
 }
 
@@ -159,7 +179,7 @@ export function isCard(value: unknown): value is PublicCard {
   if (!v || v.v !== 1 || typeof v.code !== 'string' || !LIVE_CODE_PATTERN.test(canonicalCode(v.code)) || !isNum(v.updatedAt) || !Array.isArray(v.teams) || v.teams.length !== 2) return false;
   // A card dated ahead of now is not "fresh": the old freshness check (age < 4h) treated a
   // negative age as fresh forever. Reject anything past the clock-skew window.
-  if (v.updatedAt > Date.now() + CLOCK_SKEW_MS) return false;
+  if (v.updatedAt > Date.now() + MAX_CLOCK_SKEW_MS) return false;
   // The directory dereferences teams[0].name/.colour and calls score.replace(...) with no
   // error boundary, so every field it touches must be the right shape here: a card with
   // teams:[null,null] or a numeric score/title used to pass and crash the screen on render.
@@ -177,7 +197,7 @@ export function isCard(value: unknown): value is PublicCard {
   // The staleness stamp gets the same far-future rejection as updatedAt: a
   // year-3000 stamp would otherwise read as "just scored" forever and defeat
   // the abandoned-match rule entirely.
-  if (v.lastScoringAt !== undefined && (!isNum(v.lastScoringAt) || v.lastScoringAt < 0 || v.lastScoringAt > Date.now() + CLOCK_SKEW_MS)) return false;
+  if (v.lastScoringAt !== undefined && (!isNum(v.lastScoringAt) || v.lastScoringAt < 0 || v.lastScoringAt > Date.now() + MAX_CLOCK_SKEW_MS)) return false;
   return true;
 }
 
@@ -185,13 +205,15 @@ export function isCard(value: unknown): value is PublicCard {
 export function cleanPublicCard(card: PublicCard, code = canonicalCode(card.code)): PublicCard {
   card.v = 1;
   card.code = code;
-  card.updatedAt = canonicalStamp(card.updatedAt);
+  // Issue 43: clamp a fast-clock stamp into the skew window.
+  card.updatedAt = clampFutureStamp(canonicalStamp(card.updatedAt));
   card.overs = canonicalNumber(card.overs);
-  if (card.lastScoringAt !== undefined) card.lastScoringAt = canonicalStamp(card.lastScoringAt);
+  if (card.lastScoringAt !== undefined) card.lastScoringAt = clampFutureStamp(canonicalStamp(card.lastScoringAt));
   card.title = canonicalText(card.title);
   card.score = canonicalText(card.score);
   card.teams = card.teams.map((t) => ({
     name: canonicalText(t.name), short: canonicalText(t.short), colour: healColour(t.colour),
+    ...(t.code ? { code: canonicalCode(t.code) } : {}),
   })) as PublicCard['teams'];
   const watch = cleanWatchLinks(card.watch);
   if (watch[0] || watch[1]) card.watch = watch;
@@ -477,7 +499,7 @@ export function isSnapshot(value: unknown): value is LiveSnapshot {
   // clock-skew window is allowed; anything past it is rejected. (This stops the timestamp
   // trick only — see the CLOCK_SKEW_MS comment: a current-timestamp fake is still accepted,
   // because the payload carries no signature.)
-  if (v.updatedAt <= 0 || v.updatedAt > Date.now() + CLOCK_SKEW_MS) return false;
+  if (v.updatedAt <= 0 || v.updatedAt > Date.now() + MAX_CLOCK_SKEW_MS) return false;
   // 10,000, the stored-match cap (isUsable): at 5,000 a long stored match
   // published a snapshot every viewer rejected wholesale. The payload byte
   // cap in watchLive/LivePublisher remains the real size bound.
@@ -498,7 +520,7 @@ export function isSnapshot(value: unknown): value is LiveSnapshot {
     !/^(\d{1,2}[:.;h\-_,]\d{1,2}(:\d{1,2})?|\d{3,4}|\d{1,2}h?)([ap]\.?m\.?|[ap])?$/i.test(canonicalId(v.scheduledTime)))) return false;
   if (v.venue !== undefined && (!isStr(v.venue) || !canonicalText(v.venue) || v.venue.length > 120)) return false;
   if (v.highlights !== undefined && !isHighlights(v.highlights)) return false;
-  if (v.lastScoringAt !== undefined && (!isNum(v.lastScoringAt) || v.lastScoringAt < 0 || v.lastScoringAt > Date.now() + CLOCK_SKEW_MS)) return false;
+  if (v.lastScoringAt !== undefined && (!isNum(v.lastScoringAt) || v.lastScoringAt < 0 || v.lastScoringAt > Date.now() + MAX_CLOCK_SKEW_MS)) return false;
   return true;
 }
 
@@ -527,10 +549,10 @@ export function cleanLiveSnapshot(snap: LiveSnapshot): LiveSnapshot {
   const clean = (v: string) => canonicalText(v);
   snap.v = 1;
   delete (snap as { poll?: unknown }).poll;
-  snap.updatedAt = canonicalStamp(snap.updatedAt);
+  snap.updatedAt = clampFutureStamp(canonicalStamp(snap.updatedAt));
   if (snap.angle !== undefined) snap.angle = canonicalNumber(snap.angle) as 1 | 2;
   if (snap.scheduledDay !== undefined) snap.scheduledDay = canonicalStamp(snap.scheduledDay);
-  if (snap.lastScoringAt !== undefined) snap.lastScoringAt = canonicalStamp(snap.lastScoringAt);
+  if (snap.lastScoringAt !== undefined) snap.lastScoringAt = clampFutureStamp(canonicalStamp(snap.lastScoringAt));
   snap.setup = {
     ...snap.setup,
     overs: canonicalNumber(snap.setup.overs),
@@ -605,9 +627,23 @@ export class LivePublisher {
       };
       payload = JSON.stringify(noLogos);
       bytes = new TextEncoder().encode(payload).length;
-      if (bytes > MAX_SNAPSHOT_BYTES && snapshot.highlights?.length) {
-        const bare = { ...noLogos };
+      if (bytes > MAX_SNAPSHOT_BYTES) {
+        // Issue 42: trim every extra before giving up — highlights,
+        // venue/plan, watch links, ball speeds. The score itself
+        // (setup + events) is the last thing standing.
+        const bare: LiveSnapshot = {
+          ...noLogos,
+          events: noLogos.events.map((e) => {
+            if (e.type !== 'ball' || e.speedKmh === undefined) return e;
+            const { speedKmh: _dropped, ...rest } = e;
+            return rest;
+          }),
+        };
         delete bare.highlights;
+        delete bare.venue;
+        delete bare.scheduledDay;
+        delete bare.scheduledTime;
+        delete bare.watch;
         payload = JSON.stringify(bare);
         bytes = new TextEncoder().encode(payload).length;
       }
@@ -618,7 +654,10 @@ export class LivePublisher {
       // queuing it as retained would also replace the good snapshot. So skip it, keep the
       // last successfully published snapshot in place, and say so instead of failing silently.
       this.lastPublishOk = false;
-      this.publishError = `Live snapshot is ${String(bytes)} bytes, over the ${String(MAX_SNAPSHOT_BYTES)}-byte broker limit; kept the last published snapshot.`;
+      // Plain words for the scorer (issue 42): this reaches his
+      // scoring screen via usePublishError — silence here left
+      // viewers frozen while he scored on, unaware.
+      this.publishError = 'Live score viewers tak nahi ja raha — match ka data bohat bara ho gaya hai. Scoring is phone par chalti rahegi; naya match shuru karne se live score wapis chalega.';
       console.warn(this.publishError);
       return;
     }
@@ -687,9 +726,13 @@ export function watchLive(
           if (!active || topic !== topicFor(code) || !fitsPayload(payload, MAX_SNAPSHOT_BYTES)) return;
           try {
             const parsed: unknown = parseJsonText(payload);
+            // Clean (and clamp a fast clock, issue 43) BEFORE the
+            // newest-wins compare: the raw future stamp as `newest`
+            // blocked every real update after the scorer fixed his
+            // clock and stamps came back to earth.
+            if (isSnapshot(parsed)) cleanLiveSnapshot(parsed);
             if (isSnapshot(parsed) && parsed.updatedAt > newest) {
               newest = parsed.updatedAt;
-              cleanLiveSnapshot(parsed);
               // A remote logo URL in a snapshot is treated as no logo: the viewer's
               // phone must never fetch an arbitrary URL a stranger published to this
               // public topic. The snapshot itself stays viewable.

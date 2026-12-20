@@ -13,7 +13,7 @@ export const DEFAULT_CONFIG: ProConfig = {
   v: 1,
   issued: 0,
   plans: [
-    { days: 30, price: 'Rs 3,000', label: '1 month' },
+    { days: 30, price: 'Rs 3,500', label: '1 month' },
     { days: 365, price: 'Rs 20,000', label: '1 year' },
   ],
   pay: {},

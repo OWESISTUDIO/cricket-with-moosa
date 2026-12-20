@@ -38,7 +38,11 @@ export type AutoSpeedState =
   // to the following delivery — the pendingSpeed lesson (42C/43C) on
   // the auto path, which no panel effect cleared. Consumers attach /
   // offer it only while their context still matches.
-  | { status: 'measured'; speedKmh: number; confidence: ConfidenceBand; at: number; context?: string }
+  // Batch 2 (16/17): `key` is the exact ball's identity (speedBall.ts)
+  // and `applied` says the background already attached this speed to
+  // that ball. An applied speed is display-only: SpeedTimer must not
+  // offer Use, or the same medium speed landed on two balls.
+  | { status: 'measured'; speedKmh: number; confidence: ConfidenceBand; at: number; context?: string; key?: string; applied?: boolean }
   | { status: 'failed'; reason: string; at: number; context?: string };
 
 let enabled = true; // Default ON — see the module comment.
@@ -47,6 +51,16 @@ let settingLoadPromise: Promise<void> | null = null;
 /** A toggle made while the saved setting was still reading wins over it. */
 let changedBeforeLoad = false;
 let state: AutoSpeedState = { status: 'idle' };
+/**
+ * Ball identities whose speed has already been spent — attached by the
+ * background or armed by the scorer's Use tap. Single consumption
+ * (issue 16): the same identity can never apply twice, across clear,
+ * panel remount or a replay re-measuring the same ball. Bounded; a
+ * match has far fewer balls than the cap.
+ */
+const consumedKeys = new Set<string>();
+/** Balls the measure queue had to skip (backlog/stale), per match — surfaced, never silent (issue 18). */
+let droppedNotice: { matchId: string; count: number; at: number } | null = null;
 let expiryTimer: ReturnType<typeof setTimeout> | null = null;
 const listeners = new Set<() => void>();
 
@@ -157,7 +171,13 @@ export function setAutoSpeedMeasuring(context?: string): void {
 }
 
 /** The detector measured a speed for the last delivery. */
-export function suggestAutoSpeed(speedKmh: number, confidence: ConfidenceBand, at = Date.now(), context?: string): void {
+export function suggestAutoSpeed(
+  speedKmh: number,
+  confidence: ConfidenceBand,
+  at = Date.now(),
+  context?: string,
+  identity?: { key?: string; applied?: boolean },
+): void {
   // Only a plausible, fresh measurement may attach to the next ball: a
   // stale or out-of-range one (a delayed remote suggestion) would either
   // leak onto the wrong delivery or be refused by the engine at record.
@@ -168,7 +188,16 @@ export function suggestAutoSpeed(speedKmh: number, confidence: ConfidenceBand, a
   // past its minute; clamp to now. Staleness of a REMOTE suggestion is
   // refused in apply.ts, where the command arrives.
   const effectiveAt = Math.min(at, Date.now());
-  state = { status: 'measured', speedKmh, confidence, at: effectiveAt, ...(context ? { context } : {}) };
+  const key = identity?.key;
+  // An identity already spent stays spent however it is re-suggested.
+  const applied = identity?.applied === true || (key !== undefined && consumedKeys.has(key));
+  if (applied && key !== undefined) rememberConsumed(key);
+  state = {
+    status: 'measured', speedKmh, confidence, at: effectiveAt,
+    ...(context ? { context } : {}),
+    ...(key !== undefined ? { key } : {}),
+    ...(applied ? { applied: true } : {}),
+  };
   armExpiry(effectiveAt);
   emit();
 }
@@ -179,6 +208,72 @@ export function noteAutoSpeedFailed(reason: string, context?: string): void {
   state = { status: 'failed', reason, at, ...(context ? { context } : {}) };
   armExpiry(at);
   emit();
+}
+
+function rememberConsumed(key: string): void {
+  consumedKeys.add(key);
+  if (consumedKeys.size > 400) {
+    const oldest = consumedKeys.values().next().value;
+    if (oldest !== undefined) consumedKeys.delete(oldest);
+  }
+}
+
+/**
+ * Spend this ball's speed exactly once (issue 16). Returns true only
+ * for the first application — background attach or the scorer's Use
+ * tap, whichever comes first. An already-applied/consumed identity,
+ * or a key that is not the standing suggestion's, is refused, so a
+ * medium speed can never land on two balls.
+ */
+export function consumeAutoSpeed(key?: string): boolean {
+  if (key !== undefined && consumedKeys.has(key)) return false;
+  if (state.status === 'measured' && state.applied) return false;
+  if (key !== undefined && state.status === 'measured' && state.key !== undefined && state.key !== key) return false;
+  if (key !== undefined) rememberConsumed(key);
+  if (state.status === 'measured') {
+    state = { ...state, applied: true };
+    emit();
+  }
+  return true;
+}
+
+/** Whether this ball identity's speed has already been spent. */
+export function isAutoSpeedConsumed(key: string): boolean {
+  return consumedKeys.has(key);
+}
+
+/**
+ * Account for balls the measure queue skipped (issue 18): backlog
+ * overflow or a stale identity. Cumulative per match and shown in
+ * the speed panel — a skipped ball is stated honestly, never
+ * silently dropped and never promised a speed the detector may not
+ * have been able to read anyway.
+ */
+export function noteAutoSpeedDropped(matchId: string, count: number, reason: string): void {
+  if (count <= 0) return;
+  droppedNotice = {
+    matchId,
+    count: (droppedNotice?.matchId === matchId ? droppedNotice.count : 0) + count,
+    at: Date.now(),
+  };
+  console.warn(`[auto-speed] ${String(count)} ball(s) skipped (${reason}); total ${String(droppedNotice.count)} this match`);
+  emit();
+}
+
+export function getAutoSpeedDropped(matchId: string): { matchId: string; count: number; at: number } | null {
+  return droppedNotice?.matchId === matchId ? droppedNotice : null;
+}
+
+export function useAutoSpeedDropped(matchId: string): { matchId: string; count: number; at: number } | null {
+  return useSyncExternalStore(
+    (onChange) => {
+      listeners.add(onChange);
+      return () => {
+        listeners.delete(onChange);
+      };
+    },
+    () => getAutoSpeedDropped(matchId),
+  );
 }
 
 /** The ball was recorded (or the suggestion was dismissed): forget this delivery. */

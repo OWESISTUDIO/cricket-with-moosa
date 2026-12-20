@@ -48,6 +48,8 @@ export interface TeamPage {
   v: 1;
   kind: 'team';
   code: string;
+  /** Pre-issue-44 follow code (id+name), so old followers still land here. */
+  legacyCode?: string;
   name: string;
   colour: string;
   record: { played: number; won: number; lost: number; tied: number; noResult: number };
@@ -78,16 +80,26 @@ const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
  * shared on WhatsApp and typed by a follower months later.
  */
 export function teamCodeFor(team: Pick<StoredTeam, 'id' | 'name'>): string {
-  // A '|' in the id or name made ("a|b","c") and ("a","b|c") one seed and
-  // one follow code for two teams. JSON only then: every pipe-free team's
-  // published code stays exactly what followers already have.
-  // The seed is the healed identity: a padded id/name minted one code
-  // before the reload heal and another after it.
+  // Issue 44: the seed is the team's stored id ALONE. The name used to
+  // ride in it, so renaming a team silently changed its follow code
+  // and every follower's page went dead. The id never changes across
+  // a rename, so neither does the code. Followers holding the old
+  // (id+name) code are served by legacyTeamCodeFor below: the page is
+  // published on that topic too, and carries it as legacyCode.
+  return codeFromSeed(`team|${canonicalId(team.id)}`);
+}
+
+/** The pre-issue-44 code (id+name seed), for followers who already hold it. */
+export function legacyTeamCodeFor(team: Pick<StoredTeam, 'id' | 'name'>): string {
   const id = canonicalId(team.id);
   const name = foldedText(team.name);
   const seed = id.includes('|') || name.includes('|')
     ? JSON.stringify([id, name])
     : `${id}|${name}`;
+  return codeFromSeed(seed);
+}
+
+function codeFromSeed(seed: string): string {
   let h = 0x811c9dc5;
   for (let i = 0; i < seed.length; i++) {
     h ^= seed.charCodeAt(i);
@@ -163,7 +175,7 @@ export function teamPageData(
       const r = st.result;
       const verdict =
         r?.kind === 'won'
-          ? `${st.setup.teams[r.winner]?.name ?? 'A team'} won by ${String(r.margin)} ${r.by === 'runs' ? 'runs' : 'wickets'}`
+          ? `${st.setup.teams[r.winner]?.name ?? 'A team'} won by ${String(r.margin)} ${r.by === 'runs' ? 'runs' : 'wickets'}${r.superOver ? ' (Super Over)' : ''}`
           : r?.kind === 'tie'
             ? 'Match tied'
             : 'No result';
@@ -189,6 +201,7 @@ export function teamPageData(
     v: 1,
     kind: 'team',
     code: teamCodeFor(team),
+    legacyCode: legacyTeamCodeFor(team),
     name: canonicalText(team.name).slice(0, 200).trimEnd() || 'Team',
     colour: canonicalId(team.colour).slice(0, 64) || '#D62828',
     record: { played: record.played, won: record.won, lost: record.lost, tied: record.tied, noResult: record.noResult },
@@ -213,7 +226,8 @@ export function isTeamPage(x: unknown): x is TeamPage {
   return (
     p.v === 1 &&
     typeof p.kind === 'string' && canonicalEnum(p.kind) === 'team' &&
-    typeof p.code === 'string' && isCode(canonicalCode(p.code)) && isText(p.name) && canonicalText(p.name).length > 0 && isText(p.colour, 64) && canonicalId(p.colour).length > 0 &&
+    typeof p.code === 'string' && isCode(canonicalCode(p.code)) &&
+    (p.legacyCode === undefined || (typeof p.legacyCode === 'string' && isCode(canonicalCode(p.legacyCode)))) && isText(p.name) && canonicalText(p.name).length > 0 && isText(p.colour, 64) && canonicalId(p.colour).length > 0 &&
     isRecord(p.record) && ['played', 'won', 'lost', 'tied', 'noResult'].every((key) => isCount((p.record as unknown as Record<string, unknown>)[key])) &&
     (p.topScorer === undefined || (isRecord(p.topScorer) && isText(p.topScorer.name) && canonicalText(p.topScorer.name).length > 0 && isCount(p.topScorer.runs))) &&
     (p.topBowler === undefined || (isRecord(p.topBowler) && isText(p.topBowler.name) && canonicalText(p.topBowler.name).length > 0 && isCount(p.topBowler.wickets))) &&
@@ -236,6 +250,7 @@ export function isTeamPage(x: unknown): x is TeamPage {
 export function cleanTeamPage(page: TeamPage): TeamPage {
   page.v = 1;
   page.code = canonicalCode(page.code);
+  if (page.legacyCode) page.legacyCode = canonicalCode(page.legacyCode);
   page.name = canonicalText(page.name);
   page.colour = healColour(page.colour);
   page.updatedAt = canonicalStamp(page.updatedAt);
@@ -262,17 +277,33 @@ export function publishTeamPage(page: TeamPage): boolean {
   const clients = BROKERS.map((url) => new MqttClient({ url, clientId: randomId('cwm-tp') }));
   for (const c of clients) {
     c.publish(teamTopic(page.code), payload);
+    // Old followers hold the legacy code (issue 44): same page there.
+    if (page.legacyCode && page.legacyCode !== page.code) c.publish(teamTopic(page.legacyCode), payload);
     c.publish(teamNameTopic(page.name), payload);
     c.closeAfterFlush(2500);
   }
   return true;
 }
 
-/** Takes a team's page down (deleted/renamed): empty retained publishes clear both topics. */
+/** Rename (issue 44): only the old NAME alias comes down. The follow
+ * code is stable across a rename, so clearing the code topics (the old
+ * behaviour) killed every follower for a name change. The retained
+ * page shows the old name until the organizer republishes, exactly
+ * like any other team edit. */
+export function unpublishTeamNameAlias(name: string): void {
+  const clients = BROKERS.map((url) => new MqttClient({ url, clientId: randomId('cwm-tp') }));
+  for (const c of clients) {
+    c.publish(teamNameTopic(name), '');
+    c.closeAfterFlush(2500);
+  }
+}
+
+/** Takes a team's page down (deleted): empty retained publishes clear all topics. */
 export function unpublishTeamPage(team: Pick<StoredTeam, 'id' | 'name'>): void {
   const clients = BROKERS.map((url) => new MqttClient({ url, clientId: randomId('cwm-tp') }));
   for (const c of clients) {
     c.publish(teamTopic(teamCodeFor(team)), '');
+    c.publish(teamTopic(legacyTeamCodeFor(team)), '');
     c.publish(teamNameTopic(team.name), '');
     c.closeAfterFlush(2500);
   }
@@ -299,7 +330,7 @@ export function watchTeamPageTopic(topic: string, onPage: (p: TeamPage) => void,
           if (!active || receivedTopic !== topic || !fitsPayload(payload, MAX_PAGE_BYTES)) return;
           try {
             const parsed: unknown = parseJsonText(payload);
-            if (isTeamPage(parsed) && (topic === teamTopic(parsed.code) || topic === teamNameTopic(parsed.name)) && parsed.updatedAt > newest) {
+            if (isTeamPage(parsed) && (topic === teamTopic(parsed.code) || (parsed.legacyCode && topic === teamTopic(parsed.legacyCode)) || topic === teamNameTopic(parsed.name)) && parsed.updatedAt > newest) {
               newest = parsed.updatedAt;
               onPage(cleanTeamPage(parsed));
             }

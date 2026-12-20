@@ -18,8 +18,33 @@ import { canonicalCode, canonicalText } from './inputLimits';
  * closed is never announced. That limit is stated on the My Team screen,
  * not hidden.
  */
-export function appearedForTeam(seen: ReadonlySet<string>, cards: readonly PublicCard[], teamName: string): PublicCard[] {
-  if (!canonicalText(teamName)) return [];
+export interface AlertTransition {
+  fresh: PublicCard[];
+  seen: Set<string>;
+}
+
+/**
+ * One directory update through the alert state (issue 41). The first
+ * list a session sees is the baseline WHOEVER asks first: the watcher
+ * used to skip baseline while the followed team's name was still
+ * loading, so matches already live at app-open notified as "is live!"
+ * a moment later. And `seen` is exactly the cards live NOW — a match
+ * that ended and went live again (same code) is news again, where
+ * the old ever-growing seen set swallowed its second notification.
+ */
+export function alertTransition(
+  seen: ReadonlySet<string> | null,
+  cards: readonly PublicCard[],
+  teamName: string,
+  teamCode?: string | readonly string[],
+): AlertTransition {
+  const nowSeen = new Set(cards.map((card) => canonicalCode(card.code)));
+  if (!seen) return { fresh: [], seen: nowSeen };
+  return { fresh: appearedForTeam(seen, cards, teamName, teamCode), seen: nowSeen };
+}
+
+export function appearedForTeam(seen: ReadonlySet<string>, cards: readonly PublicCard[], teamName: string, teamCode?: string | readonly string[]): PublicCard[] {
+  if (!canonicalText(teamName) && !(Array.isArray(teamCode) ? teamCode.length : teamCode)) return [];
   const seenCodes = new Set([...seen].map((code) => canonicalCode(code)));
-  return cards.filter((card) => !seenCodes.has(canonicalCode(card.code)) && cardInvolvesTeam(card, teamName));
+  return cards.filter((card) => !seenCodes.has(canonicalCode(card.code)) && cardInvolvesTeam(card, teamName, teamCode));
 }

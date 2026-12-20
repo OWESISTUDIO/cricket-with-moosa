@@ -154,7 +154,7 @@ export function tournamentPageData(
       const r = st.result;
       const verdict =
         r.kind === 'won'
-          ? `${st.setup.teams[r.winner]?.name ?? 'A team'} won by ${String(r.margin)} ${r.by === 'runs' ? 'runs' : 'wickets'}`
+          ? `${st.setup.teams[r.winner]?.name ?? 'A team'} won by ${String(r.margin)} ${r.by === 'runs' ? 'runs' : 'wickets'}${r.superOver ? ' (Super Over)' : ''}`
           : r.kind === 'tie'
             ? 'Match tied'
             : 'No result';
