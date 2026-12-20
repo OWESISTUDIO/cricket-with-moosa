@@ -45,7 +45,7 @@ describe('stream watchdog keeps timestamps continuous', () => {
     expect(view).toContain('armStreamWatchdog()');
     expect(view).toContain('watchdog: no frames sent');
     expect(view).toContain('watchdog: destination silent');
-    expect(view).toContain('if (client.getItemsInCache() > 300) try { client.clearCache() } catch (_: Exception) {}');
+    expect(view).toContain('if (cache > 120) try { client.clearCache() } catch (_: Exception) {}');
     expect(view).toContain('disarmStreamWatchdog()');
   });
 });
@@ -134,6 +134,14 @@ describe('every phone: low-end / thermal / weak network degrade', () => {
     expect(view).toContain('if (android.os.Build.VERSION.SDK_INT >= 29)');
     expect(view).toContain('camera.setVideoBitrateOnFly(currentStreamBitrate)');
     expect(view).toContain('client.hasCongestion()');
+  });
+
+  it('bitrate governor: thermal cannot wipe congestion, congestion recovers, slow draw sheds load', () => {
+    expect(view).toContain('private var congestionCap = Int.MAX_VALUE');
+    expect(view).toContain('minOf(streamBitrateFor(size.first), thermalBitrateCap(), congestionCap)');
+    expect(view).toContain('congestionCap * 5 / 4');
+    expect(view).toContain('slowDrawTicks >= 2');
+    expect(view).toContain('congestionCap = Int.MAX_VALUE\n    lastCongestionCleanAt = 0L');
   });
 
   it('second-angle encoder falls back to smaller sizes with a drain guard', () => {

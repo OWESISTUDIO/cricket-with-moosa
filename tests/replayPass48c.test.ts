@@ -78,7 +78,9 @@ describe('pass 48C JS UI plain-screen hardware back', () => {
     // and CameraStudio's focused one (47C), nothing per-screen.
     const cam = read('src/camera/CameraStudio.tsx');
     expect(cam.match(/BackHandler\.addEventListener\('hardwareBackPress'/g)).toHaveLength(1);
-    expect(cam).toContain('if (graphicsOpen || settings || resumeAsk || stopAsk || whereOpen) return true;');
+    // designOpen joined 2026-12-20: the scoreboard-design sheet from
+    // Live settings is one more modal Back must not pop under.
+    expect(cam).toContain('if (graphicsOpen || settings || resumeAsk || stopAsk || whereOpen || designOpen) return true;');
   });
 
   it('the claim the plain-screen pop takes refuses a fast second press', () => {

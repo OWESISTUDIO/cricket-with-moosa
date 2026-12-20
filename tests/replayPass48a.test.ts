@@ -66,10 +66,13 @@ describe('pass 48A recording/native', () => {
     expect(handle.indexOf('lastFrameAt = now')).toBeGreaterThan(handle.indexOf('if (nalType == 1 || nalType == 5) {'));
     // No unconditional lastFrameAt stamp remains in handleFrame.
     expect(handle.split('lastFrameAt = now').length - 1).toBe(1);
-    const loop = receiver.slice(receiver.indexOf('private fun readLoop'));
-    expect(loop).toContain('feedWidth = 0');
-    expect(loop).toContain('feedHeight = 0');
-    expect(loop).toContain('feedRotation = 0');
+    // Issue 36: the reset moved to claimFeedSession (first record of
+    // the owning session), so a reconnecting socket cannot wipe the
+    // other road's live picture before sending a byte.
+    const claim = receiver.slice(receiver.indexOf('private fun claimFeedSession'), receiver.indexOf('fun attachSurface'));
+    expect(claim).toContain('feedWidth = 0');
+    expect(claim).toContain('feedHeight = 0');
+    expect(claim).toContain('feedRotation = 0');
   });
 
   it('receiver drain is bounded; configure failures throttle', () => {

@@ -141,7 +141,7 @@ describe('pass 11C: prompt life, queued remote asks, timed graphics', () => {
     expect(studio).toContain('const clearSuggest = () => {');
   });
   it('an acked remote/owner replay queues behind a preparing replay instead of dropping', () => {
-    expect(studio).toContain('if (localControl.replayAt) askReplay(true);');
+    expect(studio).toContain('if (localControl.replayBall != null) askReplayBall(localControl.replayBall, true);'); // issue 34, still queued
     expect(studio).toContain('else askReplay(true);');
     // Local taps never queue (and never pass their press event as the flag).
     expect(studio).toContain('const tapReplay = () => askReplay();');
@@ -256,7 +256,7 @@ describe('pass 15C: superseded orders, edited moments, stale break reel, gone fi
   it('Replay → Hide → Replay is not swallowed by the first ack wait', () => {
     // Each tile's in-flight guard only blocked its own tile, so a
     // superseding order left the other tile dead until its ack settled.
-    expect(controls).toContain('hideInFlight.current = 0;\n        lastHideTap.current = 0;');
+    expect(controls).toContain('hideInFlight.current = 0;\n    lastHideTap.current = 0;'); // issue 34: shared sendReplay helper
     expect(controls).toContain('replayInFlight.current = 0;\n        lastReplayTap.current = 0;');
   });
   it('a refused sponsor-ad pick restores the break-slate row too', () => {

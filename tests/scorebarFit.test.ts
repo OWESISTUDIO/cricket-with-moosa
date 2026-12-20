@@ -214,7 +214,7 @@ describe('event word flips inside the score zone (FAISAL 2026-12-13)', () => {
 describe('free-hit / thriller frame parity (items 3-4, 2026-12-13)', () => {
   it('every layout has measured bounds inside the 1280x720 frame', () => {
     const layouts = Object.keys(BAR_BOUNDS);
-    expect(layouts.length).toBeGreaterThanOrEqual(62);
+    expect(layouts.length).toBeGreaterThanOrEqual(52); // 52 layouts after FAISAL's 2026-12-20 cull (55 designs)
     for (const l of layouts) {
       const b = barBounds(l);
       expect(b.x0).toBeGreaterThanOrEqual(0);

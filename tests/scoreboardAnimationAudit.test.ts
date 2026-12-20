@@ -164,8 +164,8 @@ const EVENTS: NonNullable<ScoreModel['event']>[] = [
 ];
 
 describe('every design: FOUR/SIX/WICKET keeps size, layout and logos (canvas painter)', () => {
-  it('all 65 designs audited', () => {
-    expect(DESIGNS.length).toBe(65);
+  it('all 55 designs audited', () => {
+    expect(DESIGNS.length).toBe(55);
   });
   for (const d of DESIGNS) {
     it(`${d.id} (${d.layout})`, () => {
@@ -219,8 +219,9 @@ describe('every design: zone table + RN + native parity', () => {
     for (const l of new Set(DESIGNS.map((d) => d.layout))) {
       expect(zoneLine, `RN zone flip ${l}`).toContain(`'${l}'`);
     }
-    // The 15 formerly-overlay layouts render FlipScore; Proud has no band.
-    expect(rn.match(/<FlipScore/g)?.length).toBeGreaterThanOrEqual(15);
+    // The formerly-overlay layouts render FlipScore (11 after FAISAL's
+    // 2026-12-20 design cull); Proud has no band.
+    expect(rn.match(/<FlipScore/g)?.length).toBeGreaterThanOrEqual(11);
     expect(rn).not.toContain('ProudBand');
     expect(rn).not.toContain('left: -90');
   });

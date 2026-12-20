@@ -1,5 +1,5 @@
-import { MqttClient } from './mqtt.js';
-import { BROKERS } from './brokers.js';
+import { MqttClient } from '../../src/live/mqtt';
+import { BROKERS } from '../../src/live/brokers';
 
 // Trial admin: same one site as Pro Admin, separate page. Reads/writes the
 // retained trial record the app uses (src/pro/trial.ts). No secret here:
@@ -11,7 +11,7 @@ const status = document.querySelector('#status');
 const buttons = [...form.querySelectorAll('button')];
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let busy = false;
-let seen = new Map(); // topic -> earliest startedAt seen
+let seen = new Map(); // topic -> newest trial state seen {epoch, startedAt?, resetAt?}
 
 function report(message, error = false) {
   status.textContent = message;
@@ -35,9 +35,18 @@ const clients = BROKERS.map((url) => new MqttClient({
   onMessage: (topic, wire) => {
     try {
       const v = JSON.parse(wire);
-      if (v?.v !== 1 || typeof v.startedAt !== 'number') return;
+      if (v?.v !== 1) return;
+      const epoch = typeof v.epoch === 'number' && Number.isFinite(v.epoch) ? Math.floor(v.epoch) : 0;
+      const state = typeof v.resetAt === 'number'
+        ? { epoch, resetAt: v.resetAt }
+        : typeof v.startedAt === 'number' ? { epoch, startedAt: v.startedAt } : null;
+      if (!state) return;
       const prev = seen.get(topic);
-      if (prev === undefined || v.startedAt < prev) seen.set(topic, v.startedAt);
+      if (!prev || state.epoch > prev.epoch
+        || (state.epoch === prev.epoch && state.startedAt !== undefined
+          && (prev.startedAt === undefined || state.startedAt < prev.startedAt))) {
+        seen.set(topic, state);
+      }
     } catch {
       // Other clients share the relays.
     }
@@ -75,9 +84,12 @@ form.addEventListener('submit', async (event) => {
       for (const client of clients) client.subscribe(topic);
       report('Trial record parh raha hai…');
       await delay(2500);
-      const startedAt = seen.get(topic);
+      const current = seen.get(topic);
+      const startedAt = current?.startedAt;
       if (startedAt === undefined) {
-        report(`${code}\nIs phone ka trial abhi shuru nahi hua.`);
+        report(current?.resetAt !== undefined
+          ? `${code}\nTrial reset ho chuka hai. Ye phone dobara 3 din ka trial le sakta hai.`
+          : `${code}\nIs phone ka trial abhi shuru nahi hua.`);
       } else {
         const until = startedAt + TRIAL_MS;
         const now = await serverNow();
@@ -87,18 +99,30 @@ form.addEventListener('submit', async (event) => {
           (now < until ? 'Halat: trial chal raha hai.' : 'Halat: trial khatam ho chuka hai.'),
         );
       }
-    } else if (action === 'end') {
+    } else if (action === 'end' || action === 'reset') {
+      // Read the current generation first: end/reset publish at a HIGHER
+      // epoch than anything the phone holds, so its cached old record
+      // can never republish over this (issue 47 — an empty clear lost).
+      seen.delete(topic);
+      for (const client of clients) client.subscribe(topic);
+      report('Trial record parh raha hai…');
+      await delay(2500);
       const now = await serverNow();
-      const wire = JSON.stringify({ v: 1, device: code, startedAt: now - TRIAL_MS });
+      const epoch = Math.max(now, (seen.get(topic)?.epoch ?? 0) + 1);
+      if (action === 'end') {
+      const wire = JSON.stringify({ v: 1, device: code, startedAt: now - TRIAL_MS, epoch });
       for (const client of clients) client.publish(topic, wire);
       await delay(800);
       report(`${code}\nTrial khatam kar diya gaya hai. Phone internet se connect hote hi band ho jayega.`);
-    } else {
-      // Empty retained payload clears the record on the relays.
-      for (const client of clients) client.publish(topic, '');
-      seen.delete(topic);
-      await delay(800);
-      report(`${code}\nTrial reset ho gaya hai. Ye phone dobara 3 din ka trial le sakta hai.`);
+      } else {
+        // Reset = tombstone at the bumped epoch, never an empty clear:
+        // the phone's cached old start is an older generation and loses.
+        const wire = JSON.stringify({ v: 1, device: code, resetAt: now, epoch });
+        for (const client of clients) client.publish(topic, wire);
+        seen.set(topic, { epoch, resetAt: now });
+        await delay(800);
+        report(`${code}\nTrial reset ho gaya hai. Ye phone dobara 3 din ka trial le sakta hai.`);
+      }
     }
   } catch (error) {
     report(error.message || 'Kaam nahi ho saka.', true);

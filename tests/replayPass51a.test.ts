@@ -94,7 +94,7 @@ describe('pass 51A recording/native', () => {
     expect(receiver).toContain('private var lastQueuedAt = 0L');
     expect(receiver).toContain('if (queued && (nalType == 1 || nalType == 5)) lastQueuedAt = System.currentTimeMillis()');
     expect(receiver).toContain('System.currentTimeMillis() - lastQueuedAt > 3000');
-    expect(receiver).toContain('markLost("Camera 2 picture stopped")');
+    expect(receiver).toContain('markLost("Camera 2 picture stopped", session)'); // issue 36 session-guarded
     const header = receiver.slice(receiver.indexOf('val sizeChanged'), receiver.indexOf('if (type != CameraFeedWire.FRAME)'));
     expect(header).toContain('if (rotationChanged && !sizeChanged && connected)');
     expect(header.indexOf('rotationChanged && !sizeChanged'))
