@@ -50,8 +50,15 @@ export type MirrorResolve =
        *  freezes again, so the caller waits instead of restarting. */
       sourceStalled?: boolean;
       warning?: string;
+      /** Which road produced this URL (yt-visionos, yt-android,
+       *  fb-graph, fb-public, direct, …). When the PLAYER refuses
+       *  a URL the probe passed (DRM, codec, a rendition the probe
+       *  did not fetch), the caller hands this road back as excluded
+       *  so re-resolving cannot loop through the same road forever
+       *  (hardening, FAISAL 2026-12-23: "bht pakki approaches"). */
+      road?: string;
     }
-  | { ok: false; message: string };
+  | { ok: false; message: string; fatal?: boolean };
 
 type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -117,7 +124,141 @@ export function parseMirrorLink(text: string): MirrorLink | null {
   return null;
 }
 
-async function fetchJson(f: FetchLike, url: string, init: RequestInit, timeoutMs = 15_000): Promise<unknown> {
+/**
+ * A resolver "OK" is not proof the player can open the video:
+ * YouTube can hand one client a manifest whose SEGMENTS then answer
+ * 401/403 (PO-token enforcement on ANDROID/IOS, FAISAL 2026-12-23:
+ * black mirror, "Source ne ye live is phone se nahi kholi", retrying
+ * the same refused URL forever), and a Facebook CDN source can be
+ * refused the same way. So every candidate is probed the way the
+ * player will fetch it — playlist, variant playlist, then the last
+ * segment's first bytes (or the first bytes of a progressive file) —
+ * under the same User-Agent. Only a clear refusal (401/403, or a
+ * playlist 404/410) rejects the candidate and moves to the next
+ * client/token/road; a network flake or an unreadable probe is
+ * inconclusive and the candidate is handed over as before, because
+ * blocking a working mirror on a probe hiccup is worse.
+ */
+export type MirrorProbe = 'ok' | 'refused' | 'unknown';
+
+async function probeFetch(
+  f: FetchLike, url: string, userAgent: string | undefined, range: boolean,
+): Promise<Response | null> {
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  // 5 s: a probe that cannot answer in 5 s is inconclusive and the
+  // candidate is handed over anyway — a longer wait only delays
+  // Show on the weak connection the mirror itself must survive.
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 5_000) : null;
+  try {
+    const res = await f(url, {
+      method: 'GET',
+      redirect: 'follow',
+      ...(ctrl ? { signal: ctrl.signal } : {}),
+      headers: {
+        ...(userAgent ? { 'User-Agent': userAgent } : {}),
+        ...(range ? { Range: 'bytes=0-2047' } : {}),
+      },
+    });
+    if (range) {
+      // Headers are all the probe needs; never download the segment.
+      try { await res.body?.cancel?.(); } catch { /* already closed */ }
+      try { ctrl?.abort(); } catch { /* already closed */ }
+    }
+    return res;
+  } catch {
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function probeStatus(status: number, playlist: boolean): MirrorProbe {
+  if (status === 401 || status === 403) return 'refused';
+  if (playlist && (status === 404 || status === 410)) return 'refused';
+  if (status >= 200 && status < 300) return 'ok';
+  return 'unknown';
+}
+
+function playlistUrls(text: string, base: string): { variant: string | null; segments: string[] } {
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const abs = (u: string) => { try { return new URL(u, base).toString(); } catch { return null; } };
+  // Master playlist: pick the best variant the player itself would
+  // use (≤1280 wide, its cap), else the smallest on offer.
+  const variants: { url: string; width: number }[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].startsWith('#EXT-X-STREAM-INF')) continue;
+    const next = lines.slice(i + 1).find((l) => !l.startsWith('#'));
+    if (!next) continue;
+    const width = Number(/RESOLUTION=(\d+)x\d+/.exec(lines[i])?.[1] ?? 0);
+    const url = abs(next);
+    if (url) variants.push({ url, width });
+  }
+  if (variants.length) {
+    const sorted = [...variants].sort((a, b) => a.width - b.width);
+    const pick = [...sorted].reverse().find((v) => v.width > 0 && v.width <= 1280) ?? sorted[0];
+    // A separate audio rendition can be refused while the video
+    // variant probes fine — the player then errors on a road the
+    // probe passed. Queue its playlist for probing too.
+    const audioUri = /#EXT-X-MEDIA:[^\n]*TYPE=AUDIO[^\n]*URI="([^"]+)"/.exec(text)?.[1];
+    const audio = audioUri ? abs(audioUri) : null;
+    return { variant: pick.url, segments: audio ? [audio] : [] };
+  }
+  const init = /#EXT-X-MAP:[^\n]*URI="([^"]+)"/.exec(text)?.[1];
+  const segments = lines.filter((l) => !l.startsWith('#'));
+  // Last segment: the freshest, still inside the live window. The
+  // first can already have rotated out and 404 on a healthy live.
+  // Probe BOTH the fMP4 init segment and the last media segment:
+  // probing only the init passed roads whose media segments then
+  // 403'd in the player (and vice versa).
+  const last = segments[segments.length - 1];
+  const urls = [init && abs(init), last ? abs(last) : null].filter((u): u is string => !!u);
+  return { variant: null, segments: [...new Set(urls)] };
+}
+
+export async function probeMirrorUrl(
+  url: string, userAgent: string | undefined, f: FetchLike = fetch,
+): Promise<MirrorProbe> {
+  if (!url.startsWith('https://')) return 'unknown';
+  const path = url.split(/[?#]/)[0].toLowerCase();
+  const playlist = path.endsWith('.m3u8') || path.includes('/hls_variant/') || path.includes('/hls_playlist/');
+  if (!playlist) {
+    const res = await probeFetch(f, url, userAgent, true);
+    return res ? probeStatus(res.status, false) : 'unknown';
+  }
+  let current = url;
+  const extraPlaylists: string[] = [];
+  for (let hop = 0; hop < 4; hop++) {
+    const res = await probeFetch(f, current, userAgent, false);
+    if (!res) return 'unknown';
+    const verdict = probeStatus(res.status, true);
+    if (verdict !== 'ok') return verdict;
+    if (typeof res.text !== 'function') return 'unknown';
+    const text = await res.text().catch(() => '');
+    if (!text.includes('#EXTM3U')) return 'unknown';
+    const { variant, segments } = playlistUrls(text, current);
+    if (variant) {
+      extraPlaylists.push(...segments);
+      current = variant;
+      continue;
+    }
+    if (!segments.length) return 'unknown';
+    let sawOk = false;
+    for (const segment of segments) {
+      const seg = await probeFetch(f, segment, userAgent, true);
+      const segVerdict = seg ? probeStatus(seg.status, false) : 'unknown';
+      if (segVerdict === 'refused') return 'refused';
+      if (segVerdict === 'ok') sawOk = true;
+    }
+    // Audio rendition playlist queued from the master: probe it
+    // the same way before calling this road good.
+    const next = extraPlaylists.shift();
+    if (next) { current = next; continue; }
+    return sawOk ? 'ok' : 'unknown';
+  }
+  return 'unknown';
+}
+
+async function fetchJson(f: FetchLike, url: string, init: RequestInit, timeoutMs = 10_000): Promise<unknown> {
   const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
   try {
@@ -147,35 +288,154 @@ async function fetchJson(f: FetchLike, url: string, init: RequestInit, timeoutMs
 // segments 403 in the player: black screen, "jud raha hai").
 // Verified live against FAISAL's Windies link 2026-12-16: ANDROID
 // 20.10.38 returns OK + HLS and its segments fetch 200.
-const YT_CLIENTS: { name: string; version: string; ua: string; extra?: Record<string, string | number> }[] = [
+type YtClient = {
+  name: string; version: string; ua: string;
+  extra?: Record<string, string | number>;
+  /** Embedded-player roads need context.thirdParty.embedUrl. */
+  embed?: boolean;
+  /** No PO-token (proof-of-origin) requirement on this road, per
+   *  yt-dlp's client policies: its media is not segment-refused
+   *  the way ANDROID/IOS/WEB media now is. */
+  noPoToken?: boolean;
+};
+
+// Safest road first (hardening, FAISAL 2026-12-23: YouTube has
+// started refusing roads that used to work, so no single road may
+// be load-bearing). Order is by refusal risk, not by habit:
+//   1. VISIONOS / WEB_EMBEDDED_PLAYER / ANDROID_VR / TVHTML5 —
+//      no PO-token requirement; embedded roads only open
+//      embeddable videos and VR/VisionOS refuse made-for-kids,
+//      which is why they are roads, not THE road.
+//   2. ANDROID / IOS — proven on FAISAL's phone, but PO-token
+//      segment refusals now hit them first (2026-12-23).
+//   3. TVHTML5_SIMPLY / MWEB / WEB — last resorts (SABR /
+//      throttled formats / bot checks), then the watch/embed
+//      page scrape.
+// Every candidate is segment-probed before handover, a refused
+// road cools down (below), and the road that last worked goes
+// first next time — renewals must not re-hit a refused client
+// every hour and invite a harder bot flag.
+const YT_CLIENTS: YtClient[] = [
+  { name: 'VISIONOS', version: '1.02', ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15', extra: { deviceMake: 'Apple', deviceModel: 'RealityDevice17,1', osName: 'visionOS', osVersion: '26.5.23O471' }, noPoToken: true },
+  { name: 'WEB_EMBEDDED_PLAYER', version: '2.20241120.01.00', ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.5 Safari/605.1.15', embed: true, noPoToken: true },
+  // VR pinned ≤1.65: newer versions fall back to SABR-only streams,
+  // and 1.60.x is old enough to be retired.
+  { name: 'ANDROID_VR', version: '1.65.10', ua: 'com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip', extra: { deviceMake: 'Oculus', deviceModel: 'Quest 3', androidSdkVersion: 32, osName: 'Android', osVersion: '12L' }, noPoToken: true },
+  { name: 'TVHTML5', version: '7.20241113.17.00', ua: 'Mozilla/5.0 (SMART-TV; Linux; Tizen 6.5) AppleWebkit/538.1 (KHTML, like Gecko) SamsungBrowser/4.0 TV Safari/538.1', noPoToken: true },
   { name: 'ANDROID', version: '20.10.38', ua: 'com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip', extra: { androidSdkVersion: 34, osName: 'Android', osVersion: '14' } },
   { name: 'IOS', version: '20.10.4', ua: 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)', extra: { deviceMake: 'Apple', deviceModel: 'iPhone16,2', osName: 'iPhone', osVersion: '18.3.2.22D82' } },
-  { name: 'ANDROID_VR', version: '1.60.19', ua: 'com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip' },
-  { name: 'TVHTML5', version: '7.20241113.17.00', ua: 'Mozilla/5.0 (SMART-TV; Linux; Tizen 6.5) AppleWebkit/538.1 (KHTML, like Gecko) SamsungBrowser/4.0 TV Safari/538.1' },
+  { name: 'TVHTML5_SIMPLY', version: '1.0', ua: 'Mozilla/5.0 (PlayStation; PlayStation 4/12.00) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Safari/605.1.15' },
   { name: 'MWEB', version: '2.20241120.01.00', ua: 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36' },
   { name: 'WEB', version: '2.20241120.01.00', ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36' },
 ];
 
-export async function resolveYouTubeMirror(id: string, f: FetchLike = fetch): Promise<MirrorResolve> {
+const ytRoad = (client: YtClient) => `yt-${client.name.toLowerCase()}`;
+
+/**
+ * Road health for this app session. A road whose media was
+ * refused (or which bot-checked this phone) is moved to the END
+ * of the queue for 10 minutes — still tried if everything else
+ * fails, never hammered first on every renewal. The road that
+ * last handed over a probe-passed URL goes first next time.
+ * Session-only on purpose: a new app start re-tests the safest
+ * order, because YouTube's refusals come and go.
+ */
+const roadCooldownUntil = new Map<string, number>();
+let lastGoodRoad = '';
+const ROAD_COOLDOWN_MS = 10 * 60_000;
+
+export function clearMirrorRoadHealth(): void {
+  roadCooldownUntil.clear();
+  lastGoodRoad = '';
+}
+
+function noteRoadRefused(road: string): void {
+  roadCooldownUntil.set(road, Date.now() + ROAD_COOLDOWN_MS);
+  if (lastGoodRoad === road) lastGoodRoad = '';
+}
+
+function orderedYtClients(excludeRoads: string[]): YtClient[] {
+  const now = Date.now();
+  return YT_CLIENTS
+    .filter((c) => !excludeRoads.includes(ytRoad(c)))
+    .map((c, i) => ({ c, i }))
+    .sort((a, b) => {
+      const rank = (x: { c: YtClient; i: number }) =>
+        (ytRoad(x.c) === lastGoodRoad ? -1000 : 0)
+        + ((roadCooldownUntil.get(ytRoad(x.c)) ?? 0) > now ? 1000 : 0)
+        + x.i;
+      return rank(a) - rank(b);
+    })
+    .map((x) => x.c);
+}
+
+export interface MirrorResolveOptions {
+  /** Roads the player already refused this session: never hand
+   *  the same road back, or re-resolving loops on it forever. */
+  excludeRoads?: string[];
+}
+
+export async function resolveYouTubeMirror(
+  id: string, f: FetchLike = fetch, opts: MirrorResolveOptions = {},
+): Promise<MirrorResolve> {
+  const excludeRoads = opts.excludeRoads ?? [];
   let refusal = '';
-  for (const client of YT_CLIENTS) {
+  let probeRefused = false;
+  // A candidate whose probe was inconclusive (weak net, unreadable
+  // playlist) from a PO-token road: keep it as the fallback and
+  // keep looking for a CONFIRMED road, instead of handing over the
+  // first maybe. A no-PO road with an inconclusive probe is handed
+  // over at once — its media is not the kind being refused, and
+  // trying every other client on a weak connection only delays
+  // Show and invites bot flags.
+  let fallback: MirrorResolve | null = null;
+  // Hand over only a candidate whose media this phone can actually
+  // fetch. A refused segment is this CLIENT being blocked, not the
+  // live being private — the next client may open it fine.
+  const accept = async (
+    candidate: Extract<MirrorResolve, { ok: true }>, confirmedRoad: boolean,
+  ): Promise<MirrorResolve | null> => {
+    const verdict = await probeMirrorUrl(candidate.url, candidate.userAgent, f);
+    const audioVerdict = candidate.audioUrl
+      ? await probeMirrorUrl(candidate.audioUrl, candidate.userAgent, f)
+      : 'ok';
+    if (verdict === 'refused' || audioVerdict === 'refused') {
+      probeRefused = true;
+      if (candidate.road) noteRoadRefused(candidate.road);
+      return null;
+    }
+    if (verdict === 'ok' && audioVerdict === 'ok') {
+      if (candidate.road) lastGoodRoad = candidate.road;
+      return candidate;
+    }
+    if (confirmedRoad) return candidate;
+    if (!fallback) fallback = candidate;
+    return null;
+  };
+  for (const client of orderedYtClients(excludeRoads)) {
+    const road = ytRoad(client);
     try {
       const json = (await fetchJson(f, 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'User-Agent': client.ua },
         body: JSON.stringify({
           videoId: id,
-          context: { client: { clientName: client.name, clientVersion: client.version, hl: 'en', gl: 'PK', ...(client.extra ?? {}) } },
+          context: {
+            client: { clientName: client.name, clientVersion: client.version, hl: 'en', gl: 'PK', ...(client.extra ?? {}) },
+            // Embedded roads refuse without an embed origin; any
+            // valid non-YouTube URL is accepted (yt-dlp does this).
+            ...(client.embed ? { thirdParty: { embedUrl: 'https://www.reddit.com/' } } : {}),
+          },
           playbackContext: { contentPlaybackContext: { html5Preference: 'HTML5_PREF_WANTS' } },
         }),
       })) as {
         playabilityStatus?: { status?: string; reason?: string };
         streamingData?: {
           hlsManifestUrl?: string;
-          formats?: { url?: string; mimeType?: string; width?: number; height?: number; audioQuality?: string }[];
+          formats?: { url?: string; mimeType?: string; width?: number; height?: number; audioQuality?: string; drmFamilies?: string[] }[];
           adaptiveFormats?: {
             url?: string; mimeType?: string; width?: number; height?: number;
-            audioQuality?: string; bitrate?: number;
+            audioQuality?: string; bitrate?: number; drmFamilies?: string[];
           }[];
         };
         videoDetails?: { isLive?: boolean; title?: string };
@@ -188,6 +448,14 @@ export async function resolveYouTubeMirror(id: string, f: FetchLike = fetch): Pr
         // is usually YouTube's bot check on this client context, and
         // the next client (or the watch page) often succeeds on the
         // very same public live.
+        // Made-for-kids / app-restricted is THIS road refusing, not
+        // the video being unavailable: VR/VisionOS refuse kids'
+        // content that ANDROID opens fine. Never break on it, and
+        // never let it become the final message.
+        if (/made for kids|not available on this app|playback on other/i.test(reason)) {
+          noteRoadRefused(road);
+          continue;
+        }
         if (/private|removed/i.test(reason)) { refusal = reason; break; }
         // Geo-blocked official live (Windies live, 2026-12-16): every
         // client from this phone gets the same country refusal, and
@@ -195,6 +463,7 @@ export async function resolveYouTubeMirror(id: string, f: FetchLike = fetch): Pr
         // then 403 in the player — black screen, "jud raha hai".
         // Stop here and say it plainly instead.
         if (/not available in your country|unavailable in your|geo|region/i.test(reason)) { refusal = reason; break; }
+        if (/sign in|bot/i.test(reason)) noteRoadRefused(road);
         if (!refusal || /private|members/i.test(reason)) refusal = reason;
         continue;
       }
@@ -209,12 +478,22 @@ export async function resolveYouTubeMirror(id: string, f: FetchLike = fetch): Pr
         ? { sourceStalled: true, warning: 'Source live par video nahi aa rahi (YouTube: No input) — source phone par live check karen. Mirror intezar karega, input wapis ate hi chal parega.' }
         : {};
       const label = json.videoDetails?.title?.trim() || (live ? 'YouTube live' : 'YouTube video');
+      // DRM-only answer (TV road experiment): the segment probe
+      // passes (encrypted bytes fetch fine) and the player then
+      // fails on a road that looked confirmed. Skip the road.
+      const allFormats = [...(json.streamingData?.formats ?? []), ...(json.streamingData?.adaptiveFormats ?? [])];
+      if (allFormats.length && allFormats.every((fmt) => (fmt.drmFamilies?.length ?? 0) > 0)) {
+        noteRoadRefused(road);
+        continue;
+      }
       const hls = json.streamingData?.hlsManifestUrl;
       if (typeof hls === 'string' && hls.startsWith('https://')) {
         // The manifest is issued to this client identity; the player
         // must fetch segments with the same User-Agent or YouTube can
         // refuse them (black screen, buffering forever).
-        return { ok: true, url: hls, label, live, userAgent: client.ua, ...stall };
+        const got = await accept({ ok: true, url: hls, label, live, userAgent: client.ua, road, ...stall }, !!client.noPoToken);
+        if (got) return got;
+        continue;
       }
       // A recorded video/shorts often has no HLS manifest on some
       // clients; its muxed formats carry audio+video in one file,
@@ -225,7 +504,11 @@ export async function resolveYouTubeMirror(id: string, f: FetchLike = fetch): Pr
           && (fmt.audioQuality || /mp4a|opus/i.test(fmt.mimeType ?? '')))
         .sort((a, b) => (b.height ?? 0) - (a.height ?? 0));
       const pick = muxed.find((fmt) => (fmt.height ?? 0) <= 1080) ?? muxed[muxed.length - 1];
-      if (pick?.url) return { ok: true, url: pick.url, label, live, userAgent: client.ua, ...stall };
+      if (pick?.url) {
+        const got = await accept({ ok: true, url: pick.url, label, live, userAgent: client.ua, road, ...stall }, !!client.noPoToken);
+        if (got) return got;
+        continue;
+      }
       // Most recorded videos now come back adaptive-only on the
       // clients that answer at all (FAISAL's tape-ball final VOD,
       // 2026-12-16: ANDROID/IOS OK but no muxed format and no HLS;
@@ -243,7 +526,9 @@ export async function resolveYouTubeMirror(id: string, f: FetchLike = fetch): Pr
         .filter((fmt) => /^audio\/mp4/i.test(fmt.mimeType ?? ''))
         .sort((a, b) => (b.bitrate ?? 0) - (a.bitrate ?? 0))[0];
       if (video?.url && audio?.url) {
-        return { ok: true, url: video.url, audioUrl: audio.url, label, live, userAgent: client.ua, ...stall };
+        const got = await accept({ ok: true, url: video.url, audioUrl: audio.url, label, live, userAgent: client.ua, road, ...stall }, !!client.noPoToken);
+        if (got) return got;
+        continue;
       }
       // Playable but this client gave no usable URL: try the next one.
     } catch {
@@ -254,18 +539,37 @@ export async function resolveYouTubeMirror(id: string, f: FetchLike = fetch): Pr
   // HLS manifest included. This is what a browser gets, so a public
   // live the player endpoint bot-checked still resolves here.
   if (/not available in your country|unavailable in your|geo|region/i.test(refusal)) {
-    return { ok: false, message: 'Ye live is mulk mein available nahi hai — doosra link lagayen.' };
+    return { ok: false, fatal: true, message: 'Ye live is mulk mein available nahi hai — doosra link lagayen.' };
   }
-  const page = await scrapeYouTubePage(id, f);
-  if (page) return page;
+  for (const pageRoad of ['yt-watch-page', 'yt-embed-page']) {
+    if (excludeRoads.includes(pageRoad)) continue;
+    const page = await scrapeYouTubePage(id, f, pageRoad);
+    if (page?.ok) {
+      const got = await accept(page, false);
+      if (got) return got;
+    }
+  }
+  // No confirmed road, but an inconclusive-probe candidate exists:
+  // handing it to the player (which reports refused and triggers
+  // an excluded-road re-resolve) beats a fatal stop on a weak net.
+  if (fallback && !/private|removed|members/i.test(refusal)) return fallback;
+  if (/will begin|live event will|premiere|not yet|offline/i.test(refusal)) {
+    return { ok: false, message: 'Ye live abhi shuru nahi hui — live shuru hone par dobara Show dabayen.' };
+  }
   if (/private/i.test(refusal)) {
-    return { ok: false, message: 'Ye YouTube video/live private hai — mirror ke liye Public hona chahiye.' };
+    return { ok: false, fatal: true, message: 'Ye YouTube video/live private hai — mirror ke liye Public hona chahiye.' };
   }
   if (/removed|unavailable/i.test(refusal)) {
-    return { ok: false, message: 'Ye YouTube video/live ab maujood nahi hai — doosra link lagayen.' };
+    return { ok: false, fatal: true, message: 'Ye YouTube video/live ab maujood nahi hai — doosra link lagayen.' };
   }
   if (/members/i.test(refusal)) {
-    return { ok: false, message: 'Ye YouTube live sirf members ke liye hai — mirror nahi ho sakta.' };
+    return { ok: false, fatal: true, message: 'Ye YouTube live sirf members ke liye hai — mirror nahi ho sakta.' };
+  }
+  if (probeRefused) {
+    // Every road's media was refused by the CDN itself. Retrying
+    // the same URLs in the player only loops on a black screen;
+    // stop plainly so the operator can Show again in a while.
+    return { ok: false, fatal: true, message: 'YouTube ne is phone se ye video nahi kholi. Thodi dair baad dobara Show dabayen, ya doosra link check karen.' };
   }
   if (/sign in|bot|age/i.test(refusal)) {
     return { ok: false, message: 'YouTube ne is phone se ye link nahi khola (sign-in check). Thodi dair baad dobara Show dabayen, ya live ka naya link copy karke lagayen.' };
@@ -274,8 +578,14 @@ export async function resolveYouTubeMirror(id: string, f: FetchLike = fetch): Pr
 }
 
 /** HLS manifest + live flag out of the public watch/live page HTML. */
-async function scrapeYouTubePage(id: string, f: FetchLike): Promise<MirrorResolve | null> {
-  for (const pageUrl of [`https://www.youtube.com/watch?v=${id}`, `https://www.youtube.com/live/${id}`]) {
+async function scrapeYouTubePage(id: string, f: FetchLike, road = 'yt-watch-page'): Promise<MirrorResolve | null> {
+  // Watch page first, then the embed player page: the embed page
+  // is a different surface with its own bot-check behaviour, so a
+  // watch page that walls this phone does not end the roads.
+  const pageUrls = road === 'yt-embed-page'
+    ? [`https://www.youtube.com/embed/${id}`, `https://www.youtube-nocookie.com/embed/${id}`]
+    : [`https://www.youtube.com/watch?v=${id}`, `https://www.youtube.com/live/${id}`];
+  for (const pageUrl of pageUrls) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 12000);
     try {
@@ -300,7 +610,7 @@ async function scrapeYouTubePage(id: string, f: FetchLike): Promise<MirrorResolv
       if (!url.startsWith('https://') || !host.endsWith('.googlevideo.com')) continue;
       const live = /"isLive"\s*:\s*true/.test(html);
       const title = /"title"\s*:\s*"([^"]{1,120})"/.exec(html)?.[1];
-      return { ok: true, url, label: title?.trim() || (live ? 'YouTube live' : 'YouTube video'), live, userAgent: 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36' };
+      return { ok: true, url, label: title?.trim() || (live ? 'YouTube live' : 'YouTube video'), live, road, userAgent: 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36' };
     } catch {
       // Next page shape.
     } finally {
@@ -336,7 +646,9 @@ export async function resolveFacebookMirror(
   parsed: MirrorLink,
   tokens: string[],
   f: FetchLike = fetch,
+  opts: MirrorResolveOptions = {},
 ): Promise<MirrorResolve> {
+  const excludeRoads = opts.excludeRoads ?? [];
   const saved = [...new Set(tokens.filter((token) => token.trim()))];
   let id = parsed.id;
   let pageHtml = '';
@@ -356,12 +668,14 @@ export async function resolveFacebookMirror(
   }
   let denied = false;
   let missing = false;
-  if (id) {
+  let probeRefused = false;
+  const refusedUrls = new Set<string>();
+  if (id && !excludeRoads.includes('fb-graph')) {
     for (const token of saved) {
       try {
         const json = (await fetchJson(
           f,
-          `https://graph.facebook.com/v21.0/${encodeURIComponent(id)}?fields=source,live_status,title`,
+          `https://graph.facebook.com/v23.0/${encodeURIComponent(id)}?fields=source,live_status,title`,
           { method: 'GET', headers: { Authorization: `Bearer ${token}` }, redirect: 'error' },
         )) as { source?: string; live_status?: string; title?: string; error?: { message?: string } };
         if (json.error) { denied = true; continue; }
@@ -373,7 +687,16 @@ export async function resolveFacebookMirror(
           // riding the live edge. An HLS (.m3u8) source IS a live —
           // Facebook serves recorded video as an mp4 file.
           const live = json.live_status === 'LIVE' || /\.m3u8(\?|#|$)/i.test(json.source);
-          return { ok: true, url: json.source, label: json.title?.trim() || (live ? 'Facebook live' : 'Facebook video'), live };
+          // A Graph `source` the CDN then refuses (expired/foreign
+          // signature) used to loop in the player on a black
+          // screen. Probe it; a refusal tries the next token and
+          // then the public-page road instead.
+          if (await probeMirrorUrl(json.source, undefined, f) === 'refused') {
+            probeRefused = true;
+            refusedUrls.add(json.source);
+            continue;
+          }
+          return { ok: true, url: json.source, label: json.title?.trim() || (live ? 'Facebook live' : 'Facebook video'), live, road: 'fb-graph' };
         }
         missing = true;
       } catch (err) {
@@ -384,13 +707,23 @@ export async function resolveFacebookMirror(
   // Public reel/video fallback: the watch/reel page itself carries a
   // playable CDN URL. This covers a public reel whose owner is not the
   // connected account (Graph `source` refuses those) and no-token use.
-  const scraped = await scrapeFacebookPlayable(parsed.link, pageHtml, f, id);
-  if (scraped) {
+  // Every playable URL the public pages carry, best first: the
+  // first (HD) can be the refused one while SD opens fine, and
+  // stopping at the first used to end the road there.
+  const scraped = excludeRoads.includes('fb-public')
+    ? []
+    : await scrapeFacebookPlayable(parsed.link, pageHtml, f, id);
+  for (const candidate of scraped) {
     // Issue 35: the scrape road forced live:false, so a Facebook
     // LIVE reached through it looped from the start. The page's own
     // live markers, an HLS playable, or a /live link shape say live.
-    const live = scraped.live || /\/live(\/|\?|$)/i.test(parsed.link);
-    return { ok: true, url: scraped.url, label: live ? 'Facebook live' : 'Facebook video', live };
+    const live = candidate.live || /\/live(\/|\?|$)/i.test(parsed.link);
+    if (refusedUrls.has(candidate.url)) { probeRefused = true; continue; }
+    if (await probeMirrorUrl(candidate.url, undefined, f) !== 'refused') {
+      return { ok: true, url: candidate.url, label: live ? 'Facebook live' : 'Facebook video', live, road: 'fb-public' };
+    }
+    probeRefused = true;
+    refusedUrls.add(candidate.url);
   }
   if (!saved.length) {
     return {
@@ -400,6 +733,9 @@ export async function resolveFacebookMirror(
   }
   if (!id) {
     return { ok: false, message: 'Facebook link se video nahi mila — Facebook app mein live/reel/video khol kar Share se poora link copy karen.' };
+  }
+  if (probeRefused) {
+    return { ok: false, fatal: true, message: 'Facebook ne is phone se ye video nahi kholi. Source account/Page dobara connect karke Show dabayen, ya doosra link check karen.' };
   }
   if (missing) return { ok: false, message: 'Facebook ne playable video nahi diya. Account access check karen ya direct link lagayen.' };
   if (denied) return { ok: false, message: 'Facebook access nahi mila. Source account/Page dobara connect karen.' };
@@ -422,20 +758,31 @@ async function scrapeFacebookPlayable(
   knownHtml: string,
   f: FetchLike,
   id = '',
-): Promise<{ url: string; live: boolean } | null> {
-  const fromKnown = extractFacebookPlayable(knownHtml);
-  if (fromKnown) return { url: fromKnown, live: facebookHtmlIsLive(knownHtml) || /\.m3u8(\?|#|$)/i.test(fromKnown) };
-  const href = id ? `https://www.facebook.com/reel/${id}/` : link;
-  const embed = await fetchFacebookHtml(
-    f,
-    `https://www.facebook.com/plugins/video.php?href=${encodeURIComponent(href)}&show_text=false`,
-  );
-  const fromEmbed = extractFacebookPlayable(embed);
-  if (fromEmbed) return { url: fromEmbed, live: facebookHtmlIsLive(embed) || /\.m3u8(\?|#|$)/i.test(fromEmbed) };
-  if (knownHtml) return null;
-  const page = await fetchFacebookHtml(f, link);
-  const fromPage = extractFacebookPlayable(page);
-  return fromPage ? { url: fromPage, live: facebookHtmlIsLive(page) || /\.m3u8(\?|#|$)/i.test(fromPage) } : null;
+): Promise<{ url: string; live: boolean }[]> {
+  const out: { url: string; live: boolean }[] = [];
+  const seen = new Set<string>();
+  const add = (html: string) => {
+    for (const url of extractFacebookPlayable(html)) {
+      if (seen.has(url)) continue;
+      seen.add(url);
+      out.push({ url, live: facebookHtmlIsLive(html) || /\.m3u8(\?|#|$)/i.test(url) });
+    }
+  };
+  add(knownHtml);
+  // Embed plugin under both canonical shapes: a live/watch id
+  // embedded as /reel/{id}/ can come back empty, and vice versa.
+  const hrefs = id
+    ? [`https://www.facebook.com/watch/?v=${id}`, `https://www.facebook.com/reel/${id}/`]
+    : [link];
+  for (const href of hrefs) {
+    add(await fetchFacebookHtml(
+      f,
+      `https://www.facebook.com/plugins/video.php?href=${encodeURIComponent(href)}&show_text=false`,
+    ));
+    if (out.length) break;
+  }
+  if (!out.length && !knownHtml) add(await fetchFacebookHtml(f, link));
+  return out;
 }
 
 async function fetchFacebookHtml(f: FetchLike, url: string): Promise<string> {
@@ -457,20 +804,24 @@ function facebookHtmlIsLive(html: string): boolean {
   return /"is_live"\s*:\s*true|"live_status"\s*:\s*"LIVE"|"broadcast_status"\s*:\s*"live"/i.test(html ?? '');
 }
 
-function extractFacebookPlayable(html: string): string | null {
-  if (!html) return null;
+function extractFacebookPlayable(html: string): string[] {
+  if (!html) return [];
+  const out: string[] = [];
   for (const key of ['playable_url_quality_hd', 'playable_url', 'browser_native_hd_url', 'browser_native_sd_url', 'hd_src', 'sd_src']) {
-    const m = new RegExp(`"${key}"\\s*:\\s*"([^"]+)"`).exec(html);
-    if (!m) continue;
-    let url = m[1];
-    try { url = JSON.parse(`"${url.replace(/"/g, '\\"')}"`) as string; } catch { /* keep raw */ }
-    url = url.replace(/\\\//g, '/').replace(/&amp;/g, '&');
-    try {
-      const host = new URL(url).hostname.toLowerCase();
-      if (url.startsWith('https://') && (host.endsWith('.fbcdn.net') || host.endsWith('.facebook.com'))) return url;
-    } catch { /* not a URL: keep looking */ }
+    // Every occurrence, not just the first: pages carry several
+    // renditions and the first can be the refused/expired one.
+    for (const m of html.matchAll(new RegExp(`"${key}"\\s*:\\s*"([^"]+)"`, 'g'))) {
+      let url = m[1];
+      try { url = JSON.parse(`"${url.replace(/"/g, '\\"')}"`) as string; } catch { /* keep raw */ }
+      url = url.replace(/\\\//g, '/').replace(/&amp;/g, '&');
+      try {
+        const host = new URL(url).hostname.toLowerCase();
+        if (url.startsWith('https://') && (host.endsWith('.fbcdn.net') || host.endsWith('.facebook.com'))
+          && !out.includes(url)) out.push(url);
+      } catch { /* not a URL: keep looking */ }
+    }
   }
-  return null;
+  return out;
 }
 
 /**
@@ -506,6 +857,7 @@ export async function resolveMirrorLink(
   text: string,
   fbTokens: string[] = [],
   f: FetchLike = fetch,
+  opts: MirrorResolveOptions = {},
 ): Promise<MirrorResolve> {
   const parsed = parseMirrorLink(text);
   if (!parsed) {
@@ -519,10 +871,13 @@ export async function resolveMirrorLink(
   }
   if (parsed.source === 'direct') {
     const playlist = /\.(m3u8|mpd)(\?|#|$)/i.test(parsed.link);
-    return { ok: true, url: parsed.link, label: playlist ? 'Live link' : 'Video link', live: playlist };
+    if (await probeMirrorUrl(parsed.link, undefined, f) === 'refused') {
+      return { ok: false, fatal: true, message: 'Is link ne is phone se video nahi kholi. Naya link lagayen.' };
+    }
+    return { ok: true, url: parsed.link, label: playlist ? 'Live link' : 'Video link', live: playlist, road: 'direct' };
   }
-  if (parsed.source === 'youtube') return resolveYouTubeMirror(parsed.id, f);
-  return resolveFacebookMirror(parsed, fbTokens, f);
+  if (parsed.source === 'youtube') return resolveYouTubeMirror(parsed.id, f, opts);
+  return resolveFacebookMirror(parsed, fbTokens, f, opts);
 }
 
 // Never rotate a healthy player for a cosmetic signature change. A late
