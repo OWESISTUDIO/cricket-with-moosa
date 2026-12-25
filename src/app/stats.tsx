@@ -1,6 +1,5 @@
 import { TextInput , Text } from '@/ui/Text';
 import { Ionicons } from '@expo/vector-icons';
-import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useMemo, useState } from 'react';
 import { Stack, router } from 'expo-router';
@@ -13,9 +12,6 @@ import { usePlayerLinks } from '@/team/playerLinks';
 import { stateOf, useMatches } from '@/store/matches';
 import { Card, Empty, Screen, Segmented } from '@/ui/kit';
 import { radius, space, useColors } from '@/ui/tokens';
-
-/** Sharp light-blue stadium photo behind the leaderboards, like Home and My Teams. */
-const STADIUM = require('../../assets/images/stadium-blue.jpg') as number;
 
 /** Leaderboards built from every match on this phone. */
 export default function Stats() {
@@ -50,15 +46,24 @@ export default function Stats() {
         <Pressable accessibilityRole="button" accessibilityLabel="Back" hitSlop={10} onPress={goBack} style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
           <Ionicons name="arrow-back" size={24} color={c.text} />
         </Pressable>
-        <Text style={{ color: c.text, fontSize: 26, fontWeight: '800', letterSpacing: -0.4 }}>Player rankings</Text>
+        <View style={{ flex: 1 }}>
+          <Text style={{ color: c.text, fontSize: 26, fontWeight: '800', letterSpacing: -0.4 }}>Player rankings</Text>
+          <Text style={{ color: c.muted, fontSize: 12.5, fontWeight: '600' }}>{rows.length} player{rows.length === 1 ? '' : 's'} · {tab === 'bat' ? 'Batting' : 'Bowling'}</Text>
+        </View>
       </View>
-      {/* Crisp stadium behind the leaderboards, fading into the page near the bottom only. */}
-      <View style={{ position: 'relative', marginHorizontal: -space(5), paddingHorizontal: space(5), paddingTop: space(1), paddingBottom: space(4) }}>
-        <Image source={STADIUM} style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 560 }} contentFit="cover" />
-        <LinearGradient colors={['transparent', c.bg]} style={{ position: 'absolute', top: 480, left: 0, right: 0, height: 80 }} />
-        <View style={{ gap: space(4) }}>
-      <TextInput value={query} onChangeText={setQuery} placeholder="Player or team" accessibilityLabel="Player or team" placeholderTextColor={c.muted} style={{padding:12,color:c.text,backgroundColor:c.surface2,borderRadius:12,marginBottom:12}}/>
-      <TextInput value={competition} onChangeText={setCompetition} placeholder="Tournament or series" accessibilityLabel="Tournament or series" placeholderTextColor={c.muted} style={{padding:12,color:c.text,backgroundColor:c.surface2,borderRadius:12,marginBottom:12}}/>
+      {/* No ground/stadium picture (FAISAL, 2026-12-21): clean off-white page,
+          white cards — names and numbers read clearly in sunlight. */}
+      <View style={{ gap: space(3) }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1, borderColor: c.line, backgroundColor: c.surface, borderRadius: radius.pill, paddingHorizontal: 14 }}>
+        <Ionicons name="search" size={18} color={c.muted} />
+        <TextInput value={query} onChangeText={setQuery} placeholder="Player or team" accessibilityLabel="Player or team" placeholderTextColor={c.muted} style={{ flex: 1, paddingVertical: 12, color: c.text, fontSize: 15 }} />
+        {query ? <Pressable accessibilityRole="button" accessibilityLabel="Clear player search" hitSlop={8} onPress={() => setQuery('')}><Ionicons name="close-circle" size={18} color={c.muted} /></Pressable> : null}
+      </View>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1, borderColor: c.line, backgroundColor: c.surface, borderRadius: radius.pill, paddingHorizontal: 14 }}>
+        <Ionicons name="trophy-outline" size={17} color={c.muted} />
+        <TextInput value={competition} onChangeText={setCompetition} placeholder="Tournament or series" accessibilityLabel="Tournament or series" placeholderTextColor={c.muted} style={{ flex: 1, paddingVertical: 12, color: c.text, fontSize: 15 }} />
+        {competition ? <Pressable accessibilityRole="button" accessibilityLabel="Clear tournament search" hitSlop={8} onPress={() => setCompetition('')}><Ionicons name="close-circle" size={18} color={c.muted} /></Pressable> : null}
+      </View>
 
       <Segmented
         value={tab}
@@ -76,13 +81,14 @@ export default function Stats() {
         <View style={{ gap: space(4) }}>
           {/* The leader, as a highlight card */}
           <Pressable accessibilityRole="button" accessibilityLabel={lead.name} onPress={() => { if (claimOpen()) router.push(`/player/${encodeURIComponent(lead.name)}` as never); }}>
-          <LinearGradient colors={[c.primaryTop, c.primaryBottom]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={{ borderRadius: radius.xl, padding: space(5), gap: 6 }}>
+          <LinearGradient colors={['#1B2A5E', '#101B3A']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={{ borderRadius: radius.xl, padding: space(5), gap: 6 }}>
             <View style={{ alignSelf: 'flex-start', backgroundColor: 'rgba(255,255,255,0.2)', borderRadius: 999, paddingHorizontal: 10, paddingVertical: 3 }}>
               <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 11, letterSpacing: 1 }}>{tab === 'bat' ? 'TOP BATTER' : 'TOP BOWLER'}</Text>
             </View>
-            <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 22 }} numberOfLines={1}>
+            <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 22, lineHeight: 27 }} numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.8}>
               {lead.name}
             </Text>
+            <Text style={{ color: 'rgba(255,255,255,0.7)', fontWeight: '600', fontSize: 12.5 }} numberOfLines={1}>{lead.team}</Text>
             <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 44, lineHeight: 50 }}>
               {tab === 'bat' ? lead.runs : lead.wickets}
               <Text style={{ fontSize: 16, fontWeight: '600' }}> {tab === 'bat' ? 'runs' : 'wickets'}</Text>
@@ -113,25 +119,27 @@ export default function Stats() {
           {rest.length ? (
             <Card style={{ padding: 0, overflow: 'hidden', backgroundColor: c.surface, shadowColor: '#000', shadowOpacity: 0.14, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 3 }}>
               <View style={{ flexDirection: 'row', paddingHorizontal: space(4), paddingVertical: space(3), backgroundColor: c.surface2 }}>
-                <Text style={{ width: 28 }} />
+                <Text style={{ width: 38 }} />
                 <Text style={{ flex: 1, color: c.muted, fontWeight: '700', fontSize: 12 }}>PLAYER</Text>
                 {cols.map((h) => (
-                  <Text key={h} style={{ width: 52, textAlign: 'right', color: c.muted, fontWeight: '700', fontSize: 12 }}>
+                  <Text key={h} style={{ width: 46, textAlign: 'right', color: c.muted, fontWeight: '700', fontSize: 12 }}>
                     {h}
                   </Text>
                 ))}
               </View>
               {rest.map((s, i) => (
                 <Pressable accessibilityRole="button" accessibilityLabel={s.name} key={s.team+'|'+s.name} onPress={() => { if (claimOpen()) router.push(`/player/${encodeURIComponent(s.name)}` as never); }} style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', paddingHorizontal: space(4), paddingVertical: space(3), borderTopWidth: 1, borderTopColor: c.line, backgroundColor: pressed ? c.surface2 : 'transparent' })}>
-                  <Text style={{ width: 28, color: i < 2 ? c.accent : c.muted, fontWeight: '800' }}>{i + 2}</Text>
+                  <View style={{ width: 28, height: 28, borderRadius: 14, backgroundColor: i < 2 ? '#FFF3D6' : c.surface2, alignItems: 'center', justifyContent: 'center', marginRight: 10 }}>
+                    <Text style={{ color: i < 2 ? '#9A6A00' : c.muted, fontWeight: '900', fontSize: 13 }}>{i + 2}</Text>
+                  </View>
                   <View style={{ flex: 1 }}>
-                    <Text style={{ fontWeight: '700' }} numberOfLines={1}>
+                    <Text style={{ fontWeight: '700', color: c.text }} numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.85}>
                       {s.name}
                     </Text>
-                    <Text style={{ color: c.muted, fontSize: 12 }}>{s.matches} match{s.matches === 1 ? '' : 'es'}</Text>
+                    <Text style={{ color: c.muted, fontSize: 12 }} numberOfLines={1}>{s.team} · {s.matches} match{s.matches === 1 ? '' : 'es'}</Text>
                   </View>
                   {vals(s).map((v, k) => (
-                    <Text key={k} style={{ width: 52, textAlign: 'right', color: k === 0 ? c.text : c.muted, fontWeight: k === 0 ? '800' : '500' }}>
+                    <Text key={k} style={{ width: 46, textAlign: 'right', color: k === 0 ? c.text : c.muted, fontWeight: k === 0 ? '800' : '500' }}>
                       {v}
                     </Text>
                   ))}
@@ -141,7 +149,6 @@ export default function Stats() {
           ) : null}
         </View>
       )}
-        </View>
       </View>
     </Screen>
   );

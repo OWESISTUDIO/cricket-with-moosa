@@ -353,12 +353,22 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
   // platform — one scoring, scoreboard already in the source picture,
   // so this phone draws no scoreboard/graphic/ad over it.
   const [mirrorLink, setMirrorLink] = useState('');
-  const [mirror, setMirror] = useState<{ id: string; url: string; label: string; link: string; live: boolean; userAgent?: string; audioUrl?: string; resume?: boolean } | null>(null);
+  const [mirror, setMirror] = useState<{ id: string; url: string; label: string; link: string; live: boolean; userAgent?: string; audioUrl?: string; resume?: boolean; road?: string } | null>(null);
   const [mirrorState, setMirrorState] = useState<'buffering' | 'playing' | 'reconnecting' | null>(null);
   const [mirrorBusy, setMirrorBusy] = useState(false);
   const mirrorRef = useRef<typeof mirror>(null);
   const requestNumber = useRef(0);
   const needsRefresh = useRef(false);
+  // Player got a 401/403 on the current URL: re-resolve at once
+  // through another road, never wait out the 45 s no-cut guard —
+  // there is no picture to protect, the source refused this one.
+  const mirrorRefused = useRef(false);
+  // Roads the player itself refused (DRM/codec/rendition the probe
+  // could not see): re-resolving excludes them, so the resolver
+  // walks to a different road instead of handing the same one
+  // back in a black-screen loop (hardening, 2026-12-23). Cleared
+  // when a picture actually plays or the operator starts fresh.
+  const mirrorRefusedRoads = useRef<string[]>([]);
   const mirrorRecoveringSince = useRef(0);
   const nextRefresh = useRef(0);
   const mirrorBusyRef = useRef(0);
@@ -367,6 +377,8 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
     requestNumber.current++;
     mirrorBusyRef.current = 0;
     needsRefresh.current = false;
+    mirrorRefused.current = false;
+    mirrorRefusedRoads.current = [];
     mirrorRecoveringSince.current = 0;
     nextRefresh.current = 0;
     mirrorRef.current = null;
@@ -398,13 +410,15 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
       if (previous?.url === resolved.url) { setMessage('Ye link pehle se laga hua hai.'); return; }
       if (replayStateRef.current) { setMessage('Pehle replay band karen.'); return; }
       needsRefresh.current = false;
+      mirrorRefused.current = false;
+      mirrorRefusedRoads.current = [];
       nextRefresh.current = 0;
       setReplayAsk('');
       setGraphic(null);
       setActiveBroadcastAd(null);
       setBreakSlate(false);
       setMirrorState('buffering');
-      const next = { id: `mirror-${Date.now()}-${seq}`, url: resolved.url, label: resolved.label, link: mirrorLink.trim(), live: resolved.live, userAgent: resolved.userAgent, audioUrl: resolved.audioUrl };
+      const next = { id: `mirror-${Date.now()}-${seq}`, url: resolved.url, label: resolved.label, link: mirrorLink.trim(), live: resolved.live, userAgent: resolved.userAgent, audioUrl: resolved.audioUrl, road: resolved.road };
       mirrorRef.current = next;
       setMirror(next);
       setMirrorLink('');
@@ -446,6 +460,11 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
       if (recovering && !expiring &&
           Date.now() - mirrorRecoveringSince.current < 45_000) return;
       if (direct) {
+        if (mirrorRefused.current) {
+          stopMirror();
+          setMessage('Is link ne is phone se video nahi kholi. Naya link lagayen.');
+          return;
+        }
         if (expiring && !lastWarning) {
           lastWarning = 'Direct link expire hone wala hai. Naya live link lagayen.';
           setMessage(lastWarning);
@@ -456,11 +475,27 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
       try {
         const targets = await facebookSaved().catch(() => []);
         if (cancelled) return;
-        const result = await resolveMirrorLink(mirror.link, targets.map((t) => t.token).filter(Boolean));
+        const result = await resolveMirrorLink(mirror.link, targets.map((t) => t.token).filter(Boolean), fetch, { excludeRoads: mirrorRefusedRoads.current });
         if (cancelled || mirrorBusyRef.current || mirrorRef.current !== mirror || (recovering && !needsRefresh.current)) return;
         if (!result.ok) {
+          // Definitive refusal (private/geo/every road's media
+          // refused): stop instead of looping on a black matte
+          // with "jud raha hai" forever.
+          if (recovering && result.fatal) {
+            stopMirror();
+            setMessage(result.message);
+            return;
+          }
           if (lastWarning !== result.message) setMessage(result.message);
           lastWarning = result.message;
+          return;
+        }
+        if (mirrorRefused.current && result.url === mirror.url) {
+          // Re-resolve handed back the very URL the player was
+          // refused on: replaceUrl would no-op and the mirror
+          // would sit dead. Stop plainly instead.
+          stopMirror();
+          setMessage('Source ne ye video is phone se nahi kholi. Thodi dair baad dobara Show dabayen, ya doosra link check karen.');
           return;
         }
         // Source has no input (frozen manifest): renewing restarts
@@ -473,8 +508,9 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
           return;
         }
         if (!shouldRenewMirror(mirror.url, result.url, recovering, needsRefresh.current, Date.now())) return;
-        const next = { ...mirror, id: `mirror-${Date.now()}`, url: result.url, live: result.live, userAgent: result.userAgent, audioUrl: result.audioUrl, resume: true };
+        const next = { ...mirror, id: `mirror-${Date.now()}`, url: result.url, live: result.live, userAgent: result.userAgent, audioUrl: result.audioUrl, road: result.road, resume: true };
         needsRefresh.current = false;
+        mirrorRefused.current = false;
         mirrorRef.current = next;
         setMirrorState('buffering');
         setMirror(next);
@@ -485,7 +521,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
     };
     const timer = setInterval(() => void refresh(), 5000);
     return () => { cancelled = true; clearInterval(timer); };
-  }, [mirror]);
+  }, [mirror, stopMirror]);
   // Two camera angles, one smooth stream: the second phone feeds this phone over
   // the LAN, and the switch only flips the feed filter — the RTMP connections
   // never stop. Sound always stays on this phone's microphone.
@@ -3279,15 +3315,31 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
             if (!needsRefresh.current) mirrorRecoveringSince.current = Date.now();
             needsRefresh.current = true;
           }
+          if (st === 'refused') {
+            // 401/403 on the current URL: the native player has
+            // stopped retrying it. Re-resolve immediately (the
+            // 45 s guard protects a playing picture from a cut;
+            // a refused source has no picture to protect).
+            mirrorRefused.current = true;
+            const refusedRoad = mirrorRef.current.road;
+            if (refusedRoad && !mirrorRefusedRoads.current.includes(refusedRoad)) {
+              mirrorRefusedRoads.current = [...mirrorRefusedRoads.current, refusedRoad];
+            }
+            needsRefresh.current = true;
+            mirrorRecoveringSince.current = Date.now() - 45_000;
+            nextRefresh.current = 0;
+          }
           if (st === 'playing' || st === 'noaudio') {
             needsRefresh.current = false;
+            mirrorRefused.current = false;
+            mirrorRefusedRoads.current = [];
             mirrorRecoveringSince.current = 0;
           }
           if (st === 'failed' || st === 'ended') {
             stopMirror();
             if (e.nativeEvent.message) setMessage(e.nativeEvent.message);
           } else {
-            setMirrorState(st === 'noaudio' ? 'playing' : st);
+            setMirrorState(st === 'noaudio' ? 'playing' : st === 'refused' ? 'reconnecting' : st);
             if (e.nativeEvent.message) setMessage(e.nativeEvent.message);
           }
         }}
@@ -3721,7 +3773,7 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
           The native view has already been resized into the left pane above; closing
           this restores it to full screen the same way. */}
       {splitOpen ? (
-        <View style={{ position: 'absolute', top: 0, bottom: 0, right: 0, width: '46%' }}>
+        <View style={{ position: 'absolute', top: 0, bottom: 0, right: 0, width: '46%', overflow: 'hidden' }}>
           <ScoringSplit match={match} state={state} streaming={streaming} onClose={() => setScoring(false)} replayState={replayState} onReplay={replayState ? tapStopReplay : tapReplay} onReplayBalls={() => openReplayPicker()} {...(remote ? { actions: remote.actions } : {})} />
         </View>
       ) : null}
@@ -3770,9 +3822,9 @@ export function CameraStudio({ match, remote }: { match: StoredMatch; remote?: R
             ) : null}
             <Round icon={panelSide ? 'chevron-forward' : 'chevron-down'} label="Hide scoring" onPress={() => { markBack(); setScoring(false); }} />
           </View>
-          <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 12, gap: 10 }}>
+          <ScrollView style={{ flex: 1, minHeight: 0 }} contentContainerStyle={{ padding: 12, gap: 10 }}>
             <ScoreHeader match={match} state={state} compact />
-            <ScoringPanel match={match} state={state} compact cameraOpen {...(remote ? { actions: remote.actions } : {})} />
+            <ScoringPanel key={`${match.setup.id}-${state.result ? 'result' : state.current.needs ?? 'pad'}`} match={match} state={state} compact cameraOpen {...(remote ? { actions: remote.actions } : {})} />
           </ScrollView>
         </View>
       ) : null}

@@ -48,7 +48,7 @@ export function ScoringSplit({
   const inn = state.current;
   const team = match.setup.teams[inn.batting];
   return (
-    <View style={{ flex: 1, backgroundColor: '#F7F5EF' }}>
+    <View style={{ flex: 1, minHeight: 0, overflow: 'hidden', backgroundColor: '#F7F5EF' }}>
       {/* No empty top strip (FAISAL, 2026-12-15): Streaming/Replay/close
           live inside the score card, so the pad gets that height and
           the buttons are not squashed. Compact score line only — no
@@ -106,7 +106,7 @@ export function ScoringSplit({
         </View>
       </View>
       <View style={{ flex: 1, minHeight: 0, padding: 10, paddingTop: 6, paddingBottom: 6 }}>
-        <ScoringPanel match={match} state={state} compact split floatPickers allowEndInnings {...(actions ? { actions } : {})} />
+        <ScoringPanel key={`${match.setup.id}-${state.result ? 'result' : state.current.needs ?? 'pad'}`} match={match} state={state} compact split floatPickers allowEndInnings {...(actions ? { actions } : {})} />
       </View>
     </View>
   );

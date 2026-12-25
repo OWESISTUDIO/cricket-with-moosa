@@ -8,7 +8,7 @@ import { stateOf, useMatches, type StoredMatch } from '@/store/matches';
 import { useTournaments } from '@/store/tournaments';
 import { claimBack } from '@/ui/backClaim';
 import { useOpenClaim } from '@/ui/MatchCards';
-import { Button, Empty, Screen } from '@/ui/kit';
+import { Button, Empty, Screen, TournamentLogo } from '@/ui/kit';
 import { Squish } from '@/ui/Motion';
 import { Text, TextInput } from '@/ui/Text';
 import { radius, space, useColors } from '@/ui/tokens';
@@ -63,40 +63,46 @@ function tournamentDates(t: Tournament, byId: Map<string, StoredMatch>): string 
   return sameYear ? `${dayLabel(lo, false)} – ${dayLabel(hi, true)}` : `${dayLabel(lo, true)} – ${dayLabel(hi, true)}`;
 }
 
-/** One tournament as the design's card: trophy, name, its real dates, status, View Details. */
-function TournamentCard({ t, status, dates }: { t: Tournament; status: TournamentStatus; dates: string }) {
+/** One tournament, compact broadcast card (redesign 2026-12-21): logo, name,
+ *  teams/overs/dates, status chip, gold progress — no View Details button,
+ *  the whole card opens it, like My Matches. */
+function TournamentCard({ t, status, dates, played }: { t: Tournament; status: TournamentStatus; dates: string; played: number }) {
   const c = useColors();
   const claimOpen = useOpenClaim(); // 34C: card double-push
   const chip = CHIP[status];
+  const total = t.fixtures.length;
   return (
     <Squish
       accessibilityRole="button"
       accessibilityLabel={`${t.name}, ${chip.label.toLowerCase()}`}
       onPress={() => { if (claimOpen()) router.push(`/tournaments/${t.id}`); }}
       scaleTo={0.98}
-      style={{ backgroundColor: c.surface, borderWidth: 1, borderColor: c.line, borderRadius: radius.lg, padding: space(4) }}
+      style={{ backgroundColor: c.surface, borderWidth: 1, borderColor: c.line, borderRadius: 20, padding: space(4), gap: space(3), shadowColor: '#000', shadowOpacity: 0.1, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 3 }}
     >
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-        <View style={{ width: 54, height: 54, borderRadius: 27, backgroundColor: '#FFC93C', alignItems: 'center', justifyContent: 'center' }}>
-          <Ionicons name="trophy" size={27} color="#3A2A00" />
-        </View>
-        <View style={{ flex: 1, gap: 5 }}>
-          <Text style={{ fontWeight: '800', fontSize: 16, lineHeight: 20 }} numberOfLines={2}>
+        <TournamentLogo logoUrl={t.logoUrl} size={50} />
+        <View style={{ flex: 1, gap: 3 }}>
+          <Text style={{ fontWeight: '800', fontSize: 16, lineHeight: 20, color: c.text }} numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.8}>
             {t.name}
           </Text>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-            <Ionicons name="calendar-outline" size={13} color={c.muted} />
-            <Text style={{ color: c.muted, fontSize: 12.5, fontWeight: '600' }}>{dates}</Text>
-          </View>
-          <View style={{ alignSelf: 'flex-start', backgroundColor: chip.bg, paddingHorizontal: 9, paddingVertical: 3.5, borderRadius: radius.pill }}>
-            <Text style={{ color: chip.fg, fontWeight: '700', fontSize: 11 }}>{chip.label}</Text>
-          </View>
+          <Text style={{ color: c.muted, fontSize: 12, fontWeight: '600' }} numberOfLines={2}>
+            {t.teams.length} teams · {t.overs} overs · {dates}
+          </Text>
         </View>
-        <Ionicons name="chevron-forward" size={20} color={c.muted} />
+        <View style={{ alignItems: 'flex-end', gap: 6 }}>
+          <View style={{ backgroundColor: chip.bg, paddingHorizontal: 9, paddingVertical: 3.5, borderRadius: radius.pill }}>
+            <Text style={{ color: chip.fg, fontWeight: '800', fontSize: 11 }}>{chip.label}</Text>
+          </View>
+          <Ionicons name="chevron-forward" size={18} color={c.muted} />
+        </View>
       </View>
-      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, backgroundColor: c.surface2, borderRadius: radius.md, paddingVertical: 9, marginTop: space(3.5) }}>
-        <Text style={{ fontWeight: '700', fontSize: 13.5 }}>View Details</Text>
-        <Ionicons name="chevron-forward" size={14} color={c.text} />
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+        <View style={{ flex: 1, height: 6, borderRadius: 3, backgroundColor: c.surface2, overflow: 'hidden' }}>
+          <View style={{ width: `${String(total ? Math.round((played / total) * 100) : 0)}%`, height: 6, backgroundColor: '#FFC93C' }} />
+        </View>
+        <Text style={{ color: c.muted, fontSize: 12, fontWeight: '700' }}>
+          {played}/{total} played
+        </Text>
       </View>
     </Squish>
   );
@@ -124,7 +130,7 @@ export default function Tournaments() {
   };
   const needle = q.trim().toLowerCase();
   const rows = tournaments
-    .map((t) => ({ t, status: tournamentStatus(t, stateFor), dates: tournamentDates(t, byId) }))
+    .map((t) => ({ t, status: tournamentStatus(t, stateFor), dates: tournamentDates(t, byId), played: t.fixtures.filter((f) => !!(f.matchId ? stateFor(f.matchId)?.result : undefined)).length }))
     .filter((r) => (filter === 'all' || r.status === filter) && (!needle || r.t.name.toLowerCase().includes(needle)));
   const goBack = () => { if (!claimBack()) return; if (router.canGoBack()) router.back(); else router.replace('/'); };
 
@@ -134,32 +140,28 @@ export default function Tournaments() {
         <Pressable accessibilityRole="button" accessibilityLabel="Back" hitSlop={10} onPress={goBack} style={{ width: 38, height: 38, alignItems: 'center', justifyContent: 'center' }}>
           <Ionicons name="arrow-back" size={24} color={c.text} />
         </Pressable>
-        <Text style={{ flex: 1, color: c.text, fontSize: 26, fontWeight: '800', letterSpacing: -0.4 }}>My Tournaments</Text>
+        <View style={{ flex: 1 }}>
+          <Text style={{ color: c.text, fontSize: 20, fontWeight: '800', letterSpacing: -0.4 }} numberOfLines={1}>My Tournaments</Text>
+          <Text style={{ color: c.muted, fontSize: 12.5, fontWeight: '600' }}>{tournaments.length} tournament{tournaments.length === 1 ? '' : 's'}</Text>
+        </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Public tournament directory"
+          onPress={() => { if (claimOpen()) router.push('/directory' as never); }}
+          style={({ pressed }) => ({ width: 38, height: 38, borderRadius: 19, backgroundColor: c.surface, borderWidth: 1, borderColor: c.line, alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.7 : 1 })}
+        >
+          <Ionicons name="globe-outline" size={20} color="#B8860B" />
+        </Pressable>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Today — organizer dashboard"
           onPress={() => { if (claimOpen()) router.push('/dashboard' as never); }}
-          style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#101B3A', borderRadius: radius.pill, paddingHorizontal: 12, paddingVertical: 8, opacity: pressed ? 0.85 : 1 })}
+          style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#101B3A', borderRadius: radius.pill, paddingHorizontal: 10, paddingVertical: 8, opacity: pressed ? 0.85 : 1 })}
         >
           <Ionicons name="today" size={15} color="#FFC93C" />
           <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 12.5 }}>Today</Text>
         </Pressable>
       </View>
-
-      {/* The public directory (item 82): other organizers' public tournaments. */}
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Public tournament directory"
-        onPress={() => { if (claimOpen()) router.push('/directory' as never); }}
-        style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 1, borderColor: c.line, backgroundColor: c.surface, borderRadius: radius.lg, paddingHorizontal: 14, paddingVertical: 11, marginBottom: space(3), opacity: pressed ? 0.85 : 1 })}
-      >
-        <Ionicons name="globe-outline" size={19} color="#B8860B" />
-        <View style={{ flex: 1 }}>
-          <Text style={{ fontWeight: '800', fontSize: 14 }}>Public directory</Text>
-          <Text style={{ color: c.muted, fontSize: 12 }}>Tournaments from every organizer, their tables and live matches</Text>
-        </View>
-        <Ionicons name="chevron-forward" size={17} color={c.muted} />
-      </Pressable>
 
       {/* All four pills on one row, styled exactly like My Matches: spread across the
           full row width with even spacing, each pill white with its own soft-line
@@ -175,10 +177,13 @@ export default function Tournaments() {
               accessibilityLabel={f.label}
               accessibilityState={{ selected: on }}
               onPress={() => setFilter(f.value)}
-              style={({ pressed }) => ({ alignItems: 'center', paddingHorizontal: 10, paddingVertical: 9, borderRadius: radius.pill, backgroundColor: on ? c.primary : c.surface, borderWidth: 1, borderColor: on ? c.primary : c.line, opacity: pressed ? 0.85 : 1 })}
+              style={({ pressed }) => ({ flex: 1, alignItems: 'center', paddingHorizontal: 4, paddingVertical: 8, borderRadius: radius.lg, backgroundColor: on ? c.primary : c.surface, borderWidth: 1, borderColor: on ? c.primary : c.line, opacity: pressed ? 0.85 : 1 })}
             >
-              <Text numberOfLines={1} maxFontSizeMultiplier={1.3} style={{ color: on ? c.onPrimary : c.text, fontWeight: on ? '800' : '600', fontSize: 12.5 }}>
+              <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} maxFontSizeMultiplier={1.3} style={{ color: on ? c.onPrimary : c.text, fontWeight: on ? '800' : '600', fontSize: 11.5 }}>
                 {f.label}
+              </Text>
+              <Text maxFontSizeMultiplier={1.3} style={{ color: on ? 'rgba(255,255,255,0.85)' : c.muted, fontWeight: '800', fontSize: 11, marginTop: 1 }}>
+                {f.value === 'all' ? tournaments.length : tournaments.filter((t) => tournamentStatus(t, stateFor) === f.value).length}
               </Text>
             </Pressable>
           );
@@ -206,7 +211,7 @@ export default function Tournaments() {
       ) : rows.length ? (
         <View style={{ gap: space(3) }}>
           {rows.map((r) => (
-            <TournamentCard key={r.t.id} t={r.t} status={r.status} dates={r.dates} />
+            <TournamentCard key={r.t.id} t={r.t} status={r.status} dates={r.dates} played={r.played} />
           ))}
         </View>
       ) : (

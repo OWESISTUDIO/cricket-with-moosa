@@ -424,18 +424,18 @@ export function CameraStudio({ match }: { match: StoredMatch }) {
       })() : null}
 
       {split ? (
-        <View style={{ position: 'absolute', top: 0, bottom: 0, right: 0, width: '44%' }}>
+        <View style={{ position: 'absolute', top: 0, bottom: 0, right: 0, width: '44%', overflow: 'hidden' }}>
           <ScoringSplit match={match} state={state} streaming={live} onClose={() => setScoring(false)} />
         </View>
       ) : scoring ? (
-        <View style={{ position: 'absolute', ...panelStyle, backgroundColor: '#F7F5EF', borderTopLeftRadius: 20, borderTopRightRadius: 20 }}>
-          <ScrollView contentContainerStyle={{ padding: 14, gap: 10 }}>
+        <View style={{ position: 'absolute', ...panelStyle, overflow: 'hidden', backgroundColor: '#F7F5EF', borderTopLeftRadius: 20, borderTopRightRadius: 20 }}>
+          <ScrollView style={{ flex: 1, minHeight: 0 }} contentContainerStyle={{ padding: 14, gap: 10 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center' }}>
               <Text style={{ color: '#7A8699', fontWeight: '600', fontSize: 12, flex: 1 }}>Connected</Text>
               <Ctl label="Hide ▾" onPress={() => { markBack(); setScoring(false); }} />
             </View>
             <ScoreHeader match={match} state={state} compact />
-            <ScoringPanel match={match} state={state} compact cameraOpen />
+            <ScoringPanel key={`${match.setup.id}-${state.result ? 'result' : state.current.needs ?? 'pad'}`} match={match} state={state} compact cameraOpen />
           </ScrollView>
         </View>
       ) : (

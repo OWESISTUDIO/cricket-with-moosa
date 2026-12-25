@@ -297,7 +297,7 @@ function OrganizerSettings() {
           page background is short and low (480–560) so the photo stays sharp and no milky
           veil sits over the content. Groups below the photo sit on the page background. */}
       <View style={{ position: 'relative', marginHorizontal: -space(5), paddingHorizontal: space(5), paddingTop: space(1), paddingBottom: space(4) }}>
-        <Image source={STADIUM} style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 560 }} contentFit="cover" />
+        <Image source={STADIUM} style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 560 }} cachePolicy="memory-disk" contentFit="cover" />
         <LinearGradient colors={['transparent', c.bg]} style={{ position: 'absolute', top: 480, left: 0, right: 0, height: 80 }} />
         <View>
           <Group title="Pro">
@@ -470,7 +470,7 @@ function ViewerSettings() {
       </View>
 
       <View style={{ position: 'relative', marginHorizontal: -space(5), paddingHorizontal: space(5), paddingTop: space(1), paddingBottom: space(4) }}>
-        <Image source={STADIUM} style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 560 }} contentFit="cover" />
+        <Image source={STADIUM} style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 560 }} cachePolicy="memory-disk" contentFit="cover" />
         <LinearGradient colors={['transparent', c.bg]} style={{ position: 'absolute', top: 480, left: 0, right: 0, height: 80 }} />
         <View>
           <Group title="Your role">

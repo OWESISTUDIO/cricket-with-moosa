@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type ComponentRef } from 'react';
-import { Image, View } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import { AppState, Image, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { graphicTheme } from './graphicTheme';
 import { graphicFont } from './GradientSurface';
@@ -204,15 +204,33 @@ export function OverlayCapture({
   const flipShown = flipBall === ballCount && flipBall !== null;
   const [tickerTick, setTickerTick] = useState({ text: '', tick: 0 });
   const tickerText = ticker?.text;
+  // The ticker loop runs only while it is needed — a ticker is on air — and
+  // only in the foreground. Backgrounded (the live keeps streaming behind
+  // another app) the interval stops waking the JS thread every 1.2 s; the
+  // strip freezes on a VISIBLE hold phase (below), never mid-slide at
+  // opacity 0, so the stream keeps its ticker, still, until the app returns
+  // and the loop resumes.
+  const [foreground, setForeground] = useState(() => AppState.currentState !== 'background' && AppState.currentState !== 'inactive');
   useEffect(() => {
-    if (!tickerText) return;
+    const sub = AppState.addEventListener('change', (s) => setForeground(s === 'active'));
+    return () => sub.remove();
+  }, []);
+  useEffect(() => {
+    if (!tickerText || !foreground) return;
     const t = setInterval(
       () => setTickerTick((p) => ({ text: tickerText, tick: p.text === tickerText ? p.tick + 1 : 1 })),
       1200,
     );
     return () => clearInterval(t);
-  }, [tickerText]);
-  const tickerTickNow = tickerTick.text === tickerText ? tickerTick.tick : 0;
+  }, [tickerText, foreground]);
+  const tickerTickRaw = tickerTick.text === tickerText ? tickerTick.tick : 0;
+  const tickerTickNow = foreground
+    ? tickerTickRaw
+    : tickerTickRaw % 4 === 0
+      ? tickerTickRaw + 1
+      : tickerTickRaw % 4 === 3
+        ? tickerTickRaw - 1
+        : tickerTickRaw;
   // Long text pages (issue 21): the old one-line patti ellipsised
   // everything past the frame — with tournament scores joined in, half
   // of them never showed. Pages are sized to the width actually
@@ -224,9 +242,13 @@ export function OverlayCapture({
   // the picture and clip its text; clamp the anchor so a readable page
   // always fits on frame.
   const tickerSpotLeft = ticker?.spot ? Math.min(Math.max(0, ticker.spot.x * w), Math.max(0, w - 420)) : 0;
-  const tickerPages = ticker?.text
-    ? paginateTicker(ticker.text, tickerCapacity(ticker.spot ? w - tickerSpotLeft : w))
-    : [];
+  const tickerSpot = ticker?.spot;
+  // Paged once per text/width, not on every capture render (each ball, each
+  // ticker tick): the pages only change when the text or the room does.
+  const tickerPages = useMemo(
+    () => (tickerText ? paginateTicker(tickerText, tickerCapacity(tickerSpot ? w - tickerSpotLeft : w)) : []),
+    [tickerText, tickerSpot, w, tickerSpotLeft],
+  );
   const tickerPaged = tickerPages.length > 1;
   const tickerPage = tickerPaged ? tickerPages[Math.floor(tickerTickNow / 2) % tickerPages.length] : ticker?.text;
   const tickerPhase = tickerTickNow % 4;
@@ -329,6 +351,25 @@ export function OverlayCapture({
       </Text>
     </LinearGradient>
   ) : null;
+
+  // Stable identity (the ScoreBar is memoised on it): a fresh closure per
+  // render would redraw the whole bar on every capture render, and a stale
+  // one would report the board box in the old size/orientation's units.
+  const reportBoardBox = useCallback(
+    (box: { x: number; w: number; bodyH: number; totalH: number }) => {
+      if (!onBoardBox) return;
+      const g = barGeometry(barScale, upright);
+      const streamW = upright ? 720 : 1280;
+      const streamH = upright ? 1280 : 720;
+      onBoardBox({
+        x: streamW / 2 - g.span / 2 + box.x * g.rnScaleX,
+        y: streamH - g.bottomMargin - box.totalH * g.rnScaleY,
+        w: box.w * g.rnScaleX,
+        h: box.bodyH * g.rnScaleY,
+      });
+    },
+    [onBoardBox, barScale, upright],
+  );
 
   return (
     <View pointerEvents="none" style={{ position: 'absolute', left: -10000, top: 0, width: w, height: h }}>
@@ -444,21 +485,7 @@ export function OverlayCapture({
               teamColours={teamColours}
               still
               stillFlip={flipShown}
-              onBoardBox={
-                onBoardBox
-                  ? (box) => {
-                      const g = barGeometry(barScale, upright);
-                      const streamW = upright ? 720 : 1280;
-                      const streamH = upright ? 1280 : 720;
-                      onBoardBox({
-                        x: streamW / 2 - g.span / 2 + box.x * g.rnScaleX,
-                        y: streamH - g.bottomMargin - box.totalH * g.rnScaleY,
-                        w: box.w * g.rnScaleX,
-                        h: box.bodyH * g.rnScaleY,
-                      });
-                    }
-                  : undefined
-              }
+              onBoardBox={onBoardBox ? reportBoardBox : undefined}
             />
           </View>
         )}

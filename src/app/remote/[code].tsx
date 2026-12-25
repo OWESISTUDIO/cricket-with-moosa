@@ -105,6 +105,9 @@ export default function RemoteMatch() {
       <Stack.Screen options={{ headerShown: false }} />
       <ConnectionRow connected={h.ownerHeard} />
       <ScoreHeader match={h.match} state={state} compact dense />
+      {h.scoreProblem ? (
+        <Text accessibilityLiveRegion="polite" style={{ color: c.danger, fontSize: 13, fontWeight: '700', marginTop: 6 }}>{h.scoreProblem}</Text>
+      ) : null}
 
       {h.role === 'camera' ? (
         <View style={{ gap: space(3), marginVertical: space(3) }}>
@@ -130,7 +133,7 @@ export default function RemoteMatch() {
               the picker floats inside this box instead of replacing
               the pad at its own height, so the graphics buttons below
               never move after an over or a wicket — phone and web. */}
-          <View key={`padbox-${state.result ? 'result' : state.current.needs ?? 'pad'}`} style={{ height: 224 }}>
+          <View key={`padbox-${state.result ? 'result' : state.current.needs ?? 'pad'}`} style={{ height: 224, flexShrink: 0, overflow: state.result || state.current.needs ? 'visible' : 'hidden', zIndex: state.result || state.current.needs ? 10 : undefined, elevation: state.result || state.current.needs ? 10 : undefined }}>
             <ScoringPanel key={`${code ?? ''}-${state.result ? 'result' : state.current.needs ?? 'pad'}`} match={h.match} state={state} actions={h.actions} split floatPickers />
           </View>
           <RemoteDesk key={'desk-'+code} helper={h} match={h.match}

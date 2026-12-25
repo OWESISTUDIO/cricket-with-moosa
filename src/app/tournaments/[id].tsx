@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Image, Pressable, View } from 'react-native';
+import { Pressable, View } from 'react-native';
 import { claimBack } from '@/ui/backClaim';
 import { useBackLayer } from '@/ui/useBackLayer';
 import { useOpenClaim } from '@/ui/MatchCards';
@@ -27,7 +27,7 @@ import { isScoringFresh, useMinuteNow } from '@/live/staleness';
 import { createMatch, lastScoringAtOf, stateOf, useMatches } from '@/store/matches';
 import { addFixtures, linkFixture, setTournamentPublic, useTournament } from '@/store/tournaments';
 import { publishTournamentPage, tournamentCodeFor, tournamentPageData, unpublishTournamentPage } from '@/live/tournamentPage';
-import { Button, Card, Empty, Screen, Segmented } from '@/ui/kit';
+import { Button, Card, Empty, Screen, Segmented, TournamentLogo } from '@/ui/kit';
 import { Toggle } from '@/ui/SettingsKit';
 import { newUid } from '@/live/random';
 import { radius, space, useColors } from '@/ui/tokens';
@@ -89,43 +89,62 @@ function TournamentPage() {
   const table = pointsTable(t, stateFor);
   // Groups format (item 70): one table per group instead of one big table.
   const groups = t.format === 'groups' ? groupTables(t, stateFor) : null;
+  // Points table (FAISAL, 2026-12-21: "table Sahi nhn hai, UI ke hisab se"
+  // — names were cutting to "Al M…", "Leg…"). Compact stat columns give the
+  // name its room back; the name wraps to two lines and shrinks before it
+  // ever ellipsises. Navy header, gold leader, NRR green/red/quiet instead
+  // of red for everything (the old c.primary is red, so +0.00 read as bad).
+  const tableCols = [
+    { label: 'P', width: 18 },
+    { label: 'W', width: 18 },
+    { label: 'L', width: 18 },
+    { label: 'T/NR', width: 30 },
+    { label: 'PTS', width: 28 },
+    { label: 'NRR', width: 46 },
+  ];
+  const nrrColour = (n: number) => (n > 0 ? '#1E7A4C' : n < 0 ? c.danger : c.muted);
   const tableCard = (rows: TableRow[], title?: string) => (
     <Card style={{ padding: 0, overflow: 'hidden', marginTop: space(4), backgroundColor: c.surface, borderColor: c.line, borderRadius: radius.lg, shadowOpacity: 0, elevation: 0 }}>
       {title ? (
-        <View style={{ paddingHorizontal: space(4), paddingTop: space(3) }}>
+        <View style={{ paddingHorizontal: space(3), paddingTop: space(3), paddingBottom: space(1) }}>
           <Text style={{ color: c.text, fontWeight: '900', fontSize: 14, letterSpacing: 0.6 }}>{title}</Text>
         </View>
       ) : null}
-      <View style={{ flexDirection: 'row', paddingHorizontal: space(4), paddingVertical: space(3), backgroundColor: c.surface2 }}>
-        <Text style={{ flex: 1, color: c.muted, fontWeight: '700', fontSize: 12 }}>TEAM</Text>
-        {['P', 'W', 'L', 'T/NR', 'PTS', 'NRR'].map((h) => (
-          <Text key={h} style={{ width: h === 'NRR' ? 52 : h === 'T/NR' ? 38 : 28, textAlign: 'right', color: c.muted, fontWeight: '700', fontSize: 12 }}>
-            {h}
+      <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: space(3), paddingVertical: 10, backgroundColor: '#101B3A' }}>
+        <Text style={{ flex: 1, color: '#FFFFFF', fontWeight: '800', fontSize: 11, letterSpacing: 1 }}>TEAM</Text>
+        {tableCols.map((col) => (
+          <Text key={col.label} style={{ width: col.width, textAlign: 'right', color: 'rgba(255,255,255,0.85)', fontWeight: '800', fontSize: 11 }}>
+            {col.label}
           </Text>
         ))}
       </View>
-      {rows.map((r, i) => (
-        <View key={r.team.id} style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: space(4), paddingVertical: space(3), borderTopWidth: 1, borderTopColor: c.line, backgroundColor: i === 0 && r.points > 0 ? c.accentSoft : 'transparent' }}>
-          <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            <Text style={{ width: 18, color: c.muted, fontWeight: '800' }}>{i + 1}</Text>
-            <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: colourOf(t, r.team.id) }} />
-            <Text style={{ flex: 1, color: c.text, fontWeight: i === 0 && r.points > 0 ? '900' : '600' }} numberOfLines={1}>
-              {r.team.name}
+      {rows.map((r, i) => {
+        const leader = i === 0 && r.points > 0;
+        return (
+          <View key={r.team.id} style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: space(3), paddingVertical: 10, borderTopWidth: i === 0 ? 0 : 1, borderTopColor: c.line, backgroundColor: leader ? '#FFF3D6' : 'transparent' }}>
+            <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+              <View style={{ width: 20, height: 20, borderRadius: 10, backgroundColor: leader ? '#FFC93C' : c.surface2, alignItems: 'center', justifyContent: 'center' }}>
+                <Text style={{ color: '#101B3A', fontWeight: '900', fontSize: 11.5 }}>{i + 1}</Text>
+              </View>
+              <View style={{ width: 4, alignSelf: 'stretch', borderRadius: 2, backgroundColor: colourOf(t, r.team.id) }} />
+              <Text style={{ flex: 1, color: c.text, fontWeight: leader ? '800' : '600', fontSize: 13, lineHeight: 16 }} numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.75}>
+                {r.team.name}
+              </Text>
+            </View>
+            {[r.played, r.won, r.lost].map((v, k) => (
+              <Text key={k} style={{ width: 18, textAlign: 'right', color: c.muted, fontWeight: '600', fontSize: 13.5 }}>
+                {v}
+              </Text>
+            ))}
+            <Text style={{ width: 30, textAlign: 'right', color: c.muted, fontWeight: '600', fontSize: 13.5 }}>{r.tied + r.noResult}</Text>
+            <Text style={{ width: 28, textAlign: 'right', color: '#101B3A', fontWeight: '900', fontSize: 15 }}>{r.points}</Text>
+            <Text style={{ width: 46, textAlign: 'right', color: nrrColour(r.nrr), fontWeight: '700', fontSize: 13 }}>
+              {r.nrr > 0 ? '+' : ''}
+              {r.nrr.toFixed(2)}
             </Text>
           </View>
-          {[r.played, r.won, r.lost].map((v, k) => (
-            <Text key={k} style={{ width: 28, textAlign: 'right', color: c.muted }}>
-              {v}
-            </Text>
-          ))}
-          <Text style={{ width: 38, textAlign: 'right', color: c.muted }}>{r.tied + r.noResult}</Text>
-          <Text style={{ width: 28, textAlign: 'right', color: c.text, fontWeight: '900' }}>{r.points}</Text>
-          <Text style={{ width: 52, textAlign: 'right', color: r.nrr >= 0 ? c.primary : c.danger, fontWeight: '600' }}>
-            {r.nrr >= 0 ? '+' : ''}
-            {r.nrr.toFixed(2)}
-          </Text>
-        </View>
-      ))}
+        );
+      })}
     </Card>
   );
   const awards = tournamentAwards(t, stateFor);
@@ -245,7 +264,7 @@ function TournamentPage() {
         <View style={{ width: 28, height: 28, borderRadius: 14, backgroundColor: colourOf(t, tid), alignItems: 'center', justifyContent: 'center' }}>
           <Text style={{ color: readableOn(colourOf(t, tid)), fontWeight: '800', fontSize: 10 }}>{team(tid)?.short ?? '?'}</Text>
         </View>
-        <Text style={{ fontWeight: '700', flex: 1 }} numberOfLines={1}>
+        <Text style={{ fontWeight: '700', flex: 1, fontSize: 13.5, lineHeight: 17, color: c.text }} numberOfLines={2}>
           {team(tid)?.name ?? '?'}
         </Text>
       </View>
@@ -270,20 +289,14 @@ function TournamentPage() {
   return (
     <Screen nav="tournaments">
       {header}
-      <View style={{ backgroundColor: c.surface, borderWidth: 1, borderColor: c.line, borderRadius: radius.lg, padding: space(5), gap: space(3), marginBottom: space(4) }}>
+      <View style={{ backgroundColor: '#101B3A', borderRadius: 22, padding: space(5), gap: space(3), marginBottom: space(4), overflow: 'hidden' }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-          {t.logoUrl ? (
-            <Image source={{ uri: t.logoUrl }} style={{ width: 46, height: 46, borderRadius: 12 }} />
-          ) : (
-            <View style={{ width: 46, height: 46, borderRadius: 23, backgroundColor: '#FFC93C', alignItems: 'center', justifyContent: 'center' }}>
-              <Ionicons name="trophy" size={22} color="#3A2A00" />
-            </View>
-          )}
+          <TournamentLogo logoUrl={t.logoUrl} size={46} round={false} />
           <View style={{ flex: 1 }}>
-            <Text style={{ color: c.text, fontWeight: '900', fontSize: 22 }} numberOfLines={1}>
+            <Text style={{ color: '#FFFFFF', fontWeight: '900', fontSize: 18, lineHeight: 23 }} numberOfLines={3} adjustsFontSizeToFit minimumFontScale={0.8}>
               {t.name}
             </Text>
-            <Text style={{ color: c.muted, fontSize: 13 }}>
+            <Text style={{ color: 'rgba(255,255,255,0.75)', fontSize: 13, fontWeight: '600' }}>
               {t.teams.length} teams · {t.overs} overs · {played}/{t.fixtures.length} played
             </Text>
           </View>
@@ -293,9 +306,9 @@ function TournamentPage() {
             hitSlop={8}
             disabled={busy}
             onPress={() => { if (claimOpen()) router.push(`/tournament-poster/${t.id}` as never); }}
-            style={({ pressed }) => ({ width: 40, height: 40, borderRadius: 20, backgroundColor: c.surface2, alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.7 : 1 })}
+            style={({ pressed }) => ({ width: 36, height: 36, borderRadius: 18, backgroundColor: 'rgba(255,255,255,0.14)', alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.7 : 1 })}
           >
-            <Ionicons name="image" size={19} color={c.text} />
+            <Ionicons name="image" size={19} color="#FFFFFF" />
           </Pressable>
           <Pressable
             accessibilityRole="button"
@@ -303,22 +316,22 @@ function TournamentPage() {
             hitSlop={8}
             disabled={busy}
             onPress={() => { if (claimOpen()) router.push(`/fixtures-poster/${t.id}` as never); }}
-            style={({ pressed }) => ({ width: 40, height: 40, borderRadius: 20, backgroundColor: c.surface2, alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.7 : 1 })}
+            style={({ pressed }) => ({ width: 36, height: 36, borderRadius: 18, backgroundColor: 'rgba(255,255,255,0.14)', alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.7 : 1 })}
           >
-            <Ionicons name="calendar" size={19} color={c.text} />
+            <Ionicons name="calendar" size={19} color="#FFFFFF" />
           </Pressable>
         </View>
-        <View style={{ height: 6, borderRadius: 3, backgroundColor: c.surface2, overflow: 'hidden' }}>
+        <View style={{ height: 6, borderRadius: 3, backgroundColor: 'rgba(255,255,255,0.18)', overflow: 'hidden' }}>
           <View style={{ width: `${String(t.fixtures.length ? Math.round((played / t.fixtures.length) * 100) : 0)}%`, height: 6, backgroundColor: '#FFC93C' }} />
         </View>
         {isSeries && sScore ? (
-          <Text style={{ color: c.muted, fontWeight: '700' }}>
-            Series: <Text style={{ color: c.text }}>{t.teams[0]?.name} {sScore.wins[0]} – {sScore.wins[1]} {t.teams[1]?.name}</Text>
+          <Text style={{ color: 'rgba(255,255,255,0.75)', fontWeight: '700' }}>
+            Series: <Text style={{ color: '#FFC93C' }}>{t.teams[0]?.name} {sScore.wins[0]} – {sScore.wins[1]} {t.teams[1]?.name}</Text>
             {sScore.complete ? '' : ` · ${String(sScore.remaining)} to play`}
           </Text>
         ) : top && top.played > 0 ? (
-          <Text style={{ color: c.muted, fontWeight: '700' }}>
-            Top of the table: <Text style={{ color: c.text }}>{top.team.name}</Text> · {top.points} pts
+          <Text style={{ color: 'rgba(255,255,255,0.75)', fontWeight: '700' }}>
+            Top of the table: <Text style={{ color: '#FFC93C' }}>{top.team.name}</Text> · {top.points} pts
           </Text>
         ) : null}
       </View>
@@ -407,11 +420,23 @@ function TournamentPage() {
         </Card>
       ) : null}
 
-      {tab === 'table' && !isSeries
-        ? groups
-          ? groups.map((g) => <View key={g.group}>{tableCard(g.rows, `GROUP ${g.group}`)}</View>)
-          : tableCard(table)
-        : null}
+      {tab === 'table' && !isSeries ? (
+        <View>
+          {/* The table as a WhatsApp picture (FAISAL, 2026-12-21): full
+              names, whole table, Download/Share on the poster screen. */}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Share points table picture"
+            disabled={busy}
+            onPress={() => { if (claimOpen()) router.push(`/table-poster/${t.id}` as never); }}
+            style={({ pressed }) => ({ marginTop: space(4), flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 12, borderRadius: 999, backgroundColor: '#1E7A4C', opacity: pressed ? 0.85 : 1 })}
+          >
+            <Ionicons name="logo-whatsapp" size={19} color="#FFFFFF" />
+            <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 14.5 }}>Share table picture</Text>
+          </Pressable>
+          {groups ? groups.map((g) => <View key={g.group}>{tableCard(g.rows, `GROUP ${g.group}`)}</View>) : tableCard(table)}
+        </View>
+      ) : null}
 
       {tab === 'stats' ? (
         awards.batters.length || awards.bowlers.length ? (
@@ -543,7 +568,7 @@ function TournamentPublicSection({
         <View style={{ flex: 1 }}>
           <Text style={{ color: c.text, fontWeight: '800', fontSize: 15 }}>Public directory page</Text>
           <Text style={{ color: c.muted, fontSize: 12.5 }}>
-            {isPublic ? 'Anyone can find this tournament, its table and its live matches.' : 'This tournament stays off the public directory.'}
+            {isPublic ? 'Anyone can find it — table + live matches' : 'Off the public directory'}
           </Text>
         </View>
         <Toggle value={isPublic} disabled={disabled || updating} onChange={flip} />

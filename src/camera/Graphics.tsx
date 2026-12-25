@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { memo, type ReactNode } from 'react';
 import { Image, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { chipFor } from '@/design/scoreModel';
@@ -71,7 +71,9 @@ function PlayerFigures({ theme, items }: { theme: GraphicTheme; items: [string, 
   );
 }
 
-export function GraphicView({ state, graphic, colours, designId, animateScorecard = true, form = null, table = null, profiles = null }: { state: MatchState; graphic: Graphic; colours: [string, string]; designId: string; animateScorecard?: boolean; form?: { name: string; innings: { runs: number; balls: number; out: boolean }[] } | null; table?: { name: string; rows: { name: string; played: number; won: number; lost: number; points: number; nrr: number }[] } | null; profiles?: { striker: BatsmanProfile | null; nonStriker: BatsmanProfile | null } | null }) {
+type GraphicViewProps = { state: MatchState; graphic: Graphic; colours: [string, string]; designId: string; animateScorecard?: boolean; form?: { name: string; innings: { runs: number; balls: number; out: boolean }[] } | null; table?: { name: string; rows: { name: string; played: number; won: number; lost: number; points: number; nrr: number }[] } | null; profiles?: { striker: BatsmanProfile | null; nonStriker: BatsmanProfile | null } | null };
+
+function GraphicViewBase({ state, graphic, colours, designId, animateScorecard = true, form = null, table = null, profiles = null }: GraphicViewProps) {
   const inn = state.current;
   const bpo = state.setup.rules.ballsPerOver;
   const names = new Map(state.setup.teams.flatMap((t) => t.players.map((p) => [p.id, p.name] as const)));
@@ -503,3 +505,27 @@ export function GraphicView({ state, graphic, colours, designId, animateScorecar
     </PlayerPanel>
   );
 }
+
+/**
+ * Memoised: a graphic on air is a 1150-wide panel (the scorecard graphic
+ * replays the whole innings card), and its parents re-render for chat,
+ * timers and ticker ticks that change nothing it paints. It redraws when
+ * the match state, graphic, design or colours change; form/table/profiles
+ * arrive as fresh objects from the studio, so those compare by value
+ * (small, plain data — stringifying them is far cheaper than repainting).
+ * A new ball always arrives as a new state object, so a graphic that must
+ * follow the score still does, ball by ball.
+ */
+export const GraphicView = memo(
+  GraphicViewBase,
+  (a, b) =>
+    a.state === b.state &&
+    a.graphic === b.graphic &&
+    a.designId === b.designId &&
+    a.animateScorecard === b.animateScorecard &&
+    a.colours[0] === b.colours[0] &&
+    a.colours[1] === b.colours[1] &&
+    (a.form === b.form || JSON.stringify(a.form ?? null) === JSON.stringify(b.form ?? null)) &&
+    (a.table === b.table || JSON.stringify(a.table ?? null) === JSON.stringify(b.table ?? null)) &&
+    (a.profiles === b.profiles || JSON.stringify(a.profiles ?? null) === JSON.stringify(b.profiles ?? null)),
+);

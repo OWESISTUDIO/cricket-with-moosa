@@ -1,14 +1,13 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Stack, router } from 'expo-router';
 import { useRef, useState } from 'react';
-import { Alert, Image, Pressable, View } from 'react-native';
-import { logoImageSource } from '@/team/defaultLogos';
+import { Alert, Pressable, View } from 'react-native';
 import { pickTeamLogo } from '@/team/logoPicker';
 import { createSeries, createTournament, setTournamentLogo } from '@/store/tournaments';
 import { useTeams } from '@/team/teams';
 import { claimBack, markBack } from '@/ui/backClaim';
 import { useBackLayer } from '@/ui/useBackLayer';
-import { Button, Card, Field, Screen, Segmented, TeamDot } from '@/ui/kit';
+import { Button, Card, Field, Screen, Segmented, TeamDot, TournamentLogo } from '@/ui/kit';
 import { Text } from '@/ui/Text';
 import { radius, space, useColors } from '@/ui/tokens';
 
@@ -150,15 +149,9 @@ export default function NewTournament() {
         <Card style={card}>
           <Text style={{ color: c.text, fontSize: 13, fontWeight: '700' }}>Tournament logo (optional)</Text>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: space(2) }}>
-            {logo ? (
-              <Image source={logoImageSource(logo)} style={{ width: 52, height: 52, borderRadius: 12 }} />
-            ) : (
-              <View style={{ width: 52, height: 52, borderRadius: 12, backgroundColor: c.surface2, alignItems: 'center', justifyContent: 'center' }}>
-                <Ionicons name="trophy-outline" size={24} color={c.muted} />
-              </View>
-            )}
+            <TournamentLogo logoUrl={logo} size={52} round={false} />
             <View style={{ flex: 1 }}>
-              <Text style={{ color: c.muted, fontSize: 12.5 }}>Shown on the posters of this tournament and on the stream graphics of its matches, next to the Cricket with Moosa brand.</Text>
+              <Text style={{ color: c.muted, fontSize: 12.5 }}>Posters + stream graphics par dikhega.</Text>
             </View>
             <Button title={pickingLogo ? 'Picking…' : logo ? 'Change' : 'Pick'} tone="secondary" disabled={pickingLogo || busy} onPress={() => void pickLogo()} />
             {logo ? <Button title="Remove" tone="ghost" disabled={pickingLogo || busy} onPress={() => setLogo(null)} /> : null}
@@ -208,7 +201,7 @@ export default function NewTournament() {
           </Card>
         ) : null}
         <Card style={card}>
-          <Field editable={!busy} label="Teams — one name per line" placeholder={'Gurmani Lions\nCity Strikers\nYoung Stars'} multiline style={{ minHeight: 120, paddingTop: 12, textAlignVertical: 'top' }} value={teams} onChangeText={(t) => setTeams(t)} />
+          <Field editable={!busy} label="Teams — one name per line" placeholder={'Gurmani Lions\nCity Strikers\nYoung Stars'} multiline style={{ minHeight: 96, paddingTop: 12, textAlignVertical: 'top' }} value={teams} onChangeText={(t) => setTeams(t)} />
           <Text style={{ color: c.muted, fontSize: 12 }}>{mode === 'series' ? 'Exactly two teams for a series.' : 'At least two teams. Fixtures are drawn round-robin.'}</Text>
         </Card>
         {error ? (

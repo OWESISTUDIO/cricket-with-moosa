@@ -7,6 +7,7 @@ import {
   connectYouTube,
   disconnectFacebook,
   disconnectYouTube,
+  facebookNativeLoginConfigured,
   facebookSaved,
   youTubeAccount,
   type LivePlan,
@@ -280,7 +281,7 @@ export function LiveSetup({
                   })}
                   {/* Reconnect in place: an expired sign-in (or new comment
                       permissions) used to mean Remove, then Connect again. */}
-                  <Row icon="refresh-outline" colour="#1877F2" title="Reconnect Facebook" sub={tokenServiceConfigured() ? 'Page sign-in expire nahi hoga; profile ~60 din' : 'Live se pehle fresh sign-in karen — Facebook sign-in 1-2 ghante chalta hai'} onPress={() => void linkFacebook()} right={busy === 'fb' ? <ActivityIndicator color={c.primary} /> : <View />} />
+                  <Row icon="refresh-outline" colour="#1877F2" title="Reconnect Facebook" sub={facebookNativeLoginConfigured() || tokenServiceConfigured() ? 'Normal sign-in ~60 din chalega; Page expire nahi hoga' : 'Live se pehle fresh sign-in karen — Facebook sign-in 1-2 ghante chalta hai'} onPress={() => void linkFacebook()} right={busy === 'fb' ? <ActivityIndicator color={c.primary} /> : <View />} />
                   <Row icon="log-out-outline" colour="#8A8A93" title="Remove Facebook" onPress={() => void removeFacebook()} right={busy === 'fb' ? <ActivityIndicator color={c.primary} /> : <View />} />
                 </>
               ) : (

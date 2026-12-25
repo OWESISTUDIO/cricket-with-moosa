@@ -432,7 +432,7 @@ function StepLogo({
       >
         {gallerySource ? (
           <>
-            <Image source={gallerySource} style={{ width: 42, height: 42, borderRadius: 21 }} contentFit="cover" />
+            <Image source={gallerySource} style={{ width: 42, height: 42, borderRadius: 21 }} cachePolicy="memory-disk" contentFit="cover" />
             <Text style={{ fontSize: 13, fontWeight: '700', color: c.text }}>Tap to change</Text>
             <Text style={{ fontSize: 11.5, color: c.muted }}>from the gallery</Text>
           </>
@@ -472,7 +472,7 @@ function StepLogo({
                   onPress={() => onChooseDefault(key)}
                   style={{ flex: 1, aspectRatio: 1, borderRadius: 999, borderWidth: on ? 3 : 1, borderColor: on ? c.primary : c.line }}
                 >
-                  <Image source={src} style={{ width: '100%', height: '100%', borderRadius: 999 }} contentFit="cover" />
+                  <Image source={src} style={{ width: '100%', height: '100%', borderRadius: 999 }} cachePolicy="memory-disk" contentFit="cover" />
                   {on ? (
                     <View style={{ position: 'absolute', top: -4, right: -4, width: 20, height: 20, borderRadius: 10, backgroundColor: c.primary, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: c.surface }}>
                       <Ionicons name="checkmark" size={11} color="#FFF" />
