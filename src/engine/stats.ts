@@ -112,6 +112,16 @@ export function playerStats(states: readonly MatchState[]): PlayerStats[] {
   return [...all.values()];
 }
 
+/**
+ * A player who exists (saved-team roster, or a match squad) but has not
+ * batted or bowled yet has no playerStats row — playerStats only creates
+ * rows from innings. Screens must show this zero profile for them, never
+ * "Player not found" (FAISAL, 2026-12-21: every player in every team).
+ */
+export function zeroPlayerStats(name: string, team = ''): PlayerStats {
+  return { name: canonicalText(name), team: canonicalText(team), matches: 0, innings: 0, runs: 0, balls: 0, fours: 0, sixes: 0, outs: 0, hundreds: 0, fifties: 0, highest: 0, highestNotOut: false, wickets: 0, ballsBowled: 0, runsConceded: 0, bestWickets: 0, bestRuns: -1 };
+}
+
 /** No dismissals yet means no average — null, not the runs total (which reads like an average). */
 export const battingAverage = (s: PlayerStats): number | null => (s.outs ? s.runs / s.outs : null);
 export const strikeRate = (s: PlayerStats) => (s.balls ? (s.runs * 100) / s.balls : 0);

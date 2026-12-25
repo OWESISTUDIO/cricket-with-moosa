@@ -45,6 +45,19 @@ export const MAX_FB_CHAT_TEXT = 500;
 
 /** Facebook gives no poll pace of its own; five seconds is fresh without hammering. */
 export const FB_POLL_MS = 5000;
+/**
+ * Quiet-chat ladder: consecutive polls with no new comment step the pace
+ * 5s -> 10s -> 20s -> 30s (a quiet innings used to cost 720 Graph calls an
+ * hour at the fixed 5s; the ladder's floor is ~120). A poll that brings a
+ * new comment resets straight to 5s, so an active chat stays responsive.
+ */
+export const FB_QUIET_POLL_STEPS_MS = [FB_POLL_MS, 10_000, 20_000, 30_000] as const;
+
+/** Delay after a successful poll: quietStreak = consecutive quiet polls BEFORE this one (0 = it brought a new comment, or is the first quiet one). */
+export function fbQuietPollDelay(quietStreak: number): number {
+  const step = Math.max(0, Math.min(Math.floor(quietStreak) || 0, FB_QUIET_POLL_STEPS_MS.length - 1));
+  return FB_QUIET_POLL_STEPS_MS[step] as number;
+}
 /** While the live is not found yet (not started, or key live not visible), ask rarely. */
 export const FB_WAITING_POLL_MS = 15_000;
 /** After a rate-limit refusal, back right off for a minute. */
@@ -198,8 +211,10 @@ export interface FacebookChatDeps {
 }
 
 const ENDED_STATUSES = ['LIVE_STOPPED', 'PROCESSING', 'VOD', 'LIVE_DELETED', 'SCHEDULED_EXPIRED', 'SCHEDULED_CANCELED'];
-/** Once comments are flowing, re-ask the live's own status every this many polls (~1 minute). */
-const STATUS_RECHECK_POLLS = 12;
+/** Once comments are flowing, re-ask the live's own status about this often. Counted in
+ *  accumulated poll delay, not polls: the quiet ladder stretches one poll to 30s, and a
+ *  poll count would stretch ended-detection to ~5 minutes with it. */
+const STATUS_RECHECK_MS = 60_000;
 
 export class FacebookChat {
   private messages: FbChatMessage[] = [];
@@ -211,7 +226,9 @@ export class FacebookChat {
   /** Comments have flowed at least once: one transient poll failure must not flash an error. */
   private confirmedLive = false;
   private transientStreak = 0;
-  private pollsSinceStatus = 0;
+  private msSinceStatusCheck = 0;
+  /** Consecutive successful polls with no new comment — drives the quiet ladder. */
+  private quietStreak = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private running = false;
   /** Bumped on stop and on (re)start: a poll that lands after either is dropped. */
@@ -322,14 +339,14 @@ export class FacebookChat {
         }
         if (!info.videoId) return this.waiting('Facebook has not opened this live for comments yet — it starts when the live does.');
         this.videoId = info.videoId;
-        this.pollsSinceStatus = 0;
-      } else if (this.pollsSinceStatus >= STATUS_RECHECK_POLLS) {
+        this.msSinceStatusCheck = 0;
+      } else if (this.msSinceStatusCheck >= STATUS_RECHECK_MS) {
         // The comments edge keeps answering after the live ends, so without
         // this the panel said "live" and polled every 5s for a finished live
         // (e.g. ended in the Facebook app, or the stream dropped for good).
         const info = await facebookLiveVideo(this.liveId, target, f);
         if (gen !== this.generation) return 0;
-        this.pollsSinceStatus = 0;
+        this.msSinceStatusCheck = 0;
         if (info.status && ENDED_STATUSES.includes(info.status)) {
           this.setStatus('ended', "This live's comments have ended.");
           return 0;
@@ -337,17 +354,26 @@ export class FacebookChat {
       }
       const page = parseFbCommentsPage(await listFacebookComments(this.videoId, target, f));
       if (gen !== this.generation) return 0;
+      let fresh = 0;
       if (page.length) {
         const marked = page.map((m) => (this.ownIds.has(m.id) ? { ...m, mine: true } : m));
-        const before = this.messages.length;
+        const known = new Map(this.messages.map((m) => [m.id, m.author]));
+        fresh = marked.filter((m) => !known.has(m.id)).length;
+        // A known line whose author was hidden and now is not changed too,
+        // even though the count did not — the panel must re-render for it.
+        const renamed = marked.some((m) => known.get(m.id) === 'Facebook viewer' && m.author !== 'Facebook viewer');
         this.messages = mergeFbMessages(this.messages, marked);
-        if (this.messages.length !== before) this.emit();
+        if (fresh || renamed) this.emit();
       }
       // A successful read means comments are open, even when nobody has written yet.
       this.otherStreak = 0;
       this.confirmedLive = true;
       this.transientStreak = 0;
-      this.pollsSinceStatus += 1;
+      // Quiet ladder: a new comment snaps the pace back to 5s; each
+      // consecutive quiet poll steps it 5 -> 10 -> 20 -> 30s.
+      const delay = fresh ? FB_POLL_MS : fbQuietPollDelay(this.quietStreak);
+      this.quietStreak = fresh ? 0 : this.quietStreak + 1;
+      this.msSinceStatusCheck += delay;
       // Comments arriving with every author hidden means Facebook is not
       // giving names (pages_read_user_content missing from the Meta login
       // configuration, or a profile live): say so plainly instead of a
@@ -360,7 +386,7 @@ export class FacebookChat {
           ? 'Facebook is hiding commenter names. Add pages_read_user_content in the Meta app login configuration, then disconnect and reconnect Facebook.'
           : null,
       );
-      return FB_POLL_MS;
+      return delay;
     } catch (e) {
       if (gen !== this.generation) return 0;
       if (e instanceof FacebookApiError) {
@@ -380,6 +406,7 @@ export class FacebookChat {
             // them and look again, saying so instead of spinning on "Starting…".
             this.confirmedLive = false;
             this.transientStreak = 0;
+            this.quietStreak = 0;
             this.liveId = this.deps.liveId || null;
             this.videoId = null;
             return this.waiting(fbChatErrorText('not-found'));
@@ -429,6 +456,7 @@ export class FacebookChat {
     try {
       const id = await postFacebookComment(this.videoId, this.deps.target, text, this.deps.fetch ?? fetch);
       if (id) {
+        this.quietStreak = 0; // a reply is likely; poll at the fresh pace again
         this.ownIds.add(id);
         this.messages = mergeFbMessages(this.messages, [{ id, author: this.deps.target.name, text, at: Date.now(), mine: true }]);
       }
@@ -566,11 +594,13 @@ export interface FbChatRelayTransport {
 }
 
 /** Next relay poll delay; 0 = stop (the live's comments have ended). */
-export function relayPollDelay(status: FbChatStatus, answered: boolean): number {
+export function relayPollDelay(status: FbChatStatus, answered: boolean, quietStreak = 0): number {
   if (!answered) return FB_WAITING_POLL_MS;
   if (status === 'ended') return 0;
   if (status === 'error') return FB_RETRY_POLL_MS;
-  return FB_POLL_MS;
+  // Same quiet ladder as the owner's own poller: each relay answer is a
+  // full snapshot over MQTT, so a quiet chat must not ask every 5s.
+  return fbQuietPollDelay(quietStreak);
 }
 
 /**
@@ -588,6 +618,9 @@ export function useRelayedFacebookChat(opts: { enabled: boolean; transport: FbCh
   const epochRef = useRef<number>(0);
   const confirmedLiveRef = useRef(false);
   const transportFailureStreakRef = useRef(0);
+  /** Ids already seen + consecutive quiet answers, for the relay quiet ladder. */
+  const seenIdsRef = useRef<Set<string>>(new Set());
+  const quietStreakRef = useRef(0);
   const transportRef = useRef<FbChatRelayTransport | null>(transport);
   useEffect(() => {
     transportRef.current = transport;
@@ -612,6 +645,8 @@ export function useRelayedFacebookChat(opts: { enabled: boolean; transport: FbCh
   useEffect(() => {
     confirmedLiveRef.current = false;
     transportFailureStreakRef.current = 0;
+    seenIdsRef.current = new Set();
+    quietStreakRef.current = 0;
     if (!enabled || !transport) return;
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -625,16 +660,25 @@ export function useRelayedFacebookChat(opts: { enabled: boolean; transport: FbCh
         const snap = answer.snapshot;
         // A new owner poller (new live, owner app restarted) starts a new
         // epoch: its lines replace, never merge into, the old live's.
-        if (snap.epoch && epochRef.current && snap.epoch !== epochRef.current) setMessages([...snap.messages]);
-        else setMessages((prev) => mergeFbMessages(prev, snap.messages));
+        const newEpoch = !!(snap.epoch && epochRef.current && snap.epoch !== epochRef.current);
+        if (newEpoch) {
+          setMessages([...snap.messages]);
+          seenIdsRef.current = new Set();
+          quietStreakRef.current = 0;
+        } else setMessages((prev) => mergeFbMessages(prev, snap.messages));
         if (snap.epoch) epochRef.current = snap.epoch;
+        const fresh = snap.messages.some((m) => !seenIdsRef.current.has(m.id));
+        for (const m of snap.messages) seenIdsRef.current.add(m.id);
+        if (seenIdsRef.current.size > 500) seenIdsRef.current = new Set(snap.messages.map((m) => m.id));
+        const streak = fresh ? 0 : quietStreakRef.current;
+        quietStreakRef.current = fresh ? 0 : quietStreakRef.current + 1;
         if (snap.status === 'live') {
           confirmedLiveRef.current = true;
           transportFailureStreakRef.current = 0;
         }
         setStatus(snap.status);
         setNotice(snap.notice);
-        delay = relayPollDelay(snap.status, true);
+        delay = relayPollDelay(snap.status, true, streak);
       } else {
         // Joined camera: a momentary owner/MQTT miss must not flash an
         // error over comments that were flowing (same rule as local).

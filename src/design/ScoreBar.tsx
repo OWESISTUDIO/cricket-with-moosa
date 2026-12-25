@@ -1,8 +1,8 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import Svg, { Path, Polygon, Defs, LinearGradient as SvgLinearGradient, Stop } from 'react-native-svg';
-import { Animated, Easing, StyleSheet, View, type StyleProp, type TextProps, type ViewStyle } from 'react-native';
+import { Animated, AppState, Easing, StyleSheet, View, type StyleProp, type TextProps, type ViewStyle } from 'react-native';
 import { Text as BaseText } from '@/ui/Text';
 import type { MatchState } from '@/engine/types';
 import { logoImageSource } from '@/team/defaultLogos';
@@ -81,15 +81,7 @@ function Text(props: TextProps) {
  * score, both batters, the bowler and this over, with a thin information strip underneath (rates,
  * target, partnership). Wide screens get one bar; phones get two rows so nothing is cut off.
  */
-export function ScoreBar({
-  state,
-  designId,
-  teamColours,
-  still,
-  stillFlip,
-  venue,
-  onBoardBox,
-}: {
+type ScoreBarProps = {
   state: MatchState;
   designId: string;
   teamColours: [string, string];
@@ -109,8 +101,16 @@ export function ScoreBar({
    * drives on the board that is actually in the picture — content-width
    * and tall designs included (2026-12-15 recheck). */
   onBoardBox?: (box: { x: number; w: number; bodyH: number; totalH: number }) => void;
-}) {
-  const m = scoreModel(state, designId, teamColours, venue);
+};
+
+function ScoreBarView({ state, designId, teamColours, still, stillFlip, venue, onBoardBox }: ScoreBarProps) {
+  // The model (design lookup among the 56, clash colours, every fact and
+  // chip) is built once per match state/design/colours — not again on the
+  // width/layout re-renders this bar does to itself, and not when a parent
+  // re-renders around an unchanged bar. Colours are keyed by value: callers
+  // hand a fresh tuple often enough that identity would never hit.
+  const [colourA, colourB] = teamColours;
+  const m = useMemo(() => scoreModel(state, designId, [colourA, colourB], venue), [state, designId, colourA, colourB, venue]);
   const [width, setWidth] = useState(0);
   const [bodyBox, setBodyBox] = useState<{ x: number; w: number; h: number } | null>(null);
   const [totalH, setTotalH] = useState(0);
@@ -305,6 +305,27 @@ export function ScoreBar({
     </View>
   );
 }
+
+/**
+ * Memoised: parents (camera studio, scoring, overlay capture) re-render for
+ * reasons that have nothing to do with the bar — a chat message, a timer, a
+ * sheet — and the bar is the heaviest subtree on those screens. It redraws
+ * only when the match state, design, colours (by value), still/flip, venue
+ * or the board-box callback actually change. A new ball always arrives as a
+ * new state object, so nothing the bar shows can go stale behind this.
+ */
+export const ScoreBar = memo(
+  ScoreBarView,
+  (a, b) =>
+    a.state === b.state &&
+    a.designId === b.designId &&
+    a.teamColours[0] === b.teamColours[0] &&
+    a.teamColours[1] === b.teamColours[1] &&
+    a.still === b.still &&
+    a.stillFlip === b.stillFlip &&
+    a.venue === b.venue &&
+    a.onBoardBox === b.onBoardBox,
+);
 
 /** The active in-bar event flip, read by the layouts that swap their own score zone. */
 const FlipCtx = createContext<{ label: string; colour: string; kind: 'four' | 'six' | 'wicket'; n?: number } | null>(null);
@@ -574,11 +595,23 @@ function useFactWindow(facts: RotFact[], count: number): { items: RotFact[]; cyc
     if (nowUrgent && !wasUrgent.current) setStart(urgentIdx);
     wasUrgent.current = nowUrgent;
   }, [urgentIdx]);
+  // The rotation only runs while facts are actually on show — a live (not
+  // still) bar with more facts than slots — AND the app is in the
+  // foreground: backgrounded (camera live running behind another app, the
+  // phone in a pocket) the interval stops instead of waking the JS thread
+  // every FACT_MS to advance a window nobody can see. It resumes on return,
+  // from the window it left.
+  const rotating = motion && facts.length > count;
+  const [foreground, setForeground] = useState(() => AppState.currentState !== 'background' && AppState.currentState !== 'inactive');
   useEffect(() => {
-    if (!motion || facts.length <= count) return;
+    const sub = AppState.addEventListener('change', (s) => setForeground(s === 'active'));
+    return () => sub.remove();
+  }, []);
+  useEffect(() => {
+    if (!rotating || !foreground) return;
     const t = setInterval(() => setStart((s) => (s + count) % facts.length), FACT_MS);
     return () => clearInterval(t);
-  }, [motion, facts.length, count]);
+  }, [rotating, foreground, facts.length, count]);
   const n = facts.length;
   const s = n ? ((start % n) + n) % n : 0;
   const items = n <= count ? facts : Array.from({ length: count }, (_, i) => facts[(s + i) % n]!);
@@ -715,7 +748,7 @@ function TeamLogo({ logo, colour, short, size }: { logo: string | null; colour: 
   const [failedFor, setFailedFor] = useState<string | null>(null);
   const source = logo ? logoImageSource(logo) : undefined;
   if (logo && source && failedFor !== logo) {
-    return <Image source={source} onError={() => setFailedFor(logo)} style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: '#FFFFFF' }} contentFit="contain" />;
+    return <Image source={source} onError={() => setFailedFor(logo)} style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: '#FFFFFF' }} cachePolicy="memory-disk" contentFit="contain" />;
   }
   return (
     <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: colour, alignItems: 'center', justifyContent: 'center' }}>
@@ -1760,7 +1793,7 @@ function ShieldBadge({ logo, colour, short, width, height, side, proud = true }:
       </View>
       <View style={{ position: 'absolute', top: 13, alignItems: 'center', gap: 2 }}>
         {source ? (
-          <Image source={source} onError={() => setFailed(true)} style={{ width: width * 0.58, height: width * 0.58, borderRadius: 8, backgroundColor: '#FFFFFF' }} contentFit="contain" />
+          <Image source={source} onError={() => setFailed(true)} style={{ width: width * 0.58, height: width * 0.58, borderRadius: 8, backgroundColor: '#FFFFFF' }} cachePolicy="memory-disk" contentFit="contain" />
         ) : (
           <Text style={{ color: ink, fontSize: width * 0.3, fontWeight: '900', ...cond }}>{upper(short)}</Text>
         )}
@@ -2283,7 +2316,7 @@ function CrestBadge({ logo, colour, short, width, side, top }: { logo: string | 
         }}
       >
         {source ? (
-          <Image source={source} onError={() => setFailed(true)} style={{ width: inner * 0.92, height: inner * 0.92 }} contentFit="contain" />
+          <Image source={source} onError={() => setFailed(true)} style={{ width: inner * 0.92, height: inner * 0.92 }} cachePolicy="memory-disk" contentFit="contain" />
         ) : (
           <Text style={{ color: shadeHex(colour, -0.08), fontSize: width * 0.3, fontWeight: '900', letterSpacing: 0.5, ...cond }} numberOfLines={1}>
             {upper(short)}
