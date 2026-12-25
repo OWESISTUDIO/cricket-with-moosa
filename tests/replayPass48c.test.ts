@@ -46,7 +46,7 @@ describe('pass 48C JS UI plain-screen hardware back', () => {
     const layout = read('src/app/_layout.tsx');
     // 51C superseded: no pathname in the handler; ownership alone falls through.
     expect(layout).toContain("import { Stack, router, type ErrorBoundaryProps } from 'expo-router';");
-    expect(layout).toContain("import { AppState, BackHandler, Platform, Pressable, View } from 'react-native';");
+    expect(layout).toContain("import { Appearance, AppState, BackHandler, Platform, Pressable, View } from 'react-native';");
     expect(layout.match(/BackHandler\.addEventListener\('hardwareBackPress'/g)).toHaveLength(2); // 51C: immediate + tick re-register, same handler
     const effect = layout.slice(layout.indexOf('// Plain-screen hardware back'), layout.indexOf('}, [ready]);') + 12);
     expect(effect).toContain("if (Platform.OS !== 'android') return undefined;");

@@ -35,7 +35,6 @@ const PLAIN = [
   'src/app/directory/[code].tsx',
   'src/app/directory/index.tsx',
   'src/app/future.tsx',
-  'src/app/highlights/index.tsx',
   'src/app/player/[name].tsx',
   'src/app/privacy.tsx',
   'src/app/remote/[code].tsx',

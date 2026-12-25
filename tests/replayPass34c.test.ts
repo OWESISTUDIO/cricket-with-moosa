@@ -102,7 +102,6 @@ describe('pass 34C JS UI', () => {
     const claimed: [string, number][] = [
       ['src/app/dashboard.tsx', 2],
       ['src/app/edit/[id].tsx', 1],
-      ['src/app/highlights/index.tsx', 1],
       ['src/app/player/[name].tsx', 1],
       ['src/app/scorecard/[id].tsx', 1],
       ['src/app/stats.tsx', 2],
