@@ -459,23 +459,42 @@ class MirrorPlayer(
 
         override fun onPlayerError(error: PlaybackException) {
           if (player !== exo || !wanted) return
-          // A 401/403 is the source refusing this phone (geo/account
-          // restriction, expired signature) — say that plainly instead
-          // of an endless unexplained "jud raha hai". Retry anyway:
-          // the JS side re-resolves on reconnecting and may get a
-          // fresh, accepted URL.
           var cause: Throwable? = error
           var httpCode = 0
           while (cause != null) {
             if (cause is HttpDataSource.InvalidResponseCodeException) { httpCode = cause.responseCode; break }
             cause = cause.cause
           }
-          report(
-            "reconnecting",
-            if (httpCode == 401 || httpCode == 403)
-              "Source ne ye live is phone se nahi kholi — ye live is mulk ya account mein available nahi ho sakti. Doosra link check karen."
-            else "Mirror live ruk gaya hai — dobara jodne ki koshish ho rahi hai.",
-          )
+          // 404/410/416 = this signed URL is dead (expired manifest
+          // or segment window), DRM/unsupported-codec = this road's
+          // rendition cannot play on this phone. All four used to
+          // retry the same URL forever while JS waited out its
+          // 45 s guard (hardening, 2026-12-23): treat them like a
+          // refusal so JS re-resolves through a different road at
+          // once, with this road excluded.
+          val unplayableRoad = httpCode == 404 || httpCode == 410 || httpCode == 416 ||
+            error.errorCode == PlaybackException.ERROR_CODE_DRM_LICENSE_ACQUISITION_FAILED ||
+            error.errorCode == PlaybackException.ERROR_CODE_DRM_PROVISIONING_FAILED ||
+            error.errorCode == PlaybackException.ERROR_CODE_DRM_SYSTEM_ERROR ||
+            error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ||
+            error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES
+          if (httpCode == 401 || httpCode == 403 || unplayableRoad) {
+            // The CDN refused THIS url/identity. Retrying the same
+            // refused URL only loops on a black screen while the
+            // message re-posts (FAISAL, 2026-12-23). Stop here and
+            // tell JS at once: it re-resolves through a different
+            // client/road (the resolver probes segments now) and
+            // either hands a fresh URL to replaceUrl — last frame
+            // stays up meanwhile — or stops the mirror plainly.
+            retryRunnable?.let { try { main.removeCallbacks(it) } catch (_: Exception) {} }
+            retryRunnable = null
+            watchdogRunnable?.let { try { main.removeCallbacks(it) } catch (_: Exception) {} }
+            watchdogRunnable = null
+            try { exo.pause() } catch (_: Exception) {}
+            report("refused", "Source ne video nahi kholi — doosra tareeqa try ho raha hai…")
+            return
+          }
+          report("reconnecting", "Mirror live ruk gaya hai — dobara jodne ki koshish ho rahi hai.")
           scheduleRetry(exo)
         }
 

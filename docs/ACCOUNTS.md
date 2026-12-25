@@ -155,3 +155,29 @@ na ho**: connect, Page choose, live, comments/reply, end, disconnect/revoke,
 dobara connect. Sath declined permission, 100-follower se kam Page, Page
 role na hona, aur token expiry ke baad reconnect bhi check karen. Ye proof
 na ho to "koi bhi connect kar sakta hai" nahi kehna.
+
+
+## 7. Normal Facebook sign-in kam az kam 7 din (2026-12-21)
+
+Root cause: normal Connect browser (implicit) login tha, aur Meta us
+token ko 1-2 ghante mein khatam kar deta hai. Long sign-in (app secret)
+alag step tha. Fix code mein hai: normal Connect ab pehle **native
+Facebook SDK** use karta hai — Meta wahan ~60 din ka user token deta
+hai aur Page token ki expiry date nahi hoti, secret ki zaroorat nahi.
+7 din se kam wala token kabhi long-lived stamp nahi hota
+(`isFacebookLongLivedExpiry`, tests pinned).
+
+Client token lag gaya hai (FAISAL ne 2026-12-21 ko diya): dono jagah —
+`src/accounts/config.ts` mein `META.clientToken` (runtime) aur
+`app.json` ke `react-native-fbsdk-next` plugin mein `clientToken`
+(native manifest/plist) — aur test pin hai ke dono hamesha ek hi rahen.
+Ye app secret NAHI hai — ye public mobile-client identifier hai jo har
+APK ke andar jata hai.
+
+Baqi steps:
+2. App settings -> Basic -> Android platform: package
+   `com.owesistudio.cricketwithmoosa` aur release **key hash**
+   `3qqUvRVFAq1AD0GthkqiMMvG/dk=` confirm/add karna hai.
+3. Phir naya APK (FAISAL ke kehne par) -> Facebook Remove -> Connect
+   ek dafa. Settings/Live setup mein "sign-in ~60 din baqi" /
+   Page par "expire nahi hoga" dikhna chahiye — yehi phone proof hai.

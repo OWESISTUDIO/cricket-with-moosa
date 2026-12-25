@@ -1,0 +1,8 @@
+<resources>
+  <string name="app_name">Cricket with Moosa</string>
+  <string name="expo_system_ui_user_interface_style" translatable="false">light</string>
+  <string name="expo_splash_screen_resize_mode" translatable="false">contain</string>
+  <string name="facebook_app_id" translatable="false">1442839851358172</string>
+  <string name="facebook_client_token" translatable="false">35d3ec1965a2817a1f3ada44ec6a9cba</string>
+  <string name="fb_login_protocol_scheme" translatable="false">fb1442839851358172</string>
+</resources>

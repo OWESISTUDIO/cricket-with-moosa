@@ -2,7 +2,7 @@
   "expo": {
     "name": "Cricket with Moosa",
     "slug": "cricket-with-moosa",
-    "version": "1.0.59",
+    "version": "1.0.64",
     "orientation": "default",
     "icon": "./assets/images/icon.png",
     "scheme": [
@@ -28,7 +28,7 @@
       },
       "predictiveBackGestureEnabled": false,
       "package": "com.owesistudio.cricketwithmoosa",
-      "versionCode": 59,
+      "versionCode": 64,
       "permissions": [
         "android.permission.CAMERA",
         "android.permission.RECORD_AUDIO",
@@ -103,6 +103,18 @@
           "granularPermissions": [
             "photo"
           ]
+        }
+      ],
+      [
+        "react-native-fbsdk-next",
+        {
+          "appID": "1442839851358172",
+          "clientToken": "35d3ec1965a2817a1f3ada44ec6a9cba",
+          "displayName": "Cricket with Moosa",
+          "scheme": "fb1442839851358172",
+          "isAutoInitEnabled": false,
+          "autoLogAppEventsEnabled": false,
+          "advertiserIDCollectionEnabled": false
         }
       ]
     ],
