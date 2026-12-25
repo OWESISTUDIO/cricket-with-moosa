@@ -7,6 +7,7 @@ import { Platform, Pressable, View } from 'react-native';
 import { PlayerCard, POSTER_H, POSTER_W } from '@/poster/Poster';
 import { playerCardData } from '@/poster/posterData';
 import { usePlayerLinks } from '@/team/playerLinks';
+import { useTeams } from '@/team/teams';
 import { stateOf, useMatches } from '@/store/matches';
 import { claimBack } from '@/ui/backClaim';
 import { useBackLayer } from '@/ui/useBackLayer';
@@ -36,13 +37,14 @@ function PlayerCardScreen() {
   const shot = useRef<ComponentRef<typeof View> | null>(null);
 
   const links = usePlayerLinks();
+  const rosterTeams = useTeams();
   const data = useMemo(() => {
     if (!name) return null;
     const states = matches.filter(m=>!matchId||m.setup.id===matchId).sort((a, b) => a.createdAt - b.createdAt).map(stateOf);
     let decoded = name; // 51C: '%' in a name threw URIError (see player screen)
     try { decoded = decodeURIComponent(name); } catch { /* keep raw */ }
-    return playerCardData(decoded, states, matchId?[]:links);
-  }, [name, matches, links,matchId]);
+    return playerCardData(decoded, states, matchId?[]:links, rosterTeams);
+  }, [name, matches, links,matchId,rosterTeams]);
 
   const goBack = () => { if (busyRef.current) return; if (!claimBack()) return; if (router.canGoBack()) router.back(); else router.replace('/stats' as never); };
   if (!data) {

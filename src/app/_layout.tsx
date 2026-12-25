@@ -11,10 +11,11 @@ import {
   useFonts,
 } from '@expo-google-fonts/poppins';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
+import { loadAsync as loadFontAsync } from 'expo-font';
 import { Stack, router, type ErrorBoundaryProps } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
-import { AppState, BackHandler, Platform, Pressable, View } from 'react-native';
+import { Appearance, AppState, BackHandler, Platform, Pressable, View } from 'react-native';
 import { cameraBackOwned, claimBack, runBackLayer } from '@/ui/backClaim';
 import { Text } from '@/ui/Text';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -34,22 +35,43 @@ import { refreshPro } from '@/pro/license';
 export default function RootLayout() {
   const c = useColors();
   // The app's face. If loading fails the system font is used rather than a blank screen.
+  // Only the faces the first screen actually paints gate it (the five upright
+  // Poppins weights + Ionicons): the three italics and MaterialCommunityIcons
+  // (a 1.3 MB font, used by the ErrorBoundary and a few inner screens, never
+  // Home/role/viewer) load in the background below, in parallel — they are
+  // in long before the intro ends, but a slow load of either no longer holds
+  // the first screen (and the intro clock) hostage.
   const [fontsLoaded, fontError] = useFonts({
     Poppins_400Regular,
-    Poppins_400Regular_Italic,
     Poppins_500Medium,
     Poppins_600SemiBold,
     Poppins_700Bold,
-    Poppins_700Bold_Italic,
     Poppins_800ExtraBold,
-    Poppins_800ExtraBold_Italic,
     // Icon font loads with the rest, so a slow first fetch is waited for (or skipped) here
     // instead of surfacing as an error from inside an icon.
     ...Ionicons.font,
-    // MaterialCommunityIcons is used too (ErrorBoundary's cricket icon); without it the icon
-    // can render as an empty box on phones that never loaded the font elsewhere.
-    ...MaterialCommunityIcons.font,
   });
+
+  useEffect(() => {
+    // The deferred faces (see above). A failure is silent, exactly as a
+    // fontError above falls back to the system font.
+    loadFontAsync({
+      Poppins_400Regular_Italic,
+      Poppins_700Bold_Italic,
+      Poppins_800ExtraBold_Italic,
+      ...MaterialCommunityIcons.font,
+    }).catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    // Force light even when the phone is in dark mode: OS dialogs, pickers
+    // and chrome follow Appearance, not just our palette.
+    try {
+      Appearance.setColorScheme('light');
+    } catch {
+      // Older/web runtimes without the setter: palette + app.json still pin light.
+    }
+  }, []);
 
   useEffect(() => {
     loadMatches()
@@ -68,21 +90,29 @@ export default function RootLayout() {
           .catch(() => undefined);
       })
       .catch((e: unknown) => console.error(e));
-    loadTournaments().catch((e: unknown) => console.error(e));
     // The two-role front door (phase 8): which role this phone chose, and a
     // viewer's follow choices — the home gate reads both.
     loadRole().catch(() => undefined);
     loadViewerPrefs().catch(() => undefined);
-    // The scoreboard size choice (item 85): read before the camera or a live
-    // page first asks for it.
-    loadScoreboardSize().catch(() => undefined);
-    // Pro: this phone's licence, and the owner's latest prices.
+    // Pro: this phone's licence (the trial/paid gate reads it, so it stays
+    // immediate; the owner's latest prices are the deferred part below).
     refreshPro().catch(() => undefined);
-    startProConfig().catch(() => undefined);
+    // Nothing here is read by the first screen, so none of it competes with
+    // the first paint / intro for CPU and storage: tournaments, the
+    // scoreboard size choice (item 85 — read well before the camera or a
+    // live page first asks for it), and the Pro price/revoke clients.
+    const deferred = setTimeout(() => {
+      loadTournaments().catch((e: unknown) => console.error(e));
+      loadScoreboardSize().catch(() => undefined);
+      startProConfig().catch(() => undefined);
+    }, 400);
     const subscription = AppState.addEventListener('change', (state) => {
       if (state === 'active') refreshPro().catch(() => undefined);
     });
-    return () => subscription.remove();
+    return () => {
+      clearTimeout(deferred);
+      subscription.remove();
+    };
   }, []);
 
   // The intro starts at once (same dark as the splash) while the fonts load underneath; the
@@ -148,7 +178,9 @@ export default function RootLayout() {
 
   return (
     <SafeAreaProvider>
-      {/* The app is light only (no dark mode), so the bar always takes dark icons. */}
+      {/* Light mode forced (FAISAL, 2026-12-21): palette is light-only,
+          userInterfaceStyle is pinned light in app.json, Appearance is set
+          light below, and the status bar always takes dark icons. */}
       <StatusBar style="dark" />
       {ready ? (
       <Stack
@@ -199,7 +231,6 @@ export default function RootLayout() {
         <Stack.Screen name="tournaments/new" options={{ title: 'New tournament', headerShown: false }} />
         <Stack.Screen name="player/[name]" options={{ title: 'Player', headerShown: false }} />
         <Stack.Screen name="pro" options={{ title: 'Pro', headerShown: false }} />
-        <Stack.Screen name="highlights/index" options={{ title: 'Highlights', headerShown: false }} />
         <Stack.Screen name="tournaments/index" options={{ title: 'Tournaments', headerShown: false, animation: 'fade' }} />
         <Stack.Screen name="toss/[id]" options={{ title: 'Toss', headerShown: false, animation: 'fade' }} />
         <Stack.Screen name="match/[id]" options={{ title: 'Scoring', headerShown: false }} />
@@ -224,6 +255,7 @@ export default function RootLayout() {
             above their own title row, unlike every sibling screen. */}
         <Stack.Screen name="team-sheet/[id]" options={{ title: 'Team sheet', headerShown: false, animation: 'fade' }} />
         <Stack.Screen name="tournament-poster/[id]" options={{ title: 'Tournament Poster', headerShown: false, animation: 'fade' }} />
+        <Stack.Screen name="table-poster/[id]" options={{ title: 'Points Table Picture', headerShown: false, animation: 'fade' }} />
         {/* 51C: every route is headerless HERE, in the layout — in-file
             Stack.Screen options only apply once that return renders, so
             a not-found/loading return without one (match/[id]) showed

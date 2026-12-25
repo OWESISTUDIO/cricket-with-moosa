@@ -2,9 +2,10 @@ import { GoogleSignin, isSuccessResponse } from '@react-native-google-signin/goo
 import * as Crypto from 'expo-crypto';
 import * as SecureStore from 'expo-secure-store';
 import * as WebBrowser from 'expo-web-browser';
-import { GOOGLE, META } from './config';
+import { Platform } from 'react-native';
+import { GOOGLE, META, META_GRAPH_VERSION } from './config';
 import { AccountError, googleSignInDetail } from './errors';
-import { chunkFbTargets, exchangeFacebookLongLived, facebookTargets, isFbTargetExpired, revokeFacebookPermissions, type FacebookTargetsResult, type FbTarget } from './facebookApi';
+import { chunkFbTargets, exchangeFacebookLongLived, facebookTargets, isFacebookLongLivedExpiry, isFbTargetExpired, revokeFacebookPermissions, type FacebookTargetsResult, type FbTarget } from './facebookApi';
 import { facebookAppSecret } from './fbAppSecret';
 import { clearYouTubeRefreshToken, exchangeGoogleAuthCode, googleClientSecret, hasGoogleClientSecret, hasYouTubeRefreshToken, mintYouTubeAccessToken, saveYouTubeRefreshToken, youTubeRefreshToken } from './googleRefresh';
 import { enrollYouTubeViaService, exchangeFacebookViaService, revokeYouTubeViaService, tokenServiceConfigured, youTubeAccessViaService, type DeviceCredential } from './tokenService';
@@ -175,8 +176,87 @@ export async function youTubeToken(forceRefresh = false): Promise<string> {
 }
 
 /* ---------------------------------------------------------------------------------------------
- * Facebook: login in the browser, back to the app with a token. Tokens live in secure storage.
+ * Facebook: NORMAL Connect uses the native Facebook SDK when the Meta
+ * client token is configured — Meta issues ~60-day user tokens there
+ * (Page tokens then have no expiry), so the sign-in does not die in
+ * 1-2 hours and no app secret / long-sign-in step is needed (FAISAL,
+ * 2026-12-21: normal sign-in at least 7 days). The browser login below
+ * is only the fallback while META.clientToken is empty: its implicit
+ * token is the 1-2 hour one. Tokens live in secure storage either way.
  * ------------------------------------------------------------------------------------------- */
+
+/** True when the normal Connect button can use the native Facebook SDK. */
+export function facebookNativeLoginConfigured(): boolean {
+  return Platform.OS !== 'web' && META.clientToken.trim().length > 0;
+}
+
+type FbSdk = {
+  AccessToken: { getCurrentAccessToken(): Promise<{ accessToken: string; expirationTime: number; applicationID: string } | null> };
+  LoginManager: {
+    logInWithPermissions(permissions: string[]): Promise<{ isCancelled?: boolean; error?: string; grantedPermissions?: string[]; declinedPermissions?: string[] }>;
+    logOut(): void;
+  };
+  Settings: {
+    setAppID(appID: string): void;
+    setClientToken(clientToken: string): void;
+    setGraphAPIVersion(version: string): void;
+    setAutoLogAppEventsEnabled(enabled: boolean): void;
+    setAdvertiserIDCollectionEnabled(enabled: boolean): void;
+    initializeSDK(): void;
+  };
+};
+
+let fbSdkReady = false;
+/** Lazy require: the SDK has no web build, and the web bundle must not load it. */
+function facebookSdk(): FbSdk {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports -- native-only SDK, loaded on demand
+  const sdk = require('react-native-fbsdk-next') as FbSdk;
+  if (!fbSdkReady) {
+    sdk.Settings.setAppID(META.appId);
+    sdk.Settings.setClientToken(META.clientToken.trim());
+    sdk.Settings.setGraphAPIVersion(META_GRAPH_VERSION);
+    sdk.Settings.setAutoLogAppEventsEnabled(false);
+    sdk.Settings.setAdvertiserIDCollectionEnabled(false);
+    sdk.Settings.initializeSDK();
+    fbSdkReady = true;
+  }
+  return sdk;
+}
+
+/**
+ * One normal native Connect: Facebook app / native dialog, back with a
+ * ~60-day token. Null when the person backs out. A token under the
+ * 7-day floor is never stamped long-lived (facebookApi.ts) — it goes
+ * through the same exchange routes as a browser token instead.
+ */
+async function connectFacebookNative(): Promise<FacebookTargetsResult | null> {
+  const sdk = facebookSdk();
+  const login = await sdk.LoginManager.logInWithPermissions([...META.scopes]);
+  if (login.isCancelled) return null;
+  if (login.error) throw new AccountError('signin', login.error);
+  const current = await sdk.AccessToken.getCurrentAccessToken();
+  if (!current?.accessToken || current.applicationID !== META.appId) throw new AccountError('signin');
+  const expiresAt = current.expirationTime > 0 ? current.expirationTime : undefined;
+  if (isFacebookLongLivedExpiry(expiresAt)) {
+    return facebookTargets(current.accessToken, fetch, expiresAt, true);
+  }
+  return exchangeOrKeepFacebookToken(current.accessToken, expiresAt);
+}
+
+/** Short token -> long-lived via token service / Settings secret, else keep it and say so. */
+async function exchangeOrKeepFacebookToken(token: string, expiresAt: number | undefined): Promise<FacebookTargetsResult> {
+  if (tokenServiceConfigured()) {
+    return exchangeFacebookViaService(token).catch(() => facebookTargets(token, fetch, expiresAt));
+  }
+  const secret = await facebookAppSecret().catch(() => null);
+  if (!secret) return facebookTargets(token, fetch, expiresAt);
+  return exchangeFacebookLongLived(token, secret)
+    .then((long) => facebookTargets(long.token, fetch, long.expiresAt, true))
+    .catch(async (e: unknown) => ({
+      ...(await facebookTargets(token, fetch, expiresAt)),
+      longTokenError: e instanceof Error ? e.message : 'Facebook long sign-in exchange failed',
+    }));
+}
 
 const FB_TARGETS = 'cwm.fbTargets';
 /** Chunked save (issue 52): count key + one key per chunk, each < ~1.8 KB. */
@@ -217,12 +297,43 @@ async function readTargets(): Promise<FbTarget[]> {
   }
 }
 
-export function facebookSaved(): Promise<FbTarget[]> {
-  return readTargets();
+export async function facebookSaved(): Promise<FbTarget[]> {
+  const saved = await readTargets();
+  // Restore the Page-token flow from the native SDK session: after an
+  // update/reinstall the secure-store copy can be gone or expired while
+  // Facebook still holds a valid ~60-day session on this phone. Re-read
+  // /me/accounts with it so Page tokens (no expiry date) come back
+  // without another Connect tap. Only when the saved copy is missing,
+  // expired, or a different token — never a Graph call on every read,
+  // and never after Remove (disconnect logs the SDK out too).
+  if (!facebookNativeLoginConfigured()) return saved;
+  try {
+    const current = await facebookSdk().AccessToken.getCurrentAccessToken();
+    if (!current?.accessToken || current.applicationID !== META.appId) return saved;
+    const expiresAt = current.expirationTime > 0 ? current.expirationTime : undefined;
+    if (expiresAt !== undefined && expiresAt <= Date.now()) return saved;
+    const profile = saved.find((t) => t.kind === 'profile');
+    if (profile && profile.token === current.accessToken && !isFbTargetExpired(profile)) return saved;
+    const restored = await facebookTargets(current.accessToken, fetch, expiresAt, isFacebookLongLivedExpiry(expiresAt));
+    if (!restored.targets.length) return saved;
+    await saveTargets(restored.targets);
+    return restored.targets;
+  } catch {
+    return saved;
+  }
 }
 
 /** Logs in through Facebook, then lists Pages first and the profile last. Null when the person backs out. */
 export async function connectFacebook(): Promise<FacebookTargetsResult | null> {
+  // Normal route first: native SDK (~60-day sign-in, no secret). Only a
+  // missing client token falls back to the browser's 1-2 hour login —
+  // a native failure is reported, never silently downgraded to a token
+  // that dies mid-innings.
+  if (facebookNativeLoginConfigured()) {
+    const result = await connectFacebookNative();
+    if (result) await saveTargets(result.targets);
+    return result;
+  }
   const state = Crypto.randomUUID();
   const params = new URLSearchParams({ client_id: META.appId, redirect_uri: FB_REDIRECT, response_type: 'token', state });
   if (META.configId) params.set('config_id', META.configId);
@@ -233,34 +344,9 @@ export async function connectFacebook(): Promise<FacebookTargetsResult | null> {
   if (back.get('error')) throw new AccountError(back.get('error') === 'access_denied' ? 'denied' : 'signin', back.get('error_description') ?? '');
   const token = back.get('access_token');
   if (!token || back.get('state') !== state) throw new AccountError('signin');
-  // Facebook's implicit login answers expires_in (seconds); without it the expiry stays unknown
-  // and the token is never treated as expired. Long-lived exchange: tokenService.ts.
   const expiresIn = Number(back.get('expires_in') ?? '');
   const expiresAt = Number.isFinite(expiresIn) && expiresIn > 0 ? Date.now() + expiresIn * 1000 : undefined;
-  // Long-lived exchange, so the sign-in stops dying every 1-2 hours
-  // (FAISAL, 2026-12-20: "1 month tak expire na ho" — Meta gives ~60 days
-  // for the profile and no expiry date for Page tokens read with it).
-  // Route order: deployed token service first (secret server-side); else
-  // the app secret FAISAL entered in Settings, kept only in this phone's
-  // secure store (fbAppSecret.ts) and exchanged on-device. Any exchange
-  // failure keeps the short sign-in rather than blocking the match — it
-  // still works, it just expires in 1-2 hours as before — and says so.
-  let result: FacebookTargetsResult;
-  if (tokenServiceConfigured()) {
-    result = await exchangeFacebookViaService(token).catch(() => facebookTargets(token, fetch, expiresAt));
-  } else {
-    const secret = await facebookAppSecret().catch(() => null);
-    if (secret) {
-      result = await exchangeFacebookLongLived(token, secret)
-        .then((long) => facebookTargets(long.token, fetch, long.expiresAt, true))
-        .catch(async (e: unknown) => ({
-          ...(await facebookTargets(token, fetch, expiresAt)),
-          longTokenError: e instanceof Error ? e.message : 'Facebook long sign-in exchange failed',
-        }));
-    } else {
-      result = await facebookTargets(token, fetch, expiresAt);
-    }
-  }
+  const result = await exchangeOrKeepFacebookToken(token, expiresAt);
   await saveTargets(result.targets);
   return result;
 }
@@ -310,6 +396,11 @@ export async function disconnectFacebook(): Promise<void> {
   const targets = await readTargets().catch(() => [] as FbTarget[]);
   const userToken = targets.find((t) => t.kind === 'profile')?.token ?? targets[0]?.token ?? '';
   if (userToken) await revokeFacebookPermissions(userToken).catch(() => false);
+  // Clear the native SDK session too, or its cached ~60-day token would
+  // silently re-connect the same account on the next Connect tap.
+  if (facebookNativeLoginConfigured()) {
+    try { facebookSdk().LoginManager.logOut(); } catch { /* already out */ }
+  }
   const count = Number(await SecureStore.getItemAsync(FB_TARGETS_COUNT).catch(() => null));
   await SecureStore.deleteItemAsync(FB_TARGETS).catch(() => undefined);
   await SecureStore.deleteItemAsync(FB_TARGETS_COUNT).catch(() => undefined);

@@ -25,6 +25,16 @@ const TILE_NAVY = '#1B2A5E';
     wash is what made the screen read milky and low-resolution). */
 const STADIUM = require('../../assets/images/stadium-blue.jpg') as number;
 
+/** The four Home tiles, built once: Home re-renders for the update banner
+    and role state, and the tile definitions never change. */
+const TILES: { icon: keyof typeof Ionicons.glyphMap; label: string; go: () => void }[] = [
+  { icon: 'people', label: 'My Matches', go: () => router.push('/matches' as never) },
+  { icon: 'trophy', label: 'My Tournaments', go: () => router.push('/tournaments' as never) },
+  { icon: 'calendar', label: 'Future Events', go: () => router.push('/future' as never) },
+  { icon: 'enter-outline', label: 'Join Match', go: () => router.push('/join' as never) },
+];
+const TILE_ROWS = [TILES.slice(0, 2), TILES.slice(2)];
+
 /**
  * The front door (phase 8): the two roles part here. No role chosen yet →
  * the "Choose your role" screen; Just Watching → the read-only viewer home;
@@ -37,7 +47,7 @@ export default function Home() {
     // rather than a flash of the wrong home (the launch intro covers this).
     return (
       <Screen>
-        <StatusBar style="light" />
+        <StatusBar style="dark" />
       </Screen>
     );
   }
@@ -99,19 +109,14 @@ function OrganizerHome() {
   // Teams lives in the bottom nav, not here.
   // One claim across the tiles: a double tap pushed Join/Future twice.
   const claimTile = useOpenClaim();
-  const tiles: { icon: keyof typeof Ionicons.glyphMap; label: string; go: () => void }[] = [
-    { icon: 'people', label: 'My Matches', go: () => router.push('/matches' as never) },
-    { icon: 'trophy', label: 'My Tournaments', go: () => router.push('/tournaments' as never) },
-    { icon: 'calendar', label: 'Future Events', go: () => router.push('/future' as never) },
-    { icon: 'enter-outline', label: 'Join Match', go: () => router.push('/join' as never) },
-  ];
-  const rows = [tiles.slice(0, 2), tiles.slice(2)];
+  const rows = TILE_ROWS;
 
   return (
     <Screen nav="home">
-      {/* Home's top is the navy AppHeader in both themes, so the status bar is light
-          here whatever the theme (the root rule follows the theme's page colour). */}
-      <StatusBar style="light" />
+      {/* Dark status-bar icons: the navy header sits below the safe-area bar
+          on the off-white backdrop, so white icons vanished there
+          (FAISAL, 2026-12-21). Light mode is forced app-wide. */}
+      <StatusBar style="dark" />
       {/* Navy header: the shared top bar (AppHeader) — Home is the ONLY screen that
           carries it (FAISAL's ruling); every other screen uses its own title row. */}
       <AppHeader />
@@ -137,7 +142,7 @@ function OrganizerHome() {
           stays sharp behind all the content — the old 200dp veil washed the whole lower
           half milky. */}
       <View style={{ position: 'relative', marginHorizontal: -space(5), paddingHorizontal: space(5), paddingTop: space(4), paddingBottom: space(4) }}>
-        <Image source={STADIUM} style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 560 }} contentFit="cover" />
+        <Image source={STADIUM} style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 560 }} cachePolicy="memory-disk" contentFit="cover" />
         <LinearGradient colors={['transparent', c.bg]} style={{ position: 'absolute', top: 480, left: 0, right: 0, height: 80 }} />
         <View style={{ gap: space(4) }}>
           <Rise i={0}>

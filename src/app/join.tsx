@@ -124,7 +124,7 @@ export default function Join() {
   if (isViewer) {
     return (
       <Screen>
-        <StatusBar style="light" />
+        <StatusBar style="dark" />
         <TopBar title="Watch a Match" onBack={goBack} />
         <View style={{ alignItems: 'center', paddingTop: space(7), gap: space(4) }}>
           <View style={{ width: 92, height: 92, borderRadius: 46, backgroundColor: '#E9EDF7', alignItems: 'center', justifyContent: 'center' }}>
@@ -158,8 +158,8 @@ export default function Join() {
   if (scan) {
     return (
       <Screen scroll={false}>
-        {/* This screen's own top bar is navy, so the status bar reads light over it. */}
-        <StatusBar style="light" />
+        {/* Dark icons: the navy top bar sits below the safe-area status bar. */}
+        <StatusBar style="dark" />
         <TopBar title="Scan QR Code" onBack={() => { if (claimBack()) setScan(false); }} />
         <View style={{ flex: 1, marginHorizontal: -space(5), marginBottom: -space(5) }}>
           <QrScanner fill onCode={go} onClose={() => setScan(false)} />
@@ -194,7 +194,7 @@ export default function Join() {
 
   return (
     <Screen>
-      <StatusBar style="light" />
+      <StatusBar style="dark" />
       <TopBar title="Enter Match Code" onBack={goBack} />
 
       <View style={{ alignItems: 'center', paddingTop: space(7), gap: space(4) }}>

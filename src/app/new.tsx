@@ -697,7 +697,7 @@ function SlotCard({ c, slot, label, error, onPress }: { c: Colors; slot: Slot; l
     >
       <View style={{ width: 54, height: 54, borderRadius: 27, overflow: 'hidden', backgroundColor: picked ? slot.colour : c.surface2, alignItems: 'center', justifyContent: 'center' }}>
         {src ? (
-          <Image source={src} style={{ width: '100%', height: '100%' }} contentFit="cover" />
+          <Image source={src} style={{ width: '100%', height: '100%' }} cachePolicy="memory-disk" contentFit="cover" />
         ) : picked ? (
           <Text style={{ color: readableOn(slot.colour), fontWeight: '900', fontSize: 17 }}>{shortName(slot.name)}</Text>
         ) : (
@@ -796,7 +796,7 @@ function TeamPickerSheet({
                   >
                     <View style={{ width: 36, height: 36, borderRadius: 18, overflow: 'hidden', backgroundColor: t.colour, alignItems: 'center', justifyContent: 'center' }}>
                       {src ? (
-                        <Image source={src} style={{ width: '100%', height: '100%' }} contentFit="cover" />
+                        <Image source={src} style={{ width: '100%', height: '100%' }} cachePolicy="memory-disk" contentFit="cover" />
                       ) : (
                         <Text style={{ color: readableOn(t.colour), fontWeight: '800', fontSize: 12 }}>{shortName(t.name)}</Text>
                       )}
@@ -1296,7 +1296,7 @@ function SuccessView({
       <View style={{ flex: 1, alignItems: 'center', gap: 6 }}>
         <View style={{ width: 60, height: 60, borderRadius: 30, overflow: 'hidden', backgroundColor: colour, alignItems: 'center', justifyContent: 'center' }}>
           {src ? (
-            <Image source={src} style={{ width: '100%', height: '100%' }} contentFit="cover" />
+            <Image source={src} style={{ width: '100%', height: '100%' }} cachePolicy="memory-disk" contentFit="cover" />
           ) : (
             <Text style={{ color: readableOn(colour), fontWeight: '900', fontSize: 18 }}>{t.short}</Text>
           )}

@@ -3,9 +3,10 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
 import { useMemo, useRef, useState } from 'react';
 import { Pressable, View } from 'react-native';
-import { battingAverage, economy, playerStats, strikeRate } from '@/engine/stats';
+import { battingAverage, economy, playerStats, strikeRate, zeroPlayerStats } from '@/engine/stats';
 import { mergeLinkedStats } from '@/engine/career';
 import { usePlayerLinks } from '@/team/playerLinks';
+import { useTeams } from '@/team/teams';
 import { PlayerVideos } from '@/scoring/PlayerVideos';
 import { stateOf, useMatches } from '@/store/matches';
 import { claimBack } from '@/ui/backClaim';
@@ -51,13 +52,31 @@ function Player() {
   const matchId = scope === 'match' ? fromMatch : undefined;
   const matches = useMemo(() => (matchId ? all.filter((m) => m.setup.id === matchId) : all), [all, matchId]);
   const links = usePlayerLinks();
+  const teams = useTeams();
   const s = useMemo(() => {
     const rows = playerStats(matches.map(stateOf));
     // Career scope follows recorded team moves (item 71); a single match's
     // view stays exactly that match.
     const pool = matchId ? rows : mergeLinkedStats(rows, links);
-    return pool.find((p) => same(p.name, name));
-  }, [matches, name, links, matchId]);
+    const found = pool.find((p) => same(p.name, name));
+    if (found) return found;
+    // playerStats only rows players who batted/bowled. A roster/squad
+    // player who has not yet is still a real player: zero profile, never
+    // "Player not found" (2026-12-21, every player in every team).
+    for (const m of matches) {
+      for (const t of m.setup.teams) {
+        const p = t.players.find((pl) => same(pl.name, name));
+        if (p) return zeroPlayerStats(p.name, t.name);
+      }
+    }
+    if (!matchId) {
+      for (const t of teams) {
+        const p = t.players.find((pl) => same(pl, name));
+        if (p) return zeroPlayerStats(p, t.name);
+      }
+    }
+    return undefined;
+  }, [matches, name, links, matchId, teams]);
 
   if (!s) {
     return (
@@ -115,8 +134,8 @@ function Player() {
               <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 22 }} numberOfLines={1}>
                 {s.name}
               </Text>
-              <Text style={{ color: 'rgba(255,255,255,0.8)' }}>
-                {s.matches} match{s.matches === 1 ? '' : 'es'}
+              <Text style={{ color: 'rgba(255,255,255,0.8)' }} numberOfLines={1}>
+                {s.team ? `${s.team} · ` : ''}{s.matches} match{s.matches === 1 ? '' : 'es'}
               </Text>
             </View>
           </View>

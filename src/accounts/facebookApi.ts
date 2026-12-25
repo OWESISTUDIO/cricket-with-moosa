@@ -21,6 +21,20 @@ export function isFbTargetExpired(t: FbTarget): boolean {
   return typeof t.expiresAt === 'number' && Date.now() >= t.expiresAt;
 }
 
+/** FAISAL's floor for a normal Facebook sign-in: at least 7 days left. */
+export const FB_MIN_SIGN_IN_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * True when a freshly issued user token is genuinely long-lived. The
+ * browser (implicit) login returns 1-2 hours; the native Facebook SDK
+ * returns ~60 days. Anything under the 7-day floor must never be stamped
+ * long-lived, or Page tokens read with it would be treated as
+ * non-expiring while Meta kills them with the user token.
+ */
+export function isFacebookLongLivedExpiry(expiresAt: number | undefined, now = Date.now()): boolean {
+  return typeof expiresAt === 'number' && Number.isFinite(expiresAt) && expiresAt - now >= FB_MIN_SIGN_IN_MS;
+}
+
 /**
  * Plain remaining sign-in time for the live setup sheet. Facebook's login
  * token is short-lived (about 1-2 hours) and there is no silent refresh

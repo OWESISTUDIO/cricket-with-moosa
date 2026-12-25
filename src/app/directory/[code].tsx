@@ -128,30 +128,48 @@ function DirectoryTournament() {
             <View key={ti} style={{ gap: space(2) }}>
               <Section title={tb.group ? `Points table · Group ${tb.group}` : 'Points table'} />
               <Card style={{ backgroundColor: c.surface, borderColor: c.line, borderRadius: radius.lg, shadowOpacity: 0, elevation: 0, padding: 0, overflow: 'hidden' }}>
-                <View style={{ flexDirection: 'row', paddingHorizontal: space(4), paddingVertical: space(3), backgroundColor: c.surface2 }}>
-                  <Text style={{ flex: 1, color: c.muted, fontWeight: '700', fontSize: 12 }}>TEAM</Text>
-                  {['P', 'W', 'L', 'PTS', 'NRR'].map((h) => (
-                    <Text key={h} style={{ width: h === 'NRR' ? 52 : 30, textAlign: 'right', color: c.muted, fontWeight: '700', fontSize: 12 }}>
-                      {h}
+                {/* Same table as the tournament screen (2026-12-21): compact
+                    stat columns, full names wrapping instead of cutting,
+                    navy header, gold leader, NRR green/red/quiet. */}
+                <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: space(3), paddingVertical: 10, backgroundColor: '#101B3A' }}>
+                  <Text style={{ flex: 1, color: '#FFFFFF', fontWeight: '800', fontSize: 11, letterSpacing: 1 }}>TEAM</Text>
+                  {[
+                    { label: 'P', width: 18 },
+                    { label: 'W', width: 18 },
+                    { label: 'L', width: 18 },
+                    { label: 'T/NR', width: 30 },
+                    { label: 'PTS', width: 28 },
+                    { label: 'NRR', width: 46 },
+                  ].map((col) => (
+                    <Text key={col.label} style={{ width: col.width, textAlign: 'right', color: 'rgba(255,255,255,0.85)', fontWeight: '800', fontSize: 11 }}>
+                      {col.label}
                     </Text>
                   ))}
                 </View>
-                {tb.rows.map((r, i) => (
-                  <View key={r.name} style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: space(4), paddingVertical: space(3), borderTopWidth: 1, borderTopColor: c.line }}>
-                    <Text style={{ width: 18, color: c.muted, fontWeight: '800' }}>{i + 1}</Text>
-                    <Text style={{ flex: 1, color: c.text, fontWeight: '600' }} numberOfLines={1}>
-                      {r.name}
-                    </Text>
-                    <Text style={{ width: 30, textAlign: 'right', color: c.muted }}>{r.played}</Text>
-                    <Text style={{ width: 30, textAlign: 'right', color: c.muted }}>{r.won}</Text>
-                    <Text style={{ width: 30, textAlign: 'right', color: c.muted }}>{r.lost}</Text>
-                    <Text style={{ width: 30, textAlign: 'right', color: c.text, fontWeight: '900' }}>{r.points}</Text>
-                    <Text style={{ width: 52, textAlign: 'right', color: r.nrr >= 0 ? c.primary : c.danger, fontWeight: '600' }}>
-                      {r.nrr >= 0 ? '+' : ''}
-                      {r.nrr.toFixed(2)}
-                    </Text>
-                  </View>
-                ))}
+                {tb.rows.map((r, i) => {
+                  const leader = i === 0 && r.points > 0;
+                  return (
+                    <View key={r.name} style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: space(3), paddingVertical: 10, borderTopWidth: i === 0 ? 0 : 1, borderTopColor: c.line, backgroundColor: leader ? '#FFF3D6' : 'transparent' }}>
+                      <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+                        <View style={{ width: 20, height: 20, borderRadius: 10, backgroundColor: leader ? '#FFC93C' : c.surface2, alignItems: 'center', justifyContent: 'center' }}>
+                          <Text style={{ color: '#101B3A', fontWeight: '900', fontSize: 11.5 }}>{i + 1}</Text>
+                        </View>
+                        <Text style={{ flex: 1, color: c.text, fontWeight: leader ? '800' : '600', fontSize: 13, lineHeight: 16 }} numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.75}>
+                          {r.name}
+                        </Text>
+                      </View>
+                      <Text style={{ width: 18, textAlign: 'right', color: c.muted, fontWeight: '600', fontSize: 13.5 }}>{r.played}</Text>
+                      <Text style={{ width: 18, textAlign: 'right', color: c.muted, fontWeight: '600', fontSize: 13.5 }}>{r.won}</Text>
+                      <Text style={{ width: 18, textAlign: 'right', color: c.muted, fontWeight: '600', fontSize: 13.5 }}>{r.lost}</Text>
+                      <Text style={{ width: 30, textAlign: 'right', color: c.muted, fontWeight: '600', fontSize: 13.5 }}>{r.tied + r.noResult}</Text>
+                      <Text style={{ width: 28, textAlign: 'right', color: '#101B3A', fontWeight: '900', fontSize: 15 }}>{r.points}</Text>
+                      <Text style={{ width: 46, textAlign: 'right', color: r.nrr > 0 ? '#1E7A4C' : r.nrr < 0 ? c.danger : c.muted, fontWeight: '700', fontSize: 13 }}>
+                        {r.nrr > 0 ? '+' : ''}
+                        {r.nrr.toFixed(2)}
+                      </Text>
+                    </View>
+                  );
+                })}
               </Card>
             </View>
           ))}

@@ -16,6 +16,17 @@ export const META_GRAPH_VERSION = 'v22.0';
 export const META = {
   appId: '1442839851358172',
   /**
+   * Meta dashboard -> App settings -> Advanced -> Security -> Client token.
+   * This is the public mobile-client identifier the native Facebook SDK
+   * needs (it ships inside every APK); it is NOT the app secret. While it
+   * is empty the app falls back to the browser login, whose token Meta
+   * kills in 1-2 hours. With it, the NORMAL Connect button uses the
+   * native Facebook SDK, whose user token lasts ~60 days and whose Page
+   * tokens have no expiry date — no secret, no long-sign-in step
+   * (FAISAL, 2026-12-21: normal sign-in at least 7 days).
+   */
+  clientToken: '35d3ec1965a2817a1f3ada44ec6a9cba',
+  /**
    * Facebook Login for Business asks for permissions through a saved configuration. While it is
    * empty, the classic scope list is sent instead.
    */

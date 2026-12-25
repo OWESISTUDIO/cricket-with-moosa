@@ -242,7 +242,9 @@ function Scoring() {
     { key: 'obs', icon: 'desktop', colour: '#6C4BD8', label: 'OBS / Streamlabs', sub: 'Score overlay for a computer stream', onPress: () => setObsOpen(true) },
     { key: 'images', icon: 'images', colour: '#E08A1E', label: 'Scorecard images', sub: 'Summary and both innings', onPress: () => setImagesOpen(true) },
     { key: 'text', icon: 'logo-whatsapp', colour: '#1E7A4C', label: 'Text summary', sub: 'Score and key moments as text', onPress: () => void shareText(summaryText(state, liveUrl(match.liveCode), match.events)) },
-    { key: 'highlights', icon: 'star', colour: '#D4A017', label: 'Highlights', sub: 'Fours, sixes, wickets, videos', onPress: () => router.push({ pathname: '/highlights/[id]' as never, params: { id: match.setup.id } }) },
+    // Highlights inside the match only (FAISAL, 2026-12-21): no separate
+    // Highlights button/icon anywhere else — tap a match, then this row.
+    { key: 'highlights', icon: 'film', colour: '#E08A1E', label: 'Highlights', sub: 'Big moments of this match', onPress: () => router.push({ pathname: '/highlights/[id]' as never, params: { id: match.setup.id } }) },
     { key: 'edit', icon: 'create', colour: c.primary, label: 'Edit match', sub: 'Overs, player names, any ball', onPress: () => router.push(`/edit/${match.setup.id}` as never) },
     { key: 'players', icon: 'people', colour: '#2F6FE4', label: 'Players', sub: 'Rename or add', onPress: () => router.push({ pathname: '/players/[id]', params: { id: match.setup.id } }) },
     { key: 'end', icon: 'stop-circle', colour: '#8A8A93', label: 'End match', sub: 'Stop it with no result (started by mistake)', onPress: () => endMatch() },
@@ -290,7 +292,7 @@ function Scoring() {
               then the pad returned and they jumped back up. The
               picker now floats inside this same box (own scroll for
               a long player list), so the graphics below never move. */}
-          <View key={`padbox-${state.result ? 'result' : state.current.needs ?? 'pad'}`} style={{ height: 260, marginTop: -6 }}>
+          <View key={`padbox-${state.result ? 'result' : state.current.needs ?? 'pad'}`} style={{ height: 260, marginTop: -6, flexShrink: 0, overflow: state.result || state.current.needs ? 'visible' : 'hidden', zIndex: state.result || state.current.needs ? 10 : undefined, elevation: state.result || state.current.needs ? 10 : undefined }}>
             <ScoringPanel key={`${match.setup.id}-${state.result ? 'result' : state.current.needs ?? 'pad'}`} match={match} state={state} split floatPickers shiftKey={note ?? ''} />
           </View>
           {match.team?.ownerRole === 'score' ? <OwnerLivePanel key={match.setup.id} matchId={match.setup.id} sections /> : null}
@@ -434,7 +436,7 @@ function Scoring() {
 
 const SHEET_GROUPS = [
   { title: 'Share', keys: ['link', 'qr', 'obs'] },
-  { title: 'Pictures and text', keys: ['images', 'text', 'highlights'] },
+  { title: 'Pictures and text', keys: ['images', 'highlights', 'text'] },
   { title: 'Match', keys: ['edit', 'players', 'phone', 'end'] },
 ];
 
