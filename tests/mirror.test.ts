@@ -1,6 +1,9 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
-import { shouldRenewMirror, extractLink, mirrorUrlExpiry, parseMirrorLink, resolveMirrorLink } from '../src/camera/mirror';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { clearMirrorRoadHealth, shouldRenewMirror, extractLink, mirrorUrlExpiry, parseMirrorLink, resolveMirrorLink } from '../src/camera/mirror';
+
+// Road health is session state: each test starts from the safest order.
+beforeEach(() => clearMirrorRoadHealth());
 
 const jsonRes = (body: unknown, ok = true, url = '') =>
   ({ ok, status: ok ? 200 : 500, url, json: async () => body }) as Response;
@@ -66,7 +69,8 @@ describe('resolveMirrorLink', () => {
       url: 'https://manifest.googlevideo.com/live.m3u8',
       label: 'Final match',
       live: true,
-      userAgent: expect.stringContaining('com.google.android.youtube'),
+      userAgent: expect.stringContaining('Safari/605.1.15'),
+      road: 'yt-visionos',
     });
   });
 
@@ -120,7 +124,8 @@ describe('resolveMirrorLink', () => {
       url: 'https://manifest.googlevideo.com/vod.m3u8',
       label: 'Highlights',
       live: false,
-      userAgent: expect.stringContaining('com.google.android.youtube'),
+      userAgent: expect.stringContaining('Safari/605.1.15'),
+      road: 'yt-visionos',
     });
     // No HLS: pick the best muxed (audio+video) format <=1080p, never
     // a silent adaptive video-only format.
@@ -178,21 +183,26 @@ describe('resolveMirrorLink', () => {
 
   it('resolves a Facebook live through a saved token', async () => {
     const f = async (url: string) => {
+      if (url.includes('fbcdn.net')) return { ok: true, status: 206, url, text: async () => '', json: async () => ({}) } as Response;
       expect(url).toContain('123456789012345');
       return jsonRes({ source: 'https://video.fbcdn.net/live.mp4', live_status: 'LIVE', title: 'Semi final' });
     };
     await expect(
       resolveMirrorLink('https://www.facebook.com/watch/?v=123456789012345', ['tok'], f),
-    ).resolves.toEqual({ ok: true, url: 'https://video.fbcdn.net/live.mp4', label: 'Semi final', live: true });
+    ).resolves.toEqual({ ok: true, url: 'https://video.fbcdn.net/live.mp4', label: 'Semi final', live: true, road: 'fb-graph' });
   });
 
   it('mirrors a Facebook reel / ended live as loopable VOD', async () => {
-    const reel = async () => jsonRes({ source: 'https://video.fbcdn.net/reel.mp4', title: 'Reel' });
+    const reel = async (url: string) => url.includes('fbcdn.net')
+      ? ({ ok: true, status: 206, url, text: async () => '', json: async () => ({}) } as Response)
+      : jsonRes({ source: 'https://video.fbcdn.net/reel.mp4', title: 'Reel' });
     await expect(
       resolveMirrorLink('https://www.facebook.com/reel/1071945595668483/', ['tok'], reel),
-    ).resolves.toEqual({ ok: true, url: 'https://video.fbcdn.net/reel.mp4', label: 'Reel', live: false });
+    ).resolves.toEqual({ ok: true, url: 'https://video.fbcdn.net/reel.mp4', label: 'Reel', live: false, road: 'fb-graph' });
 
-    const ended = async () => jsonRes({ source: 'https://video.fbcdn.net/vod.mp4', live_status: 'VOD' });
+    const ended = async (url: string) => url.includes('fbcdn.net')
+      ? ({ ok: true, status: 206, url, text: async () => '', json: async () => ({}) } as Response)
+      : jsonRes({ source: 'https://video.fbcdn.net/vod.mp4', live_status: 'VOD' });
     const r1 = await resolveMirrorLink('https://www.facebook.com/watch/?v=123456789012345', ['tok'], ended);
     expect(r1).toMatchObject({ ok: true, live: false });
   });
@@ -241,7 +251,8 @@ describe('resolveMirrorLink', () => {
 
   it('tries the next Facebook token when the first cannot see the live', async () => {
     let calls = 0;
-    const f = async () => {
+    const f = async (url: string) => {
+      if (url.includes('fbcdn.net')) return { ok: true, status: 206, url, text: async () => '', json: async () => ({}) } as Response;
       calls++;
       return calls === 1
         ? jsonRes({ error: { message: 'no permission' } })
@@ -304,7 +315,7 @@ describe('Mirror source safety', () => {
   it('sends credentials only in Graph headers; no live_status means VOD', async () => {
     let request: [string, RequestInit?] | undefined;
     const result = await resolveMirrorLink(fb, ['private-token'], async (url, init) => {
-      request = [url, init];
+      if (url.includes('graph.facebook.com')) request = [url, init];
       return jsonRes({ source: 'https://example.org/archive.mp4' });
     });
     expect(result).toMatchObject({ ok: true, live: false });
@@ -370,7 +381,7 @@ describe('mirror black screen (FAISAL YouTube live, 2026-12-16)', () => {
       });
     const r = await resolveMirrorLink('https://www.youtube.com/live/hL1z0SplqKg', [], f);
     expect(r.ok).toBe(true);
-    if (r.ok) expect(r.userAgent).toContain('com.google.android.youtube');
+    if (r.ok) expect(r.userAgent).toContain('Safari/605.1.15');
   });
 
   it('uses current YouTube client versions, not retired ones', () => {
@@ -542,5 +553,280 @@ describe('mirror no-cut: freeze resumes same ball, never jumps to edge (FAISAL, 
   it('JS does not renew the URL for a short reconnect', () => {
     expect(studio).toContain('Date.now() - mirrorRecoveringSince.current < 45_000');
     expect(studio).toContain('mirrorRecoveringSince.current = Date.now()');
+  });
+});
+
+describe('source refused the video: 401/403 segment (FAISAL, 2026-12-23)', () => {
+  const playlistRes = (url: string, text: string) =>
+    ({ ok: true, status: 200, url, text: async () => text, json: async () => ({}) }) as Response;
+  const statusRes = (url: string, status: number) =>
+    ({ ok: status < 300, status, url, text: async () => '', json: async () => ({}) }) as Response;
+  const master = (variant: string) =>
+    `#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\n${variant}\n`;
+  const media = (segment: string) =>
+    `#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5.0,\n${segment}\n`;
+
+  it('skips a YouTube client whose segments are refused, opens via the next', async () => {
+    // ANDROID answers OK + HLS, but its segments 403 (PO-token
+    // enforcement): the old code handed that manifest to the
+    // player, which looped black with "Source ne ye live is phone
+    // se nahi kholi". The probe must walk to the next client.
+    const f = async (url: string, init?: RequestInit) => {
+      const ua = String((init?.headers as Record<string, string> | undefined)?.['User-Agent'] ?? '');
+      if (url.includes('youtubei')) {
+        const client = ua.includes('Macintosh') ? 'android' : 'next';
+        return jsonRes({
+          playabilityStatus: { status: 'OK' },
+          streamingData: { hlsManifestUrl: `https://manifest.googlevideo.com/${client}/index.m3u8` },
+          videoDetails: { isLive: true, title: 'Match live' },
+        });
+      }
+      if (url.endsWith('/android/index.m3u8')) return playlistRes(url, master('https://manifest.googlevideo.com/android/variant.m3u8'));
+      if (url.endsWith('/android/variant.m3u8')) return playlistRes(url, media('https://manifest.googlevideo.com/android/seg.ts'));
+      if (url.endsWith('/android/seg.ts')) return statusRes(url, 403);
+      if (url.endsWith('/next/index.m3u8')) return playlistRes(url, master('https://manifest.googlevideo.com/next/variant.m3u8'));
+      if (url.endsWith('/next/variant.m3u8')) return playlistRes(url, media('https://manifest.googlevideo.com/next/seg.ts'));
+      if (url.endsWith('/next/seg.ts')) return statusRes(url, 206);
+      return statusRes(url, 404);
+    };
+    const r = await resolveMirrorLink('https://www.youtube.com/live/dQw4w9WgXcQ', [], f);
+    expect(r).toMatchObject({ ok: true, live: true, url: 'https://manifest.googlevideo.com/next/index.m3u8' });
+    if (r.ok) expect(r.road).not.toBe('yt-visionos');
+  });
+
+  it('stops plainly (fatal) when every YouTube road is refused', async () => {
+    const f = async (url: string) => {
+      if (url.includes('youtubei')) {
+        return jsonRes({
+          playabilityStatus: { status: 'OK' },
+          streamingData: { hlsManifestUrl: 'https://manifest.googlevideo.com/x/index.m3u8' },
+          videoDetails: { isLive: true, title: 'Match live' },
+        });
+      }
+      if (url.endsWith('/x/index.m3u8')) return playlistRes(url, master('https://manifest.googlevideo.com/x/variant.m3u8'));
+      if (url.endsWith('/x/variant.m3u8')) return playlistRes(url, media('https://manifest.googlevideo.com/x/seg.ts'));
+      if (url.endsWith('/x/seg.ts')) return statusRes(url, 403);
+      return playlistRes(url, '<html>no manifest</html>');
+    };
+    const r = await resolveMirrorLink('https://www.youtube.com/live/dQw4w9WgXcQ', [], f);
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.fatal).toBe(true);
+      expect(r.message).toContain('nahi kholi');
+      expect(r.message).not.toContain('private');
+    }
+  });
+
+  it('falls to the public-page road when the Facebook Graph source is refused', async () => {
+    const html = '<script>{"playable_url":"https:\\/\\/video.fkhi1-1.fna.fbcdn.net\\/v\\/public.mp4"}</script>';
+    const f = async (url: string) => {
+      if (url.includes('graph.facebook.com')) {
+        return jsonRes({ source: 'https://video.fbcdn.net/refused.mp4', live_status: 'LIVE', title: 'Semi' });
+      }
+      if (url.includes('refused.mp4')) return statusRes(url, 403);
+      if (url.includes('public.mp4')) return statusRes(url, 206);
+      return playlistRes(url, html);
+    };
+    const r = await resolveMirrorLink('https://www.facebook.com/watch/?v=123456789012345', ['tok'], f);
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.url).toContain('public.mp4');
+  });
+
+  it('refuses a direct link whose media answers 403, accepts an inconclusive probe', async () => {
+    const refused = await resolveMirrorLink('https://example.com/live/stream.m3u8', [], async (url) =>
+      statusRes(url, 403));
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) expect(refused.fatal).toBe(true);
+    // Probe network flake must not block a mirror that may work.
+    const flake = await resolveMirrorLink('https://example.com/live/stream.m3u8', [], async () => {
+      throw new Error('offline');
+    });
+    expect(flake.ok).toBe(true);
+  });
+
+  it('player stops retrying a refused URL and JS re-resolves at once', () => {
+    const player = readFileSync(
+      'modules/live-studio/android/src/main/java/expo/modules/livestudio/MirrorPlayer.kt',
+      'utf8',
+    );
+    expect(player).toContain('report("refused"');
+    expect(player).not.toContain('Source ne ye live is phone se nahi kholi');
+    const studio = readFileSync('src/camera/CameraStudio.tsx', 'utf8');
+    expect(studio).toContain("st === 'refused'");
+    expect(studio).toContain('mirrorRecoveringSince.current = Date.now() - 45_000');
+    expect(studio).toContain('result.fatal');
+    expect(studio).toContain('mirrorRefused.current && result.url === mirror.url');
+    // VR client pinned at the non-SABR, non-retired version.
+    expect(readFileSync('src/camera/mirror.ts', 'utf8')).toContain("version: '1.65.10'");
+  });
+});
+
+describe('mirror hardening: pakki approaches (FAISAL, 2026-12-23)', () => {
+  const playlistRes = (url: string, text: string) =>
+    ({ ok: true, status: 200, url, text: async () => text, json: async () => ({}) }) as Response;
+  const statusRes = (url: string, status: number) =>
+    ({ ok: status < 300, status, url, text: async () => '', json: async () => ({}) }) as Response;
+  const uaOf = (init?: RequestInit) =>
+    String((init?.headers as Record<string, string> | undefined)?.['User-Agent'] ?? '');
+  const okLive = (manifest: string) => jsonRes({
+    playabilityStatus: { status: 'OK' },
+    streamingData: { hlsManifestUrl: manifest },
+    videoDetails: { isLive: true, title: 'Match live' },
+  });
+  const media = (segment: string) => `#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5.0,\n${segment}\n`;
+
+  it('tries no-PO-token roads first and sends the embed origin', async () => {
+    const bodies: string[] = [];
+    const f = async (url: string, init?: RequestInit) => {
+      if (!url.includes('youtubei')) return statusRes(url, 206);
+      bodies.push(String(init?.body ?? ''));
+      // VisionOS refuses (made-for-kids shape), embedded opens.
+      return bodies.length === 1
+        ? jsonRes({ playabilityStatus: { status: 'UNPLAYABLE', reason: 'This video is made for kids' } })
+        : okLive('https://manifest.googlevideo.com/emb/index.m3u8');
+    };
+    const r = await resolveMirrorLink('https://www.youtube.com/live/dQw4w9WgXcQ', [], f);
+    expect(r).toMatchObject({ ok: true, road: 'yt-web_embedded_player' });
+    expect(bodies[0]).toContain('VISIONOS');
+    expect(bodies[1]).toContain('WEB_EMBEDDED_PLAYER');
+    expect(bodies[1]).toContain('embedUrl');
+  });
+
+  it('a refused road cools down: renewal does not re-hit it first', async () => {
+    const firstCalls: string[] = [];
+    const f = async (url: string, init?: RequestInit) => {
+      if (url.includes('youtubei')) {
+        const ua = uaOf(init);
+        firstCalls.push(ua);
+        const tag = ua.includes('Macintosh') ? 'refused' : 'good';
+        return okLive(`https://manifest.googlevideo.com/${tag}/index.m3u8`);
+      }
+      if (url.endsWith('/refused/index.m3u8')) return playlistRes(url, media('https://manifest.googlevideo.com/refused/seg.ts'));
+      if (url.endsWith('/refused/seg.ts')) return statusRes(url, 403);
+      if (url.endsWith('/good/index.m3u8')) return playlistRes(url, media('https://manifest.googlevideo.com/good/seg.ts'));
+      if (url.endsWith('/good/seg.ts')) return statusRes(url, 206);
+      return statusRes(url, 404);
+    };
+    const r1 = await resolveMirrorLink('https://www.youtube.com/live/dQw4w9WgXcQ', [], f);
+    expect(r1.ok).toBe(true);
+    const callsAfterFirst = firstCalls.length;
+    const r2 = await resolveMirrorLink('https://www.youtube.com/live/dQw4w9WgXcQ', [], f);
+    expect(r2.ok).toBe(true);
+    // Second resolve goes straight to the road that worked.
+    expect(firstCalls[callsAfterFirst]).not.toContain('Macintosh');
+    expect(firstCalls.length).toBe(callsAfterFirst + 1);
+  });
+
+  it('never hands back a road the player already refused', async () => {
+    const seen: string[] = [];
+    const f = async (url: string, init?: RequestInit) => {
+      if (url.includes('youtubei')) {
+        seen.push(String(init?.body ?? ''));
+        return okLive('https://manifest.googlevideo.com/x/index.m3u8');
+      }
+      return statusRes(url, 206);
+    };
+    const r = await resolveMirrorLink('https://youtu.be/dQw4w9WgXcQ', [], f, {
+      excludeRoads: ['yt-visionos', 'yt-web_embedded_player'],
+    });
+    expect(r).toMatchObject({ ok: true, road: 'yt-android_vr' });
+    expect(seen[0]).toContain('ANDROID_VR');
+  });
+
+  it('skips a DRM-only road whose probe would pass', async () => {
+    let calls = 0;
+    const f = async (url: string) => {
+      if (!url.includes('youtubei')) return statusRes(url, 206);
+      calls++;
+      return calls === 1
+        ? jsonRes({
+            playabilityStatus: { status: 'OK' },
+            streamingData: {
+              hlsManifestUrl: 'https://manifest.googlevideo.com/drm/index.m3u8',
+              formats: [{ url: 'https://googlevideo.com/drm', drmFamilies: ['widevine'] }],
+            },
+            videoDetails: { isLive: true, title: 'Match' },
+          })
+        : okLive('https://manifest.googlevideo.com/clear/index.m3u8');
+    };
+    const r = await resolveMirrorLink('https://www.youtube.com/live/dQw4w9WgXcQ', [], f);
+    expect(r).toMatchObject({ ok: true, url: 'https://manifest.googlevideo.com/clear/index.m3u8' });
+  });
+
+  it('probes init AND media segment: init ok, media 403 is refused', async () => {
+    const f = async (url: string, init?: RequestInit) => {
+      if (url.includes('youtubei')) {
+        const tag = uaOf(init).includes('Macintosh') ? 'fmp4' : 'good';
+        return okLive(`https://manifest.googlevideo.com/${tag}/index.m3u8`);
+      }
+      if (url.endsWith('/fmp4/index.m3u8')) {
+        return playlistRes(url, '#EXTM3U\n#EXT-X-MAP:URI="https://manifest.googlevideo.com/fmp4/init.mp4"\n#EXTINF:5.0,\nhttps://manifest.googlevideo.com/fmp4/seg.m4s\n');
+      }
+      if (url.endsWith('/fmp4/init.mp4')) return statusRes(url, 206);
+      if (url.endsWith('/fmp4/seg.m4s')) return statusRes(url, 403);
+      if (url.endsWith('/good/index.m3u8')) return playlistRes(url, media('https://manifest.googlevideo.com/good/seg.ts'));
+      if (url.endsWith('/good/seg.ts')) return statusRes(url, 206);
+      return statusRes(url, 404);
+    };
+    const r = await resolveMirrorLink('https://www.youtube.com/live/dQw4w9WgXcQ', [], f);
+    expect(r).toMatchObject({ ok: true, url: 'https://manifest.googlevideo.com/good/index.m3u8' });
+  });
+
+  it('prefers a confirmed road over an inconclusive PO-token candidate', async () => {
+    const f = async (url: string, init?: RequestInit) => {
+      if (url.includes('youtubei')) {
+        const ua = uaOf(init);
+        if (ua.includes('com.google.android.youtube/')) return okLive('https://manifest.googlevideo.com/maybe/index.m3u8');
+        if (ua.includes('com.google.ios.youtube/')) return okLive('https://manifest.googlevideo.com/sure/index.m3u8');
+        return jsonRes({ playabilityStatus: { status: 'LOGIN_REQUIRED', reason: "Sign in to confirm you're not a bot" } });
+      }
+      if (url.endsWith('/maybe/index.m3u8')) return jsonRes({}); // probe unreadable: unknown
+      if (url.endsWith('/sure/index.m3u8')) return playlistRes(url, media('https://manifest.googlevideo.com/sure/seg.ts'));
+      if (url.endsWith('/sure/seg.ts')) return statusRes(url, 206);
+      return statusRes(url, 404);
+    };
+    const r = await resolveMirrorLink('https://www.youtube.com/live/dQw4w9WgXcQ', [], f);
+    expect(r).toMatchObject({ ok: true, road: 'yt-ios' });
+  });
+
+  it('says a scheduled live has not started yet, not a fatal refusal', async () => {
+    const f = async (url: string) => url.includes('youtubei')
+      ? jsonRes({ playabilityStatus: { status: 'LIVE_STREAM_OFFLINE', reason: 'This live event will begin in 2 hours.' } })
+      : playlistRes(url, '<html>no manifest</html>');
+    const r = await resolveMirrorLink('https://www.youtube.com/live/dQw4w9WgXcQ', [], f);
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.message).toContain('shuru nahi hui');
+      expect(r.fatal).toBeUndefined();
+    }
+  });
+
+  it('Facebook: HD refused, SD from the same page opens', async () => {
+    const html = '<script>{'
+      + '"playable_url_quality_hd":"https:\\/\\/video.fbcdn.net\\/hd.mp4",'
+      + '"playable_url":"https:\\/\\/video.fbcdn.net\\/sd.mp4"}</script>';
+    const f = async (url: string) => {
+      if (url.includes('graph.facebook.com')) return jsonRes({ error: { message: 'no permission' } });
+      if (url.includes('hd.mp4')) return statusRes(url, 403);
+      if (url.includes('sd.mp4')) return statusRes(url, 206);
+      return playlistRes(url, html);
+    };
+    const r = await resolveMirrorLink('https://www.facebook.com/watch/?v=123456789012345', ['tok'], f);
+    expect(r).toMatchObject({ ok: true, url: 'https://video.fbcdn.net/sd.mp4', road: 'fb-public' });
+  });
+
+  it('player dead-URL/DRM errors re-resolve with the road excluded', () => {
+    const player = readFileSync(
+      'modules/live-studio/android/src/main/java/expo/modules/livestudio/MirrorPlayer.kt', 'utf8');
+    expect(player).toContain('httpCode == 404 || httpCode == 410 || httpCode == 416');
+    expect(player).toContain('ERROR_CODE_DRM_LICENSE_ACQUISITION_FAILED');
+    expect(player).toContain('ERROR_CODE_DECODING_FORMAT_UNSUPPORTED');
+    const studio = readFileSync('src/camera/CameraStudio.tsx', 'utf8');
+    expect(studio).toContain('excludeRoads: mirrorRefusedRoads.current');
+    expect(studio).toContain('mirrorRefusedRoads.current = []');
+    const mirror = readFileSync('src/camera/mirror.ts', 'utf8');
+    expect(mirror).toContain("name: 'VISIONOS'");
+    expect(mirror).toContain("name: 'WEB_EMBEDDED_PLAYER'");
+    expect(mirror).toContain('graph.facebook.com/v23.0/');
   });
 });

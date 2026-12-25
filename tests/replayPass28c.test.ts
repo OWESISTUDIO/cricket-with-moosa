@@ -80,10 +80,10 @@ describe('pass 28C JS UI', () => {
     // 33C disposition: settled-once cancel + onDismiss (31C), as above.
     expect(m).toContain("{ text: 'Cancel', style: 'cancel', onPress: cancel }, { text: 'Delete', style: 'destructive', onPress: go }], { onDismiss: cancel }");
     expect(m).toContain('void Promise.all(ids.map((id) => deleteMatch(id)))');
-    expect(m).toContain('const tap = (id: string) => (deleting ? () => undefined :');
+    expect(m).toContain('const onTap = deleting ? () => undefined : picking ? () => onToggle(id) : undefined;');
     expect(m).toContain('accessibilityLabel="Delete selected" hitSlop={8} disabled={deleting}');
     expect(m).toContain('const claimOpen = useOpenClaim();');
-    expect(m).toContain('onPress={() => { if (claimOpen()) router.push(`/live/${x.code}`); }}');
+    expect(m).toContain('if (claimRef.current()) router.push(`/live/${code}`);');
     expect(m).not.toContain('onPress={() => router.push(`/live/${x.code}`)}');
   });
 
