@@ -125,7 +125,7 @@ export interface LiveStudioViewProps extends ViewProps {
    * resolved URL. Ads/replays refuse while the mirror owns the frame.
    */
   mirror?: string;
-  onMirror?: (event: { nativeEvent: { id: string; state: 'playing' | 'buffering' | 'reconnecting' | 'ended' | 'failed' | 'noaudio'; message?: string } }) => void;
+  onMirror?: (event: { nativeEvent: { id: string; state: 'playing' | 'buffering' | 'reconnecting' | 'refused' | 'ended' | 'failed' | 'noaudio'; message?: string } }) => void;
   /**
    * Two angles (main camera only): JSON {port, auth} to listen on the LAN for the
    * second camera's feed, or "" to stop listening. `auth` is the join-secret-derived
