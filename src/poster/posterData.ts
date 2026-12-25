@@ -5,7 +5,7 @@ import { oversText } from '@/engine/replay';
 import { playerStats } from '@/engine/stats';
 import { mergeLinkedStats } from '@/engine/career';
 import { topBatters, topBowlers } from '@/engine/top';
-import { champion, isFinalFixture, isSemiFixture, pointsTable, seriesScore, type Fixture, type Tournament } from '@/engine/tournament';
+import { champion, groupTables, isFinalFixture, isSemiFixture, pointsTable, seriesScore, type Fixture, type TableRow, type Tournament } from '@/engine/tournament';
 import type { MatchState } from '@/engine/types';
 import { liveUrl } from '@/live/links';
 import { canonicalTime } from '@/live/inputLimits';
@@ -164,6 +164,89 @@ export function tournamentPosterData(t: Tournament, matchOf: (matchId: string) =
   };
 }
 
+export interface PointsTablePosterRow {
+  name: string;
+  short: string;
+  colour: string;
+  played: number;
+  won: number;
+  lost: number;
+  /** Ties + no-results, the table's own T/NR column. */
+  tiedNoResult: number;
+  points: number;
+  nrr: number;
+}
+
+export interface PointsTablePosterPage {
+  kind: 'points-table';
+  /** The tournament's name — the poster's title. */
+  title: string;
+  logoUrl: string | null;
+  /** 'T20 · 20 overs'. */
+  formatText: string;
+  /** '6 of 10 matches played'. */
+  progressText: string;
+  /** 'GROUP A' in a groups tournament, else null. */
+  sectionTitle: string | null;
+  rows: PointsTablePosterRow[];
+  /** The rank of this page's first row (1-based) — page 2 of a big league starts at 11. */
+  startRank: number;
+  page: number;
+  pages: number;
+}
+
+/**
+ * Rows per points-table poster page: the card leaves ~400pt for rows under
+ * the brand, title and table header, so 10 rows at ~40pt is the most a page
+ * holds with full team names wrapping to two lines. A bigger league (or a
+ * second group) gets another page, never smaller text or cut names.
+ */
+const TABLE_ROWS_PER_POSTER = 10;
+
+/**
+ * The full points table as shareable picture pages (2026-12-21 — FAISAL:
+ * "picture bhi banni chahye Whatsapp per send Karne kelye"): every team with
+ * its full name and the whole P/W/L/T-NR/PTS/NRR line, from the same
+ * pointsTable/groupTables the screen shows, so picture and screen can never
+ * disagree. A groups tournament prints one section per group.
+ */
+export function pointsTablePosterPages(t: Tournament, matchOf: (matchId: string) => MatchState | undefined): PointsTablePosterPage[] {
+  const played = t.fixtures.filter((f) => !!(f.matchId ? matchOf(f.matchId)?.result : undefined)).length;
+  const row = (r: TableRow): PointsTablePosterRow => ({
+    name: r.team.name,
+    short: r.team.short,
+    colour: tournamentTeamColour(t, r.team.id),
+    played: r.played,
+    won: r.won,
+    lost: r.lost,
+    tiedNoResult: r.tied + r.noResult,
+    points: r.points,
+    nrr: r.nrr,
+  });
+  const sections =
+    t.format === 'groups'
+      ? groupTables(t, matchOf).map((g) => ({ sectionTitle: `GROUP ${g.group}`, rows: g.rows.map(row) }))
+      : [{ sectionTitle: null, rows: pointsTable(t, matchOf).map(row) }];
+  const chunks: { sectionTitle: string | null; rows: PointsTablePosterRow[]; startRank: number }[] = [];
+  for (const sec of sections) {
+    for (let i = 0; i < Math.max(1, sec.rows.length); i += TABLE_ROWS_PER_POSTER) {
+      chunks.push({ sectionTitle: sec.sectionTitle, rows: sec.rows.slice(i, i + TABLE_ROWS_PER_POSTER), startRank: i + 1 });
+    }
+  }
+  return chunks.map((ch, i) => ({
+    kind: 'points-table' as const,
+    title: t.name,
+    logoUrl: sanitizeLogoUrl(t.logoUrl) ?? null,
+    formatText: `${formatLabel(t.overs)} · ${String(t.overs)} overs`,
+    progressText: `${String(played)} of ${String(t.fixtures.length)} matches played`,
+    sectionTitle: ch.sectionTitle,
+    rows: ch.rows,
+    startRank: ch.startRank,
+    page: i + 1,
+    pages: chunks.length,
+  }));
+}
+
 export interface TeamSheetSide {
   name: string;
   short: string;
@@ -314,12 +397,12 @@ export function playerCardData(
   playerName: string,
   states: readonly MatchState[],
   links: readonly { name: string; fromTeam: string; toTeam: string }[] = [],
+  rosterTeams: readonly { name: string; players: readonly string[] }[] = [],
 ): PlayerCardData | null {
   // Career card (item 71): when recorded team moves link this player's rows
   // across teams, merge them first so the card shows the whole career.
   const all = links.length ? mergeLinkedStats(playerStats(states), links) : null;
   const rows = (all ?? playerStats(states)).filter((r) => r.name.trim().toLowerCase() === playerName.trim().toLowerCase());
-  if (!rows.length) return null;
   const teams: string[] = [];
   for (const st of states) {
     for (const t of st.setup.teams) {
@@ -327,6 +410,17 @@ export function playerCardData(
         teams.push(t.name);
       }
     }
+  }
+  for (const t of rosterTeams) {
+    if (t.players.some((p) => p.trim().toLowerCase() === playerName.trim().toLowerCase()) && !teams.includes(t.name)) {
+      teams.push(t.name);
+    }
+  }
+  // In a squad/roster but never batted or bowled: a zero card, not
+  // "Player not found" (2026-12-21). Null only for a truly unknown name.
+  if (!rows.length) {
+    if (!teams.length) return null;
+    return { name: playerName.trim(), teams, matches: 0, runs: 0, wickets: 0, fours: 0, sixes: 0, highest: '0', bestBowling: null };
   }
   const best = rows.reduce((a, b) => (b.bestWickets > a.bestWickets || (b.bestWickets === a.bestWickets && (b.bestRuns === -1 ? 999 : b.bestRuns) < (a.bestRuns === -1 ? 999 : a.bestRuns)) ? b : a), rows[0]!);
   const highestRow = rows.reduce((a, b) => (b.highest > a.highest ? b : a), rows[0]!);

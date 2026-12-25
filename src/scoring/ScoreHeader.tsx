@@ -37,10 +37,10 @@ export function ScoreHeader({ match, state, compact, dense }: { match: StoredMat
     // Stable card height (FAISAL, 2026-12-15): after an over the bowler
     // row vanished until the pick, then the whole pad jumped down.
     // Empty rows keep their height so the buttons never move.
-    if (!id) return <View key="empty-batter" style={{ height: dense ? 20 : 24 }} />;
+    if (!id) return <View key="empty-batter" style={{ minHeight: dense ? 20 : 24 }} />;
     const card = inn.batters.find((b) => b.player === id);
     return (
-      <View key={id} style={{ flexDirection: 'row', alignItems: 'center', height: dense ? 20 : 24, gap: 8 }}>
+      <View key={id} style={{ flexDirection: 'row', alignItems: 'center', minHeight: dense ? 20 : 24, gap: 8 }}>
         <Text style={{ color: '#D10F25', fontSize: 11, width: 14 }}>{onStrike ? '▶' : ''}</Text>
         <Text style={{ color: NAVY, fontWeight: onStrike ? '800' : '600', flex: 1, fontSize: 15, letterSpacing: 0.3 }} numberOfLines={1}>
           {name(id)}
@@ -53,7 +53,7 @@ export function ScoreHeader({ match, state, compact, dense }: { match: StoredMat
   };
 
   return (
-    <View style={{ backgroundColor: '#FFFFFF', borderRadius: radius.lg, overflow: 'hidden', shadowColor: '#0A1F44', shadowOpacity: 0.08, shadowRadius: 10, shadowOffset: { width: 0, height: 3 }, elevation: 2 }}>
+    <View style={{ flexShrink: 0, backgroundColor: '#FFFFFF', borderRadius: radius.lg, overflow: 'hidden', shadowColor: '#0A1F44', shadowOpacity: 0.08, shadowRadius: 10, shadowOffset: { width: 0, height: 3 }, elevation: 2 }}>
       <View style={{ height: 4, backgroundColor: colour }} />
       <View style={{ paddingHorizontal: dense ? 12 : space(5), paddingTop: dense ? 6 : space(3), paddingBottom: dense ? 6 : space(4) }}>
         <Text style={{ color: NAVY, fontWeight: '800', fontSize: 15, letterSpacing: 0.6 }} numberOfLines={1}>
@@ -71,7 +71,7 @@ export function ScoreHeader({ match, state, compact, dense }: { match: StoredMat
           </View>
         </View>
 
-        <View style={{ flexDirection: 'row', flexWrap: 'nowrap', overflow: 'hidden', gap: 8, marginTop: space(1), height: dense ? 22 : 30 }}>
+        <View style={{ flexDirection: 'row', flexWrap: 'nowrap', overflow: 'hidden', gap: 8, marginTop: space(1), minHeight: dense ? 22 : 30 }}>
           {chips.map((s) => (
             <View key={s.text} style={{ paddingHorizontal: dense ? 6 : 12, paddingVertical: dense ? 3 : 6, borderRadius: radius.pill, backgroundColor: s.hot ? '#D10F25' : CHIP_BG }}>
               <Text style={{ color: s.hot ? '#FFFFFF' : NAVY, fontWeight: '700', fontSize: dense ? 11 : 12.5 }}>{s.text}</Text>
@@ -84,7 +84,7 @@ export function ScoreHeader({ match, state, compact, dense }: { match: StoredMat
             {batterRow(inn.striker, true)}
             {batterRow(inn.nonStriker, false)}
             {bowler ? (
-              <View style={{ flexDirection: 'row', alignItems: 'center', height: dense ? 20 : 24, gap: 8 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', minHeight: dense ? 20 : 24, gap: 8 }}>
                 <View style={{ width: 14 }} />
                 <Text style={{ color: NAVY, flex: 1, fontSize: 15, fontWeight: '600', letterSpacing: 0.3 }} numberOfLines={1}>
                   {name(bowler.player)}
@@ -94,7 +94,7 @@ export function ScoreHeader({ match, state, compact, dense }: { match: StoredMat
                 </Text>
               </View>
             ) : (
-              <View style={{ height: dense ? 20 : 24 }} />
+              <View style={{ minHeight: dense ? 20 : 24 }} />
             )}
           </View>
         ) : null}
@@ -158,7 +158,7 @@ function ThisOver({ balls, bpo, palette, dense, lastOver }: {
   return (
     // Reserved extras row: a wide/no-ball (or the over ending) must not
     // grow the card and push the scoring buttons down (FAISAL).
-    <View style={{ marginTop: dense ? 4 : space(3), minHeight: size * 2 + gap }} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
+    <View style={{ marginTop: dense ? 4 : space(3), minHeight: size * 2 + gap, flexShrink: 0 }} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap }}>
         <Text style={{ color: MUTED, fontSize: 12, fontWeight: '800', letterSpacing: 1.2, width: labelW - gap }}>
           {lastOver ? 'LAST OVER' : 'THIS OVER'}

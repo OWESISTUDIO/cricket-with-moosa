@@ -1,10 +1,10 @@
 import { Ionicons } from '@expo/vector-icons';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Modal, Platform, Pressable, ScrollView, Share, Vibration, View, type ViewStyle } from 'react-native';
 import { markBack } from '@/ui/backClaim';
 import { Text, TextInput } from '@/ui/Text';
 import { parScore } from '@/engine/dls';
-import { batsmanForm, formLine, headToHead, matchup, matchupLine } from '@/engine/history';
+import { batsmanForm, formLine, headToHead, matchup, matchupLine, type Matchup } from '@/engine/history';
 import { summaryText } from '@/engine/summary';
 import { liveUrl } from '@/live/links';
 import type { DismissalKind, Extra, MatchEvent, MatchState, NoBallRunsFrom, PlayerId } from '@/engine/types';
@@ -72,6 +72,46 @@ export interface ScoreActions {
   undo: () => Promise<string | null>;
 }
 
+/**
+ * Perf caches for the history lines (head-to-head, pair record, form,
+ * the bounce-guard key's other-matches part). All keyed by object
+ * identity — a stored match object is replaced on every change to it,
+ * so identity is exactly "did this actually change": a ball in the
+ * match being scored leaves every other match object untouched and
+ * none of these recompute. Module-level WeakMaps, like the store's
+ * stateOf cache; entries die with the objects they key on.
+ */
+const matchTokens = new WeakMap<StoredMatch, number>();
+let nextMatchToken = 1;
+function tokenOf(m: StoredMatch): number {
+  let token = matchTokens.get(m);
+  if (token === undefined) {
+    token = nextMatchToken++;
+    matchTokens.set(m, token);
+  }
+  return token;
+}
+
+/** otherStates arrays by the token key of the matches they came from (bounded; a miss just recomputes). */
+const otherStatesCache = new Map<string, MatchState[]>();
+
+interface HistoryCache {
+  pair: Map<string, Matchup | null>;
+  form: Map<string, string>;
+}
+const historyCaches = new WeakMap<MatchState[], HistoryCache>();
+function historyCacheFor(states: MatchState[]): HistoryCache {
+  let cache = historyCaches.get(states);
+  if (!cache) {
+    cache = { pair: new Map(), form: new Map() };
+    historyCaches.set(states, cache);
+  }
+  return cache;
+}
+
+/** The bounce-guard key's other-matches hash, per otherStates identity. */
+const otherGridKeys = new WeakMap<MatchState[], string>();
+
 export function ScoringPanel({ match, state, compact, actions, allowEndInnings, split, cameraOpen, floatPickers, shiftKey }: { match: StoredMatch; state: MatchState; compact?: boolean; actions?: ScoreActions; allowEndInnings?: boolean; split?: boolean; cameraOpen?: boolean; floatPickers?: boolean; shiftKey?: string }) {
   const act: ScoreActions = actions ?? {
     record: (event) => record(match.setup.id, event),
@@ -108,29 +148,85 @@ export function ScoringPanel({ match, state, compact, actions, allowEndInnings, 
   // up left Redo re-recording the pre-edit ball onto the edited score.
   const undoneAtContext = useRef<string | null>(null);
   const speedAtBalls = useRef(-1);
-  const names = new Map(match.setup.teams.flatMap((t) => t.players.map((p) => [p.id, p.name] as const)));
+  const names = useMemo(
+    () => new Map(match.setup.teams.flatMap((t) => t.players.map((p) => [p.id, p.name] as const))),
+    [match.setup.teams],
+  );
   const name = (p: PlayerId | null) => (p ? (names.get(p) ?? '?') : '—');
   // History from the OTHER matches on this phone: the head-to-head line
   // (item 27) and each incoming batter's recent form (item 28). On a phone
   // without the history both simply stay empty and nothing extra shows.
   const allMatches = useMatches();
-  const otherStates = allMatches
-    .filter((m) => m.setup.id !== match.setup.id)
-    .sort((a, b) => a.createdAt - b.createdAt)
-    .map(stateOf);
-  const h2h = headToHead(match.setup.teams[0].name, match.setup.teams[1].name, otherStates);
+  // Identity-stable states of the OTHER matches: a ball in THIS match
+  // replaces the store map and the sorted array, but not the other
+  // match objects — history must not be rescanned for it. The token
+  // key names the other match objects in order; while it is unchanged
+  // the same otherStates array comes back, and a ball, edit or delete
+  // in another match replaces that object (new token) and moves it —
+  // exactly when history answers can change.
+  const otherCandidates = allMatches.filter((m) => m.setup.id !== match.setup.id);
+  const othersKey = otherCandidates.map(tokenOf).join(',');
+  const otherStates = useMemo(() => {
+    const cached = otherStatesCache.get(othersKey);
+    if (cached) return cached;
+    const states = [...otherCandidates].sort((a, b) => a.createdAt - b.createdAt).map(stateOf);
+    if (otherStatesCache.size >= 8) otherStatesCache.clear();
+    otherStatesCache.set(othersKey, states);
+    return states;
+    // otherCandidates is rebuilt every render; othersKey is its identity.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [othersKey]);
+  const team0Name = match.setup.teams[0].name;
+  const team1Name = match.setup.teams[1].name;
+  const h2h = useMemo(() => headToHead(team0Name, team1Name, otherStates), [team0Name, team1Name, otherStates]);
   const inn = state.current;
+  // History answers that scan every stored match (the pair record, a
+  // batter's form line), cached per otherStates identity: worked out
+  // once per pair/batter, and again only when another match actually
+  // changed — never for a ball in this match.
+  const historyPair = useCallback(
+    (sName: string, bName: string): Matchup | null => {
+      const key = `${sName}\n${bName}`;
+      const cache = historyCacheFor(otherStates).pair;
+      if (!cache.has(key)) cache.set(key, matchup(sName, bName, otherStates));
+      return cache.get(key) ?? null;
+    },
+    [otherStates],
+  );
+  const formSubFor = useCallback(
+    (playerName: string, teamName: string): string => {
+      const key = `${teamName}\n${playerName}`;
+      const cache = historyCacheFor(otherStates).form;
+      if (!cache.has(key)) cache.set(key, formLine(batsmanForm(playerName, teamName, otherStates)));
+      return cache.get(key) ?? '';
+    },
+    [otherStates],
+  );
   // The live pair's all-time matchup (item 37): striker vs the current bowler,
   // across every stored match including this one so far. Null when they have
-  // never met — nothing shows rather than a line of zeros.
-  const pairNow = (() => {
-    if (!inn.striker || !inn.bowler) return null;
-    const sName = match.setup.teams.flatMap((t) => t.players).find((p) => p.id === inn.striker)?.name;
-    const bName = match.setup.teams.flatMap((t) => t.players).find((p) => p.id === inn.bowler)?.name;
+  // never met — nothing shows rather than a line of zeros. The history part
+  // comes from the cache above; only this match's own part is recounted as
+  // balls land, so the pair record still updates after every ball (and a
+  // same-length edit-ball, which a length key would miss, moves it too —
+  // `state` is a new object for every version of this match).
+  const sName = inn.striker ? names.get(inn.striker) : undefined;
+  const bName = inn.bowler ? names.get(inn.bowler) : undefined;
+  const currentPair = useMemo(
+    () => (sName && bName ? matchup(sName, bName, [state]) : null),
+    [sName, bName, state],
+  );
+  const pairNow = useMemo(() => {
     if (!sName || !bName) return null;
-    const m = matchup(sName, bName, [...otherStates, state]);
-    return m ? { sName, bName, m } : null;
-  })();
+    const past = historyPair(sName, bName);
+    const balls = (past?.balls ?? 0) + (currentPair?.balls ?? 0);
+    if (!balls) return null;
+    const m: Matchup = {
+      balls,
+      runs: (past?.runs ?? 0) + (currentPair?.runs ?? 0),
+      outs: (past?.outs ?? 0) + (currentPair?.outs ?? 0),
+    };
+    return { sName, bName, m };
+  }, [sName, bName, currentPair, historyPair]);
   const batting = match.setup.teams[inn.batting];
   const bowling = match.setup.teams[inn.batting === 0 ? 1 : 0];
 
@@ -174,7 +270,34 @@ export function ScoringPanel({ match, state, compact, actions, allowEndInnings, 
   // appear and wrap on their own inputs (team names, the current
   // bowler, the pair's record, a revised target) — each appearance
   // pushed the pad down unstamped. All of those inputs join the key.
-  const gridKey = `${match.setup.teams.map((t) => `${t.name}/${t.short}:${t.players.map((p) => p.id).join(',')}`).join('|')}#${match.events.length ? JSON.stringify(match.events[match.events.length - 1]) : ''}#${inn.batting}|${inn.order.join(',')}|${inn.batters.map((b) => `${b.player}:${b.out?.kind ?? ''}`).join(',')}|${inn.lastOverBowler ?? ''}|${inn.bowler ?? ''}|${inn.striker ?? ''}|${inn.nonStriker ?? ''}#${JSON.stringify(h2h)}|${pairNow ? `${pairNow.sName}v${pairNow.bName}:${pairNow.m.balls}/${pairNow.m.runs}/${pairNow.m.outs}` : ''}|${state.setup.targetOverride ?? ''}#${otherStates.map((s) => `${s.setup.teams.map((t) => `${t.name}:${t.players.map((p) => p.name).join(',')}`).join('|')}:${s.innings.map((i) => `${i.batting}[${i.batters.map((b) => `${b.player}:${b.runs}:${b.out ? 1 : 0}`).join(',')}]`).join(';')}:${s.result?.kind ?? ''}`).join('#')}`;
+  // Perf: this key was rebuilt whole on every render, including a
+  // string over every other match's rosters and batters. The other
+  // matches' part is now hashed (two independent 32-bit hashes over
+  // exactly the same fields) once per actual change to another match
+  // and reused while they are untouched; this match's own part is
+  // small and rebuilt only when its inputs move. The stamp behavior
+  // is unchanged: any grid-shifting input still changes the key.
+  const gridKey = useMemo(() => {
+    let otherKey = otherGridKeys.get(otherStates);
+    if (otherKey === undefined) {
+      let h1 = 0x811c9dc5;
+      let h2 = 5381;
+      const feed = (text: string) => {
+        for (let at = 0; at < text.length; at++) {
+          const ch = text.charCodeAt(at);
+          h1 = Math.imul(h1 ^ ch, 0x01000193);
+          h2 = (Math.imul(h2, 33) ^ ch) | 0;
+        }
+      };
+      for (const part of otherStates.map((s) => `${s.setup.teams.map((t) => `${t.name}:${t.players.map((p) => p.name).join(',')}`).join('|')}:${s.innings.map((i) => `${i.batting}[${i.batters.map((b) => `${b.player}:${b.runs}:${b.out ? 1 : 0}`).join(',')}]`).join(';')}:${s.result?.kind ?? ''}`)) {
+        feed(part);
+        feed('#');
+      }
+      otherKey = `${String(otherStates.length)}:${(h1 >>> 0).toString(36)}.${(h2 >>> 0).toString(36)}`;
+      otherGridKeys.set(otherStates, otherKey);
+    }
+    return `${match.setup.teams.map((t) => `${t.name}/${t.short}:${t.players.map((p) => p.id).join(',')}`).join('|')}#${match.events.length ? JSON.stringify(match.events[match.events.length - 1]) : ''}#${inn.batting}|${inn.order.join(',')}|${inn.batters.map((b) => `${b.player}:${b.out?.kind ?? ''}`).join(',')}|${inn.lastOverBowler ?? ''}|${inn.bowler ?? ''}|${inn.striker ?? ''}|${inn.nonStriker ?? ''}#${JSON.stringify(h2h)}|${pairNow ? `${pairNow.sName}v${pairNow.bName}:${pairNow.m.balls}/${pairNow.m.runs}/${pairNow.m.outs}` : ''}|${state.setup.targetOverride ?? ''}#${otherKey}`;
+  }, [match.setup.teams, match.events, inn.batting, inn.order, inn.batters, inn.lastOverBowler, inn.bowler, inn.striker, inn.nonStriker, h2h, pairNow, state.setup.targetOverride, otherStates]);
   useEffect(() => { lastBallAt.current = Date.now(); }, [gridKey]);
   const ballCount = match.events.filter((e) => e.type === 'ball').length;
   useEffect(() => {
@@ -451,7 +574,7 @@ export function ScoringPanel({ match, state, compact, actions, allowEndInnings, 
     // Each candidate's last-five-innings form, shown under his name (item 28).
     const subs = new Map<PlayerId, string>();
     for (const id of candidates) {
-      const line = formLine(batsmanForm(name(id), batting.name, otherStates));
+      const line = formSubFor(name(id), batting.name);
       if (line) subs.set(id, `Last 5: ${line}`);
     }
     main = (
@@ -513,7 +636,7 @@ export function ScoringPanel({ match, state, compact, actions, allowEndInnings, 
   const inlineMain = !overlayMain && (state.result !== null || inn.needs !== null);
 
   return (
-    <View style={split && !inlineMain ? { flex: 1, minHeight: 0, gap: space(2) } : { gap: space(3) }}>
+    <View style={split && !inlineMain ? (overlayMain && !compact ? { flex: 1, minHeight: 0, height: '100%', maxHeight: '100%', overflow: 'visible', gap: space(2), zIndex: 10 } : { flex: 1, minHeight: 0, height: '100%', maxHeight: '100%', overflow: 'hidden', gap: space(2) }) : { gap: space(3) }}>
       {/* Ball speed belongs to the camera (FAISAL, 2026-12-08): the panel shows
           only where the studio passes cameraOpen — its scoring sheet, with the
           camera measuring. On the plain scoring screen and on a remote scorer's
@@ -623,7 +746,32 @@ export function ScoringPanel({ match, state, compact, actions, allowEndInnings, 
       {overlayMain ? (
         // The pickers and the result card float over the pad (own internal scroll for a
         // long player list) — the pane behind them stays fixed and never scrolls.
-        <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: '#F7F5EF', zIndex: 10 }}>
+        <View
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            right: 0,
+            // Batting/bowler picker card cut (FAISAL, 2026-12-21): the card
+            // is taller than the fixed pad box (224 remote / 260 owner), so
+            // inside the box it was sliced at the bottom and its inner
+            // scroll fought the page scroll — the last players were hard
+            // or impossible to reach. On owner/remote the picker now
+            // floats DOWN over the graphics desk: the whole card shows,
+            // and the desk buttons underneath never move — they are
+            // covered while picking and exactly where they were after.
+            // Camera split (compact) keeps the overlay inside its pane.
+            bottom: compact ? 0 : -248,
+            backgroundColor: '#F7F5EF',
+            borderRadius: radius.xl,
+            zIndex: 10,
+            elevation: 10,
+            shadowColor: '#000',
+            shadowOpacity: 0.18,
+            shadowRadius: 16,
+            shadowOffset: { width: 0, height: 6 },
+          }}
+        >
           <ScrollView contentContainerStyle={{ padding: space(2), gap: space(3) }} keyboardShouldPersistTaps="handled">
             {main}
           </ScrollView>
@@ -645,8 +793,8 @@ export function ScoringPanel({ match, state, compact, actions, allowEndInnings, 
       {/* Close locks while a ball is sending (backdrop and Android
           back alike): closing mid-send hid the refusal message and
           lost the wicket choices the scorer had picked. */}
-      {split && (message||storeError)?<Text accessibilityLiveRegion="polite" numberOfLines={2} style={{color:c.danger,fontSize:12}}>{storeError||message}</Text>:null}
-      {savingEntry ? <Text accessibilityLiveRegion="polite" style={{color:c.text}}>Saving entry…</Text> : null}
+      {split && (message||storeError)?<View style={{position:'absolute',left:space(2),right:space(2),bottom:52,zIndex:30,backgroundColor:c.dangerSoft,borderRadius:radius.md,padding:space(2)}}><Text accessibilityLiveRegion="polite" numberOfLines={2} style={{color:c.danger,fontSize:12,fontWeight:'700',textAlign:'center'}}>{storeError||message}</Text></View>:null}
+      {savingEntry ? <View pointerEvents="none" style={{position:'absolute',top:space(2),alignSelf:'center',zIndex:30,backgroundColor:c.surface2,borderRadius:radius.pill,paddingHorizontal:space(3),paddingVertical:4}}><Text accessibilityLiveRegion="polite" style={{color:c.text,fontSize:12,fontWeight:'700'}}>Saving entry…</Text></View> : null}
       <BottomSheet title="Completed runs · no boundary" open={moreRuns} onClose={() => {if(!actingRef.current)setMoreRuns(false);}}>
         <TextInput accessibilityLabel="Completed runs" keyboardType="number-pad" maxLength={3} placeholder="0 – 100" value={runText} onChangeText={setRunText} style={{color:c.text,padding:12,backgroundColor:c.surface2}} />
         <View style={{flexDirection:'row', gap:8}}>{[4,5,6].map(n=><Key key={n} label={String(n)} bg={c.surface2} fg={c.text} onPress={()=>setRunText(String(n))}/>)}</View>
@@ -1030,7 +1178,7 @@ function PlayerGrid({ players, value, onPick, exclude, subs }: { players: { id: 
               flexDirection: 'row',
               alignItems: 'center',
               gap: 10,
-              paddingVertical: 10,
+              paddingVertical: 8,
               paddingHorizontal: 10,
               borderRadius: radius.md,
               backgroundColor: on ? c.primarySoft : pressed ? c.surface2 : c.bg,
@@ -1038,11 +1186,11 @@ function PlayerGrid({ players, value, onPick, exclude, subs }: { players: { id: 
               borderColor: on ? c.primary : c.line,
             })}
           >
-            <View style={{ width: 28, height: 28, borderRadius: 14, backgroundColor: on ? c.primary : c.surface2, alignItems: 'center', justifyContent: 'center' }}>
+            <View style={{ width: 26, height: 26, borderRadius: 13, backgroundColor: on ? c.primary : c.surface2, alignItems: 'center', justifyContent: 'center' }}>
               <Text style={{ color: on ? c.onPrimary : c.muted, fontWeight: '800', fontSize: 12 }}>{i + 1}</Text>
             </View>
             <View style={{ flex: 1 }}>
-              <Text style={{ color: c.text, fontWeight: on ? '800' : '600', fontSize: 14 }} numberOfLines={1}>
+              <Text style={{ color: c.text, fontWeight: on ? '800' : '600', fontSize: 13.5, lineHeight: 16 }} numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.75}>
                 {p.name}
               </Text>
               {subs?.get(p.id) ? (
@@ -1076,7 +1224,7 @@ function PickOne({
   const c = useColors();
   const [onStrike, setOnStrike] = useState(true);
   return (
-    <View style={{ backgroundColor: c.surface, borderRadius: radius.xl, padding: space(5), gap: space(4) }}>
+    <View style={{ backgroundColor: c.surface, borderRadius: radius.xl, padding: space(4), gap: space(3) }}>
       <Text style={{ color: c.text, fontSize: 20, fontWeight: '800' }}>{title}</Text>
       {askStrike ? (
         <Choice
@@ -1158,7 +1306,7 @@ function PickOpeners({ state, onDone }: { state: MatchState; onDone: (e: MatchEv
     ) : null;
 
   return (
-    <View style={{ backgroundColor: c.surface, borderRadius: radius.xl, padding: space(5), gap: space(4) }}>
+    <View style={{ backgroundColor: c.surface, borderRadius: radius.xl, padding: space(4), gap: space(3) }}>
       <View style={{ flexDirection: 'row', gap: 6 }}>
         {[0, 1, 2].map((i) => (
           <View key={i} style={{ flex: 1, height: 4, borderRadius: 2, backgroundColor: i <= step ? c.primary : c.line }} />

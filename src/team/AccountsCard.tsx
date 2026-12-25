@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, View } from 'react-native';
-import { applyFacebookLongToken, connectFacebook, connectYouTube, disconnectFacebook, disconnectYouTube, facebookSaved, youTubeAccount, youTubeLongSignIn } from '@/accounts/auth';
+import { applyFacebookLongToken, connectFacebook, connectYouTube, disconnectFacebook, disconnectYouTube, facebookNativeLoginConfigured, facebookSaved, youTubeAccount, youTubeLongSignIn } from '@/accounts/auth';
 import { clearFacebookAppSecret, hasFacebookAppSecret, saveFacebookAppSecret } from '@/accounts/fbAppSecret';
 import { clearGoogleClientSecret, saveGoogleClientSecret } from '@/accounts/googleRefresh';
 import { accountText, AccountError } from '@/accounts/errors';
@@ -193,7 +193,7 @@ export function AccountsGroup({ hideGoLiveTo = false }: { hideGoLiveTo?: boolean
           icon="key-outline"
           colour="#1877F2"
           title="Facebook long sign-in"
-          sub={fbSecret ? 'Secret save hai — sign-in ~60 din, Page expire nahi hoga' : 'App secret lagao, sign-in 1-2 ghante ki jagah ~60 din chalega'}
+          sub={facebookNativeLoginConfigured() ? 'Normal Connect hi ~60 din chalega — secret ki zaroorat nahi' : fbSecret ? 'Secret save hai — sign-in ~60 din, Page expire nahi hoga' : 'App secret lagao, sign-in 1-2 ghante ki jagah ~60 din chalega'}
           onPress={() => { if (!busyRef.current) { setSecretText(''); setSecretFor('fb'); } }}
         />
         <Row

@@ -6,8 +6,9 @@ import { readableOn } from '@/design/themes';
 import { logoImageSource } from '@/team/defaultLogos';
 import { RedBallMark } from '@/ui/BrandMark';
 import { QrCode } from '@/ui/QrCode';
+import { TournamentLogo } from '@/ui/kit';
 import { Text } from '@/ui/Text';
-import type { MonthlyFixturesPage, PlayerCardData, PosterSide, ResultPosterData, TeamSheetData, TournamentPosterData, UpcomingPosterData } from './posterData';
+import type { MonthlyFixturesPage, PlayerCardData, PointsTablePosterPage, PosterSide, ResultPosterData, TeamSheetData, TournamentPosterData, UpcomingPosterData } from './posterData';
 import { splitTeamSheetColumns, teamSheetLayout } from './teamSheetLayout';
 
 /**
@@ -43,7 +44,7 @@ function PosterLogo({ side, size, ring }: { side: PosterSide; size: number; ring
       }}
     >
       {src ? (
-        <Image source={src} style={{ width: '100%', height: '100%' }} contentFit="cover" />
+        <Image source={src} style={{ width: '100%', height: '100%' }} cachePolicy="memory-disk" contentFit="cover" />
       ) : (
         <Text style={{ color: readableOn(side.colour), fontWeight: '900', fontSize: size * 0.3 }}>{side.short}</Text>
       )}
@@ -72,7 +73,7 @@ function BrandHeader({ pill, gold, tournamentLogo, tournamentName }: { pill: str
           squeeze of the first: the wordmark and pill keep their full room. */}
       {tournamentLogo ? (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 }}>
-          <Image source={{ uri: tournamentLogo }} style={{ width: 22, height: 22, borderRadius: 6 }} />
+          <TournamentLogo logoUrl={tournamentLogo} size={22} round={false} />
           {tournamentName ? (
             <Text style={{ color: GOLD, fontWeight: '800', fontSize: 11, letterSpacing: 1.6 }} numberOfLines={1}>
               {tournamentName.toUpperCase()}
@@ -107,7 +108,7 @@ function BrandFooter() {
 function Canvas({ children }: { children: React.ReactNode }) {
   return (
     <View style={{ width: POSTER_W, height: POSTER_H, backgroundColor: '#080C1E', overflow: 'hidden' }}>
-      <Image source={STADIUM} style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }} contentFit="cover" />
+      <Image source={STADIUM} style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }} cachePolicy="memory-disk" contentFit="cover" />
       <LinearGradient colors={['rgba(8,12,30,0.87)', 'rgba(8,12,30,0.96)']} start={{ x: 0, y: 0 }} end={{ x: 0, y: 1 }} style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }} />
       <View style={{ flex: 1, paddingHorizontal: 20, paddingTop: 18 }}>{children}</View>
     </View>
@@ -201,7 +202,7 @@ export function MatchThumbnail({ data }: { data: UpcomingPosterData }) {
   const detail = [data.formatText, data.venue, data.timeText ? `${data.dateText} · ${data.timeText}` : data.dateText].filter(Boolean).join('  ·  ');
   return (
     <View style={{ width: THUMB_W, height: THUMB_H, backgroundColor: '#080C1E', overflow: 'hidden' }}>
-      <Image source={STADIUM} style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }} contentFit="cover" />
+      <Image source={STADIUM} style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }} cachePolicy="memory-disk" contentFit="cover" />
       <LinearGradient colors={['rgba(8,12,30,0.82)', 'rgba(8,12,30,0.95)']} start={{ x: 0, y: 0 }} end={{ x: 0, y: 1 }} style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }} />
       <View style={{ flex: 1, paddingHorizontal: 30, paddingTop: 20, paddingBottom: 18 }}>
         <BrandHeader pill="LIVE" tournamentLogo={data.tournamentLogo} tournamentName={data.tournamentName} />
@@ -543,6 +544,95 @@ export function TournamentPoster({ data }: { data: TournamentPosterData }) {
             ))}
       </View>
 
+      <View style={{ flex: 1 }} />
+      <BrandFooter />
+    </Canvas>
+  );
+}
+
+/**
+ * The full points table as a WhatsApp picture (2026-12-21): every team, full
+ * names wrapping instead of cutting, the whole P/W/L/T-NR/PTS/NRR line. The
+ * navy header and gold leader row match the app's table; NRR is green when
+ * positive, red when negative, quiet at zero. Ten rows a page at most —
+ * a bigger league gets another page (posterData), never cut names.
+ */
+export function PointsTablePoster({ data }: { data: PointsTablePosterPage }) {
+  const cols: { label: string; width: number }[] = [
+    { label: 'P', width: 17 },
+    { label: 'W', width: 17 },
+    { label: 'L', width: 17 },
+    { label: 'T/NR', width: 31 },
+    { label: 'PTS', width: 27 },
+    { label: 'NRR', width: 45 },
+  ];
+  const dense = data.rows.length > 6;
+  const nrrText = (n: number) => `${n > 0 ? '+' : ''}${n.toFixed(2)}`;
+  const nrrColour = (n: number) => (n > 0 ? '#1E7A4C' : n < 0 ? '#D10F25' : '#8A8A90');
+  return (
+    <Canvas>
+      <BrandHeader pill="POINTS TABLE" gold tournamentLogo={data.logoUrl} tournamentName={data.title} />
+      <View style={{ height: 3, borderRadius: 2, marginTop: 14, backgroundColor: GOLD }} />
+      <Text style={{ color: '#FFFFFF', fontWeight: '900', fontSize: 24, lineHeight: 30, textAlign: 'center', marginTop: 14 }} numberOfLines={2}>
+        {data.title}
+      </Text>
+      <Text style={{ color: 'rgba(255,255,255,0.85)', fontWeight: '700', fontSize: 12.5, textAlign: 'center', marginTop: 4 }}>
+        {data.formatText} · {data.progressText}
+        {data.sectionTitle ? ` · ${data.sectionTitle}` : ''}
+      </Text>
+
+      <View style={{ marginTop: 14, backgroundColor: '#FFFFFF', borderRadius: 18, overflow: 'hidden' }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: NAVY, paddingHorizontal: 12, paddingVertical: 10 }}>
+          <Text style={{ flex: 1, color: '#FFFFFF', fontWeight: '800', fontSize: 11, letterSpacing: 1 }}>TEAM</Text>
+          {cols.map((col) => (
+            <Text key={col.label} style={{ width: col.width, textAlign: 'right', color: 'rgba(255,255,255,0.85)', fontWeight: '800', fontSize: 10 }}>
+              {col.label}
+            </Text>
+          ))}
+        </View>
+        {data.rows.map((r, i) => {
+          const rank = data.startRank + i;
+          const leader = rank === 1 && r.points > 0;
+          const values = [r.played, r.won, r.lost, r.tiedNoResult];
+          return (
+            <View
+              key={`${r.name}-${String(rank)}`}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                paddingHorizontal: 10,
+                paddingVertical: dense ? 8 : 12,
+                borderTopWidth: i === 0 ? 0 : 1,
+                borderTopColor: '#ECEAE2',
+                backgroundColor: leader ? '#FFF3D6' : 'transparent',
+              }}
+            >
+              <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+                <View style={{ width: 20, height: 20, borderRadius: 10, backgroundColor: leader ? GOLD : '#F0EFEA', alignItems: 'center', justifyContent: 'center' }}>
+                  <Text style={{ color: NAVY, fontWeight: '900', fontSize: 11.5 }}>{rank}</Text>
+                </View>
+                <View style={{ width: 4, alignSelf: 'stretch', borderRadius: 2, backgroundColor: r.colour }} />
+                <Text style={{ flex: 1, color: '#141414', fontWeight: leader ? '800' : '600', fontSize: dense ? 11.5 : 12, lineHeight: dense ? 14 : 15 }} numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.75}>
+                  {r.name}
+                </Text>
+              </View>
+              {values.map((v, k) => (
+                <Text key={k} style={{ width: cols[k]?.width, textAlign: 'right', color: '#5C5C58', fontWeight: '600', fontSize: dense ? 13 : 14 }}>
+                  {v}
+                </Text>
+              ))}
+              <Text style={{ width: 27, textAlign: 'right', color: NAVY, fontWeight: '900', fontSize: dense ? 14.5 : 16 }}>{r.points}</Text>
+              <Text style={{ width: 45, textAlign: 'right', color: nrrColour(r.nrr), fontWeight: '700', fontSize: dense ? 12.5 : 13.5 }}>{nrrText(r.nrr)}</Text>
+            </View>
+          );
+        })}
+      </View>
+
+      {data.pages > 1 ? (
+        <Text style={{ color: 'rgba(255,255,255,0.6)', fontWeight: '700', fontSize: 11, textAlign: 'center', marginTop: 10 }}>
+          Page {String(data.page)} of {String(data.pages)}
+        </Text>
+      ) : null}
       <View style={{ flex: 1 }} />
       <BrandFooter />
     </Canvas>

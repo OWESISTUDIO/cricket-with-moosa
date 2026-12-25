@@ -446,6 +446,16 @@ export class MqttClient {
     if (this.closed) return; // a closed client never reconnects; queueing only leaks
     topic = canonicalTopic(topic);
     if (!publishTopicOk(topic) || !payloadOk(payload)) return;
+    const queued = this.pending.get(topic);
+    // The broker's retained copy already says exactly this: re-sending it
+    // on every save was pure uplink (the whole snapshot, both brokers).
+    // Only the queue entry is refreshed, so a reconnect still re-sends it
+    // if the broker lost its retained copy. While disconnected the entry
+    // is simply kept — it goes out when the connection returns.
+    if (queued && queued.payload === payload && queued.retain) {
+      queued.at = Date.now();
+      return;
+    }
     this.pending.set(topic, { payload, at: Date.now(), retain: true });
     if (this.connected) this.sendPublish(topic, payload);
   }

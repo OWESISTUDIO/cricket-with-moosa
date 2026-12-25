@@ -39,6 +39,15 @@ export interface SnapshotHighlight {
 
 export interface LiveSnapshot {
   v: 1;
+  /**
+   * Delta-protocol sequence number (see LiveDelta below): every state
+   * message the scorer sends — full snapshot or small delta — takes the
+   * next number, so a receiver can dedupe the two brokers' copies, spot
+   * a gap, and ask for a full snapshot. Absent on snapshots from app
+   * 1.0.63 and older, which receivers accept exactly as before; older
+   * receivers ignore the field and keep reading full snapshots.
+   */
+  q?: number;
   setup: MatchSetup;
   events: MatchEvent[];
   scoreRevision?: string;
@@ -264,11 +273,15 @@ export function watchDirectory(onCards: (cards: PublicCard[]) => void, onConnect
             if (cards.delete(code)) emit();
             return;
           }
+          // Both brokers carry the same card: the second copy (and any
+          // older one) is dropped on its cheap stamp alone, without a
+          // full parse + validate of a payload already judged.
+          const old = cards.get(code);
+          if (old && isStaleStamp(payloadUpdatedAt(payload), old.updatedAt)) return;
           try {
             const parsed: unknown = parseJsonText(payload);
             if (!isCard(parsed) || canonicalCode(parsed.code) !== code) return;
             cleanPublicCard(parsed, code);
-            const old = cards.get(code);
             if (!old || parsed.updatedAt > old.updatedAt) {
               if (!isCardLive(parsed, Date.now())) {
                 cards.delete(code);
@@ -295,6 +308,189 @@ export function watchDirectory(onCards: (cards: PublicCard[]) => void, onConnect
 /** Two free public brokers; the scorer publishes to both, viewers read whichever is newer. */
 
 const topicFor = (code: string) => `cricketwithmoosa/v1/${canonicalCode(code)}/state`;
+/** Small per-ball deltas for new receivers; older apps never subscribe, so they never see one. */
+const deltaTopicFor = (code: string) => `cricketwithmoosa/v1/${canonicalCode(code)}/delta`;
+/** A receiver that spotted a sequence gap asks here for a fresh full snapshot. */
+const requestTopicFor = (code: string) => `cricketwithmoosa/v1/${canonicalCode(code)}/req`;
+
+/**
+ * DELTA PROTOCOL (chosen over a protocol gate, so no feature breaks):
+ * the retained `state` topic still carries the FULL snapshot exactly as
+ * app 1.0.63 expects — it is just no longer sent on every ball. A ball
+ * (or a batter/bowler pick, a speed stamp) goes out as one small delta
+ * (~100-300 bytes) on the `delta` topic with the next sequence number.
+ * The full snapshot is sent on: first publish (join), over end /
+ * innings break, a ~20 s heartbeat while deltas have gone out since
+ * the last full, finish, any design/colours/logo/watch/helper/angle/
+ * schedule change, undo/edit (anything that is not a plain append),
+ * a receiver's gap request, and reconnect. So a 1.0.63 viewer keeps
+ * working with no update message — its score is at most one heartbeat
+ * (~20 s, usually one over) behind — and a new viewer is instant.
+ * A new receiver watching a 1.0.63 scorer simply gets full snapshots
+ * with no `q`, accepted exactly as before.
+ */
+export interface LiveDelta {
+  v: 2;
+  /** Sequence number, shared with full snapshots (LiveSnapshot.q). */
+  q: number;
+  /** The snapshot's updatedAt after this delta. */
+  at: number;
+  /** Events appended since the previous state message. */
+  e?: MatchEvent[];
+  /** One event replaced in place — only ever a ball's speed stamp. */
+  r?: { i: number; e: MatchEvent };
+  /** lastScoringAt after this delta, when it moved. */
+  ls?: number;
+  /** scoreRevision after this delta, when it moved (joining scorer's base check). */
+  sr?: string;
+  /** Highlights appended since the previous state message. */
+  h?: SnapshotHighlight[];
+}
+
+/** Full-snapshot heartbeat while deltas are flowing: bounds how far a 1.0.63 viewer can lag. */
+export const DELTA_HEARTBEAT_MS = 20_000;
+/** A delta bigger than this is not a delta: the full snapshot goes instead. */
+export const DELTA_MAX_BYTES = 4_096;
+const DELTA_MAX_EVENTS = 64;
+
+const sameJson = (a: unknown, b: unknown): boolean => a === b || JSON.stringify(a) === JSON.stringify(b);
+
+/** A ball that counts toward the over (wides and no-balls do not). */
+const isLegalBall = (e: MatchEvent): boolean =>
+  e.type === 'ball' && e.extra !== 'wide' && e.extra !== 'noball';
+
+/**
+ * The small change from `prev` to `next`, or null when the change is
+ * not delta-shaped and the full snapshot must go: undo (events
+ * shrank), an edit that is not a lone speed stamp, a design/colours/
+ * logo/setup/watch/helper/angle/schedule change, highlights rewritten
+ * rather than appended. Pure and exported for tests.
+ */
+export function diffSnapshot(prev: LiveSnapshot, next: LiveSnapshot): Omit<LiveDelta, 'v' | 'q' | 'at'> | null {
+  if (
+    !sameJson(prev.setup, next.setup) ||
+    prev.designId !== next.designId ||
+    !sameJson(prev.teamColours, next.teamColours) ||
+    prev.helper !== next.helper ||
+    prev.angle !== next.angle ||
+    !sameJson(prev.watch, next.watch) ||
+    prev.scheduledDay !== next.scheduledDay ||
+    prev.scheduledTime !== next.scheduledTime ||
+    prev.venue !== next.venue
+  ) return null;
+  if ((prev.lastScoringAt !== undefined && next.lastScoringAt === undefined) ||
+      (prev.scoreRevision !== undefined && next.scoreRevision === undefined)) return null;
+
+  const delta: Omit<LiveDelta, 'v' | 'q' | 'at'> = {};
+  if (next.lastScoringAt !== undefined && next.lastScoringAt !== prev.lastScoringAt) delta.ls = next.lastScoringAt;
+  if (next.scoreRevision !== undefined && next.scoreRevision !== prev.scoreRevision) delta.sr = next.scoreRevision;
+
+  const prevH = prev.highlights ?? [];
+  const nextH = next.highlights ?? [];
+  if (nextH.length < prevH.length) return null;
+  for (let i = 0; i < prevH.length; i++) if (!sameJson(prevH[i], nextH[i])) return null;
+  if (nextH.length > prevH.length) delta.h = nextH.slice(prevH.length);
+
+  const a = prev.events;
+  const b = next.events;
+  if (b.length < a.length) return null; // undo
+  if (b.length === a.length) {
+    let at = -1;
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] === b[i] || sameJson(a[i], b[i])) continue;
+      if (at >= 0) return null; // more than one event moved: an edit, full goes
+      at = i;
+    }
+    if (at >= 0) {
+      const before = a[at] as MatchEvent;
+      const after = b[at] as MatchEvent;
+      // The one in-place change a ball makes after the fact is its
+      // speed stamp landing; anything else is an edit and goes full.
+      if (before.type !== 'ball' || after.type !== 'ball') return null;
+      const { speedKmh: _was, ...restBefore } = before;
+      const { speedKmh: _now, ...restAfter } = after;
+      if (!sameJson(restBefore, restAfter)) return null;
+      delta.r = { i: at, e: after };
+    }
+    return delta;
+  }
+  if (b.length - a.length > DELTA_MAX_EVENTS) return null;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i] && !sameJson(a[i], b[i])) return null; // prefix rewritten: edit/undo+redo
+  }
+  delta.e = b.slice(a.length);
+  return delta;
+}
+
+/**
+ * True when the appended events close an over (or an innings): the
+ * full snapshot goes then, so a 1.0.63 viewer is never more than an
+ * over behind even inside the heartbeat window.
+ */
+export function overCompleted(prev: LiveSnapshot, next: LiveSnapshot): boolean {
+  const appended = next.events.slice(prev.events.length);
+  if (appended.some((e) => e.type === 'end-innings' || e.type === 'super-over' || e.type === 'openers')) return true;
+  if (!appended.some(isLegalBall)) return false;
+  const perOver = next.setup.rules.ballsPerOver;
+  if (!Number.isInteger(perOver) || perOver < 1) return false;
+  let legal = 0;
+  for (let i = next.events.length - 1; i >= 0; i--) {
+    const e = next.events[i] as MatchEvent;
+    if (e.type === 'openers' || e.type === 'end-innings' || e.type === 'super-over') break;
+    if (isLegalBall(e)) legal++;
+  }
+  return legal > 0 && legal % perOver === 0;
+}
+
+/** A delta off the public broker is untrusted like a snapshot: shape-check before applying. */
+export function isLiveDelta(value: unknown): value is LiveDelta {
+  const v = value as Partial<LiveDelta> | null;
+  if (!v || v.v !== 2 || !isIntIn(v.q, 1, Number.MAX_SAFE_INTEGER) || !isNum(v.at)) return false;
+  if (v.at <= 0 || v.at > Date.now() + MAX_CLOCK_SKEW_MS) return false;
+  if (v.e !== undefined && (!Array.isArray(v.e) || v.e.length === 0 || v.e.length > DELTA_MAX_EVENTS || !v.e.every(isMatchEvent))) return false;
+  if (v.r !== undefined && (!isRecord(v.r) || !isIntIn(v.r.i, 0, 10_000) || !isMatchEvent(v.r.e))) return false;
+  if (v.e !== undefined && v.r !== undefined) return false;
+  if (v.ls !== undefined && (!isNum(v.ls) || v.ls < 0 || v.ls > Date.now() + MAX_CLOCK_SKEW_MS)) return false;
+  if (v.sr !== undefined && (!isStr(v.sr) || !canonicalId(v.sr) || v.sr.length > 100)) return false;
+  if (v.h !== undefined && !isHighlights(v.h)) return false;
+  return true;
+}
+
+/** The snapshot after a delta, or null when the delta does not fit it (wrong base). */
+export function applyLiveDelta(snap: LiveSnapshot, delta: LiveDelta): LiveSnapshot | null {
+  let events = snap.events;
+  if (delta.e) {
+    if (events.length + delta.e.length > 10_000) return null;
+    const cleaned = delta.e.map((e) => cleanMatchEvent(e));
+    if (cleaned.some((e) => e === null)) return null;
+    events = [...events, ...(cleaned as MatchEvent[])];
+  }
+  if (delta.r) {
+    if (delta.r.i >= events.length) return null;
+    const cleaned = cleanMatchEvent(delta.r.e);
+    if (!cleaned) return null;
+    events = events.map((e, i) => (i === delta.r?.i ? cleaned : e));
+  }
+  const next: LiveSnapshot = {
+    ...snap,
+    q: delta.q,
+    events,
+    updatedAt: clampFutureStamp(canonicalStamp(delta.at)),
+  };
+  if (delta.ls !== undefined) next.lastScoringAt = clampFutureStamp(canonicalStamp(delta.ls));
+  if (delta.sr !== undefined) next.scoreRevision = canonicalId(delta.sr);
+  if (delta.h?.length) {
+    const highlights = [...(snap.highlights ?? []), ...delta.h.map((h) => ({
+      kind: canonicalEnum(String(h.kind)) as SnapshotHighlight['kind'],
+      over: canonicalId(h.over),
+      text: canonicalText(h.text),
+      ...(h.t !== undefined ? { t: canonicalNumber(h.t) } : {}),
+    }))];
+    if (highlights.length > 80) return null;
+    next.highlights = highlights;
+  }
+  return next;
+}
 
 /** Short, unambiguous match codes (no 0/O, 1/I/L). */
 export function newLiveCode(): string {
@@ -520,6 +716,7 @@ export function isSnapshot(value: unknown): value is LiveSnapshot {
     !/^(\d{1,2}[:.;h\-_,]\d{1,2}(:\d{1,2})?|\d{3,4}|\d{1,2}h?)([ap]\.?m\.?|[ap])?$/i.test(canonicalId(v.scheduledTime)))) return false;
   if (v.venue !== undefined && (!isStr(v.venue) || !canonicalText(v.venue) || v.venue.length > 120)) return false;
   if (v.highlights !== undefined && !isHighlights(v.highlights)) return false;
+  if (v.q !== undefined && !isIntIn(v.q, 1, Number.MAX_SAFE_INTEGER)) return false;
   if (v.lastScoringAt !== undefined && (!isNum(v.lastScoringAt) || v.lastScoringAt < 0 || v.lastScoringAt > Date.now() + MAX_CLOCK_SKEW_MS)) return false;
   return true;
 }
@@ -603,28 +800,191 @@ export function cleanLiveSnapshot(snap: LiveSnapshot): LiveSnapshot {
   return snap;
 }
 
-/** Scorer side: keeps the latest snapshot published (and re-published after reconnects). */
+/**
+ * The `updatedAt` stamp read straight off the wire text, without parsing
+ * the payload: the LAST `"updatedAt":<number>` in the JSON (a string value
+ * cannot contain it unescaped, and our publishers put the real stamp after
+ * setup/events, so a nested look-alike earlier in the payload loses). Null
+ * when there is no plain numeric stamp — the caller then falls through to
+ * the full parse + validate, exactly as before.
+ */
+export function payloadUpdatedAt(payload: string): number | null {
+  const key = '"updatedAt":';
+  const at = payload.lastIndexOf(key);
+  if (at < 0) return null;
+  const m = /^-?\d+(?:\.\d+)?/.exec(payload.slice(at + key.length, at + key.length + 24));
+  if (!m) return null;
+  const stamp = Number(m[0]);
+  return Number.isFinite(stamp) ? stamp : null;
+}
+
+/**
+ * True when a cheap stamp proves the payload cannot win newest-wins, so
+ * the receiver drops it without parsing: at/older than what was already
+ * accepted, non-positive, or past the far-future spoof bound isSnapshot
+ * enforces. The stamp is clamped into the skew window first (issue 43),
+ * matching cleanLiveSnapshot: a fast-clock scorer's duplicate copy clamps
+ * to the same value already accepted and is dropped, while a stamp that
+ * merely looks old raw but clamps newer still gets its full parse.
+ */
+export function isStaleStamp(stamp: number | null, newestAccepted: number, now: number = Date.now()): boolean {
+  if (stamp === null) return false;
+  if (stamp <= 0 || stamp > now + MAX_CLOCK_SKEW_MS) return true;
+  return clampFutureStamp(stamp, now) <= newestAccepted;
+}
+
+/**
+ * A data: logo bigger than this never rides a snapshot. It is re-sent with
+ * EVERY ball to BOTH brokers (a 90–180 KB logo dwarfed the ~12 KB score
+ * itself); past the cap the viewer shows the coloured-initials fallback it
+ * already has. A small web logo (≤30 KB) still shows.
+ */
+export const MAX_PUBLISHED_LOGO_CHARS = 30_000;
+
+/**
+ * The snapshot as it may leave this phone, logo-wise. Only two logo shapes
+ * are usable by a viewer: a built-in `default:<key>` marker (resolved from
+ * the viewer's own bundle, a few bytes) and a small `data:image/` URI from
+ * the web picker. A `file://` / `content://` / `ph://` / `blob:` logo names
+ * a file on the SCORER's phone — dead weight on every ball for every
+ * viewer, who could never open it. Anything else (remote URL included) is
+ * stripped the same way. Returns the snapshot itself when nothing strips.
+ */
+export function snapshotForPublish(snapshot: LiveSnapshot): LiveSnapshot {
+  const keep = (logo: string | undefined): boolean =>
+    logo !== undefined &&
+    (logo.startsWith('default:') ||
+      (logo.toLowerCase().startsWith('data:image/') && logo.length <= MAX_PUBLISHED_LOGO_CHARS));
+  if (snapshot.setup.teams.every((t) => t.logoUrl === undefined || keep(t.logoUrl))) return snapshot;
+  return {
+    ...snapshot,
+    setup: {
+      ...snapshot.setup,
+      teams: snapshot.setup.teams.map((t) => {
+        if (t.logoUrl === undefined || keep(t.logoUrl)) return t;
+        const copy = { ...t };
+        delete copy.logoUrl;
+        return copy;
+      }) as LiveSnapshot['setup']['teams'],
+    },
+  };
+}
+
+/**
+ * A payload's identity ignoring its `updatedAt` stamp: two publishes that
+ * differ only by the stamp carry the same score, and re-sending one to
+ * both brokers buys viewers nothing (the retained copy already says it).
+ */
+function payloadSignature(payload: string): string {
+  const key = '"updatedAt":';
+  const at = payload.lastIndexOf(key);
+  if (at < 0) return payload;
+  const rest = payload.slice(at + key.length);
+  const m = /^-?\d+(?:\.\d+)?/.exec(rest);
+  if (!m) return payload;
+  return `${payload.slice(0, at + key.length)}0${rest.slice(m[0].length)}`;
+}
+
+/**
+ * Publish coalescing window. A ball, its speed stamp, a graphics toggle
+ * and an undo can land inside a few hundred ms; each used to send the
+ * whole snapshot to both brokers. The first publish of a burst goes at
+ * once (no added latency for a lone ball), the rest collapse latest-wins
+ * into one trailing send at the window's end.
+ */
+export const PUBLISH_COALESCE_MS = 250;
+
+interface Coalesced {
+  payload: string;
+  signature: string;
+}
+
+/** Scorer side: full snapshot on join/over/heartbeat/finish/big change, small delta per ball. */
 export class LivePublisher {
-  private readonly clients = BROKERS.map((url) => new MqttClient({ url, clientId: randomId('cwm-s') }));
+  private readonly clients: MqttClient[];
   private readonly code: string;
   /** False when the latest publish() was skipped (oversize); true after a normal publish. */
   lastPublishOk = true;
   /** Why the latest publish() was skipped, when it was. */
   publishError: string | undefined;
+  /** Last card actually handed to the brokers, and when (coalesce + same-payload skip). */
+  private sentCard: Coalesced | null = null;
+  private sentCardAt = 0;
+  private pendingCard: Coalesced | null = null;
+  private cardTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Delta state: sequence, what receivers hold, and what is waiting out the coalesce window. */
+  private seq = 0;
+  private sentSnap: LiveSnapshot | null = null;
+  private sentSignature: string | null = null;
+  private sentWire: { topic: string; payload: string } | null = null;
+  private sentStateAt = 0;
+  private lastFullAt = 0;
+  private deltasSinceFull = false;
+  private latest: LiveSnapshot | null = null;
+  private pendingSnap: LiveSnapshot | null = null;
+  private pendingFull = false;
+  private stateTimer: ReturnType<typeof setTimeout> | undefined;
+  private heartbeat: ReturnType<typeof setInterval> | undefined;
+  private lastRequestFullAt = 0;
+  private everConnected = false;
+  private cleared = false;
+  private closed = false;
 
-  constructor(code: string) { this.code = canonicalCode(code); }
+  constructor(code: string) {
+    this.code = canonicalCode(code);
+    this.clients = BROKERS.map(
+      (url) =>
+        new MqttClient({
+          url,
+          clientId: randomId('cwm-s'),
+          onStatus: (connected) => {
+            if (!connected || this.closed) return;
+            // A reconnect after deltas went out (some may have queued
+            // latest-only while offline, leaving a sequence gap): the
+            // full snapshot re-bases every receiver at once. The first
+            // connect needs none — the retained queue already carries it.
+            if (this.everConnected && this.deltasSinceFull) this.flushState(true);
+            this.everConnected = true;
+          },
+          onMessage: (topic, payload) => {
+            // A receiver spotted a gap and asked for the full snapshot.
+            // Anyone can publish to this public topic, so the answer is
+            // rate-limited and only ever the snapshot already public.
+            if (this.closed || this.cleared || topic !== requestTopicFor(this.code)) return;
+            if (!payload || !fitsPayload(payload, 256)) return;
+            const now = Date.now();
+            if (now - this.lastRequestFullAt < 2_000) return;
+            if (!this.deltasSinceFull && now - this.lastFullAt < DELTA_HEARTBEAT_MS) return;
+            this.lastRequestFullAt = now;
+            this.flushState(true);
+          },
+        }),
+    );
+    for (const c of this.clients) c.subscribe(requestTopicFor(this.code));
+  }
 
-  publish(snapshot: LiveSnapshot): void {
-    let payload = JSON.stringify(snapshot);
+  /**
+   * Publishes the match state. A plain ball append goes as a small
+   * delta; `full: true` (finish) and every big change go as the full
+   * retained snapshot a 1.0.63 viewer reads.
+   */
+  publish(snapshot: LiveSnapshot, opts?: { full?: boolean }): void {
+    // Logos a viewer cannot use never enter the payload at all (see
+    // snapshotForPublish) — before stringify, so they cost no bytes on
+    // either broker on any ball.
+    const publishable = snapshotForPublish(snapshot);
+    let next: LiveSnapshot = publishable;
+    let payload = JSON.stringify(publishable);
     let bytes = new TextEncoder().encode(payload).length;
     if (bytes > MAX_SNAPSHOT_BYTES) {
       // A big data: logo (the web picker allows 2 MB) must not freeze the
       // live score: drop the logos, then the highlights, and publish the
       // score itself. Only a snapshot still oversize after that is skipped.
       const noLogos: LiveSnapshot = {
-        ...snapshot,
-        setup: { ...snapshot.setup, teams: snapshot.setup.teams.map((t) => { const c = { ...t }; delete c.logoUrl; return c; }) as LiveSnapshot['setup']['teams'] },
+        ...publishable,
+        setup: { ...publishable.setup, teams: publishable.setup.teams.map((t) => { const c = { ...t }; delete c.logoUrl; return c; }) as LiveSnapshot['setup']['teams'] },
       };
+      next = noLogos;
       payload = JSON.stringify(noLogos);
       bytes = new TextEncoder().encode(payload).length;
       if (bytes > MAX_SNAPSHOT_BYTES) {
@@ -644,6 +1004,7 @@ export class LivePublisher {
         delete bare.scheduledDay;
         delete bare.scheduledTime;
         delete bare.watch;
+        next = bare;
         payload = JSON.stringify(bare);
         bytes = new TextEncoder().encode(payload).length;
       }
@@ -653,6 +1014,7 @@ export class LivePublisher {
       // their size limit — publishing this would look fine while viewers see nothing, and
       // queuing it as retained would also replace the good snapshot. So skip it, keep the
       // last successfully published snapshot in place, and say so instead of failing silently.
+      // A coalesced good snapshot already waiting still goes out on its timer.
       this.lastPublishOk = false;
       // Plain words for the scorer (issue 42): this reaches his
       // scoring screen via usePublishError — silence here left
@@ -663,13 +1025,163 @@ export class LivePublisher {
     }
     this.lastPublishOk = true;
     this.publishError = undefined;
-    for (const c of this.clients) c.publish(topicFor(this.code), payload);
+    if (this.closed) return;
+    this.cleared = false;
+    this.latest = next;
+    this.startHeartbeat();
+    const signature = payloadSignature(payload);
+    if (!opts?.full && this.sentSnap && signature === this.sentSignature) {
+      // Back to exactly what receivers already hold (e.g. an undo
+      // inside the window): any different trailing send is cancelled,
+      // the retained copy stands. Re-offering it is a wire no-op while
+      // connected but refreshes each client's reconnect queue.
+      this.cancelPendingState();
+      if (this.sentWire) for (const c of this.clients) c.publish(this.sentWire.topic, this.sentWire.payload);
+      return;
+    }
+    const wait = this.sentStateAt + PUBLISH_COALESCE_MS - Date.now();
+    if (wait > 0 && this.sentSnap) {
+      // Inside the coalesce window: latest wins, and the delta is
+      // worked out at send time against what receivers actually hold,
+      // so a burst still leaves as one small message.
+      this.pendingSnap = next;
+      this.pendingFull = this.pendingFull || !!opts?.full;
+      if (!this.stateTimer) {
+        this.stateTimer = setTimeout(() => {
+          this.stateTimer = undefined;
+          this.flushState(this.pendingFull);
+        }, wait);
+      }
+      return;
+    }
+    this.cancelPendingState();
+    this.sendState(next, signature, !!opts?.full);
+  }
+
+  /** One state message on the wire: delta when the change is small, full otherwise. */
+  private sendState(next: LiveSnapshot, signature: string, forceFull: boolean): void {
+    const now = Date.now();
+    const prev = this.sentSnap;
+    let full = forceFull || !prev || this.cleared;
+    if (!full && prev) {
+      if (this.deltasSinceFull && now - this.lastFullAt >= DELTA_HEARTBEAT_MS) full = true;
+      else if (overCompleted(prev, next)) full = true;
+    }
+    this.seq += 1;
+    if (!full && prev) {
+      const diff = diffSnapshot(prev, next);
+      if (diff) {
+        const delta: LiveDelta = { v: 2, q: this.seq, at: next.updatedAt, ...diff };
+        const wire = JSON.stringify(delta);
+        if (new TextEncoder().encode(wire).length <= DELTA_MAX_BYTES) {
+          const topic = deltaTopicFor(this.code);
+          // Retained, like the snapshot: a receiver reconnecting gets
+          // the latest delta beside the retained full and can apply it
+          // when the sequence lines up, or ask for a full when it does not.
+          for (const c of this.clients) c.publish(topic, wire);
+          this.sentSnap = next;
+          this.sentSignature = signature;
+          this.sentWire = { topic, payload: wire };
+          this.sentStateAt = now;
+          this.deltasSinceFull = true;
+          return;
+        }
+      }
+    }
+    const wire = JSON.stringify({ ...next, q: this.seq });
+    const topic = topicFor(this.code);
+    for (const c of this.clients) c.publish(topic, wire);
+    this.sentSnap = next;
+    this.sentSignature = signature;
+    this.sentWire = { topic, payload: wire };
+    this.sentStateAt = now;
+    this.lastFullAt = now;
+    this.deltasSinceFull = false;
+  }
+
+  /** Sends whatever is pending (or the latest state) now, full when asked. */
+  private flushState(forceFull: boolean): void {
+    if (this.closed || this.cleared) return;
+    if (this.stateTimer) clearTimeout(this.stateTimer);
+    this.stateTimer = undefined;
+    const next = this.pendingSnap ?? this.latest;
+    const full = forceFull || this.pendingFull;
+    this.pendingSnap = null;
+    this.pendingFull = false;
+    if (!next) return;
+    if (!full && this.sentSnap && next === this.sentSnap) return;
+    // A forced full of the state receivers already hold is still sent:
+    // it is how a gapped receiver and a 1.0.63 viewer catch up.
+    this.sendState(next, payloadSignature(JSON.stringify(next)), full);
+  }
+
+  private cancelPendingState(): void {
+    this.pendingSnap = null;
+    this.pendingFull = false;
+    if (this.stateTimer) clearTimeout(this.stateTimer);
+    this.stateTimer = undefined;
+  }
+
+  /**
+   * The ~20 s heartbeat: while deltas have gone out since the last
+   * full snapshot, the full one follows, so a 1.0.63 viewer (which
+   * only reads full snapshots) is never more than ~20 s — usually one
+   * over — behind. Nothing changed, nothing sent.
+   */
+  private startHeartbeat(): void {
+    if (this.heartbeat || this.closed) return;
+    this.heartbeat = setInterval(() => {
+      if (this.deltasSinceFull) this.flushState(true);
+    }, DELTA_HEARTBEAT_MS);
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeat) clearInterval(this.heartbeat);
+    this.heartbeat = undefined;
   }
 
   /** Puts the match in the public list, or (null) takes it out. */
   card(card: PublicCard | null): void {
-    const payload = card ? JSON.stringify(card) : '';
-    for (const c of this.clients) c.publish(publicTopic(this.code), payload);
+    // Same rule as the snapshot: a card whose score/watch (or anything
+    // else it shows) did not change is not re-sent just because its
+    // stamp moved, and a burst collapses latest-wins.
+    this.offerCard(card ? JSON.stringify(card) : '');
+  }
+
+  private offerCard(payload: string): void {
+    if (this.closed) return;
+    const entry: Coalesced = { payload, signature: payloadSignature(payload) };
+    if (this.sentCard && this.sentCard.signature === entry.signature) {
+      this.cancelPendingCard();
+      for (const c of this.clients) c.publish(publicTopic(this.code), this.sentCard.payload);
+      return;
+    }
+    const wait = this.sentCardAt + PUBLISH_COALESCE_MS - Date.now();
+    if (wait <= 0) {
+      this.cancelPendingCard();
+      this.sendCard(entry);
+      return;
+    }
+    this.pendingCard = entry;
+    if (!this.cardTimer) {
+      this.cardTimer = setTimeout(() => {
+        this.cardTimer = undefined;
+        if (this.pendingCard) this.sendCard(this.pendingCard);
+      }, wait);
+    }
+  }
+
+  private sendCard(entry: Coalesced): void {
+    this.pendingCard = null;
+    this.sentCard = entry;
+    this.sentCardAt = Date.now();
+    for (const c of this.clients) c.publish(publicTopic(this.code), entry.payload);
+  }
+
+  private cancelPendingCard(): void {
+    this.pendingCard = null;
+    if (this.cardTimer) clearTimeout(this.cardTimer);
+    this.cardTimer = undefined;
   }
 
   /**
@@ -680,24 +1192,61 @@ export class LivePublisher {
    * queued while offline would never reach the broker.
    */
   clearState(): void {
-    for (const c of this.clients) c.publish(topicFor(this.code), '');
+    // A coalesced snapshot must not land after the clear and resurrect
+    // the deleted match; the clear itself is never coalesced. The
+    // retained delta is cleared with the snapshot, or a joining
+    // receiver would hold a delta for a match that no longer exists.
+    this.cancelPendingState();
+    this.stopHeartbeat();
+    this.cleared = true;
+    this.sentSnap = null;
+    this.sentSignature = null;
+    this.sentWire = null;
+    this.latest = null;
+    this.sentStateAt = 0;
+    this.deltasSinceFull = false;
+    for (const c of this.clients) {
+      c.publish(topicFor(this.code), '');
+      c.publish(deltaTopicFor(this.code), '');
+    }
   }
 
   /**
    * Close once the queued publishes have gone out (or a short grace timeout) — see
    * MqttClient.closeAfterFlush. Use after a clear or a final publish so an offline
-   * delete/finish is not silently dropped by an immediate close().
+   * delete/finish is not silently dropped by an immediate close(). The final
+   * state goes as a FULL snapshot (finish), before the card removal, so
+   * every viewer — new or 1.0.63 — ends on the final score.
    */
   closeAfterFlush(graceMs?: number): void {
+    this.stopHeartbeat();
+    if (!this.cleared && (this.pendingSnap || this.deltasSinceFull)) this.flushState(true);
+    else this.cancelPendingState();
+    if (this.cardTimer) clearTimeout(this.cardTimer);
+    this.cardTimer = undefined;
+    if (this.pendingCard) this.sendCard(this.pendingCard);
     for (const c of this.clients) c.closeAfterFlush(graceMs);
   }
 
   close(): void {
+    this.closed = true;
+    this.stopHeartbeat();
+    this.cancelPendingState();
+    this.cancelPendingCard();
     for (const c of this.clients) c.close();
   }
 }
 
-/** Viewer side: calls back with each newer snapshot and with connection state. */
+/**
+ * Viewer side: calls back with each newer snapshot and with connection
+ * state. Full snapshots (retained `state`) and per-ball deltas
+ * (`delta`) merge into one sequence: duplicates from the second
+ * broker and out-of-order deltas are absorbed, a gap buffers and asks
+ * the scorer for a full snapshot. A 1.0.63 scorer sends only full
+ * snapshots with no sequence — accepted exactly as before. This one
+ * function feeds the viewer, overlay, camera and joining-scorer
+ * surfaces on phone and web alike.
+ */
 export function watchLive(
   code: string,
   onSnapshot: (s: LiveSnapshot) => void,
@@ -710,7 +1259,55 @@ export function watchLive(
   }
   let active = true;
   let newest = 0;
+  let current: LiveSnapshot | null = null;
+  let appliedSeq: number | null = null;
+  const buffered = new Map<number, LiveDelta>();
+  let lastRequestAt = 0;
+  let requestTimer: ReturnType<typeof setTimeout> | undefined;
   const up = new Set<number>();
+
+  const requestFull = () => {
+    if (!active) return;
+    const now = Date.now();
+    if (now - lastRequestAt < 3_000) return;
+    lastRequestAt = now;
+    const wire = JSON.stringify({ v: 2, q: appliedSeq ?? 0 });
+    for (const c of clients) c.publishOnce(requestTopicFor(code), wire);
+  };
+  const armRequest = () => {
+    // A retained delta can beat the retained full here on join; give
+    // the full a moment to land before asking the scorer for another.
+    if (requestTimer) return;
+    requestTimer = setTimeout(() => {
+      requestTimer = undefined;
+      if (buffered.size > 0) requestFull();
+    }, 2_500);
+  };
+  const emit = (snap: LiveSnapshot) => {
+    current = snap;
+    newest = Math.max(newest, snap.updatedAt);
+    sanitizeSetupLogos(snap.setup);
+    onSnapshot(snap);
+  };
+  const drain = () => {
+    if (!current || appliedSeq === null) return;
+    for (const q of [...buffered.keys()]) if (q <= appliedSeq) buffered.delete(q);
+    let next = buffered.get(appliedSeq + 1);
+    while (next) {
+      buffered.delete(next.q);
+      const applied = applyLiveDelta(current, next);
+      if (!applied) {
+        buffered.clear();
+        requestFull();
+        return;
+      }
+      appliedSeq = next.q;
+      emit(applied);
+      next = buffered.get(appliedSeq + 1);
+    }
+    if (buffered.size > 0) requestFull();
+  };
+
   const clients = BROKERS.map(
     (url, i) =>
       new MqttClient({
@@ -723,21 +1320,63 @@ export function watchLive(
           onConnected(up.size > 0);
         },
         onMessage: (topic, payload) => {
-          if (!active || topic !== topicFor(code) || !fitsPayload(payload, MAX_SNAPSHOT_BYTES)) return;
+          if (!active || !payload) return;
+          if (topic === deltaTopicFor(code)) {
+            if (!fitsPayload(payload, DELTA_MAX_BYTES)) return;
+            try {
+              const parsed: unknown = parseJsonText(payload);
+              if (!isLiveDelta(parsed)) return;
+              // The second broker's copy, and anything already applied.
+              if (appliedSeq !== null && parsed.q <= appliedSeq) return;
+              if (current && appliedSeq !== null && parsed.q === appliedSeq + 1) {
+                const applied = applyLiveDelta(current, parsed);
+                if (!applied) {
+                  requestFull();
+                  return;
+                }
+                appliedSeq = parsed.q;
+                emit(applied);
+                drain();
+                return;
+              }
+              // Ahead of what we hold (gap, or the retained full has
+              // not landed yet): buffer it and ask for a full snapshot.
+              if (buffered.size >= 64) buffered.clear();
+              buffered.set(parsed.q, parsed);
+              if (current) requestFull();
+              else armRequest();
+            } catch {
+              // A malformed message on a public broker is simply ignored.
+            }
+            return;
+          }
+          if (topic !== topicFor(code) || !fitsPayload(payload, MAX_SNAPSHOT_BYTES)) return;
+          // Both brokers carry the same snapshot: the second copy (and
+          // any older one) dies on its cheap stamp alone — no full
+          // parse + validate of a 12 KB payload already judged. A full
+          // whose stamp equals the delta-applied state is that state.
+          if (isStaleStamp(payloadUpdatedAt(payload), newest)) return;
           try {
             const parsed: unknown = parseJsonText(payload);
+            if (!isSnapshot(parsed)) return;
             // Clean (and clamp a fast clock, issue 43) BEFORE the
             // newest-wins compare: the raw future stamp as `newest`
             // blocked every real update after the scorer fixed his
             // clock and stamps came back to earth.
-            if (isSnapshot(parsed)) cleanLiveSnapshot(parsed);
-            if (isSnapshot(parsed) && parsed.updatedAt > newest) {
-              newest = parsed.updatedAt;
-              // A remote logo URL in a snapshot is treated as no logo: the viewer's
-              // phone must never fetch an arbitrary URL a stranger published to this
-              // public topic. The snapshot itself stays viewable.
-              sanitizeSetupLogos(parsed.setup);
-              onSnapshot(parsed);
+            cleanLiveSnapshot(parsed);
+            if (parsed.updatedAt <= newest) return;
+            if (parsed.q !== undefined) {
+              // A fresh full always re-bases, even when its sequence is
+              // lower than ours (the scorer's app restarted and its
+              // sequence began again) — the newer stamp is the proof.
+              appliedSeq = parsed.q;
+              emit(parsed);
+              drain();
+            } else {
+              // A 1.0.63 scorer: no sequence, newest stamp wins, as before.
+              appliedSeq = null;
+              buffered.clear();
+              emit(parsed);
             }
           } catch {
             // A malformed message on a public broker is simply ignored.
@@ -745,9 +1384,13 @@ export function watchLive(
         },
       }),
   );
-  for (const c of clients) c.subscribe(topicFor(code));
+  for (const c of clients) {
+    c.subscribe(topicFor(code));
+    c.subscribe(deltaTopicFor(code));
+  }
   return () => {
     active = false;
+    if (requestTimer) clearTimeout(requestTimer);
     for (const c of clients) c.close();
   };
 }

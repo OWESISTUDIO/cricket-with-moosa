@@ -103,9 +103,11 @@ const publishers = new Map<string, LivePublisher>();
 const retiring = new Map<string, LivePublisher>();
 
 /**
- * Writes are serialised through one queue (see `enqueue` below): two fast record() calls must
+ * Mutations are serialised through one queue (see `enqueue` below): two fast record() calls must
  * never read the same stale state and lose a ball. Every mutation runs inside the queue and
- * reads the match fresh at execution time, not when the caller invoked it.
+ * reads the match fresh at execution time, not when the caller invoked it. The queue serialises
+ * only the in-memory state — storage writes run behind it, latest-wins (see schedulePersist),
+ * so a slow AsyncStorage never delays the next ball.
  */
 let writeQueue: Promise<void> = Promise.resolve();
 
@@ -189,6 +191,9 @@ function emit(): void {
  * instead; a damaged disk index is left untouched, since loadMatches'
  * key scan recovers from exactly that.
  */
+/** The index JSON last successfully written this session; null until the first write lands. */
+let lastIndexJson: string | null = null;
+
 async function writeIndex(removeId?: string): Promise<void> {
   let ids = [...matches.keys()];
   if (!loaded) {
@@ -205,10 +210,17 @@ async function writeIndex(removeId?: string): Promise<void> {
     }
   }
   if (removeId) ids = ids.filter((id) => canonicalId(id) !== canonicalId(removeId));
-  await AsyncStorage.setItem(INDEX_KEY, JSON.stringify(ids));
+  const json = JSON.stringify(ids);
+  // A ball changes no ids: the index on disk already says exactly this,
+  // so writing it again on every ball was pure storage traffic. Only a
+  // successful write is remembered — a failed one is retried by the
+  // next persist, whose ids still differ from the remembered JSON.
+  if (json === lastIndexJson) return;
+  await AsyncStorage.setItem(INDEX_KEY, json);
+  lastIndexJson = json;
 }
 
-async function persist(m: StoredMatch): Promise<void> {
+async function persistRecord(m: StoredMatch): Promise<void> {
   // Record first, then the index. AsyncStorage has no atomic multi-key write (multiSet is
   // not atomic either), so a crash between the two is possible: the record is then an
   // orphan the index does not list, and loadMatches() recovers it by scanning `cwm:match:`
@@ -224,6 +236,132 @@ async function persist(m: StoredMatch): Promise<void> {
     throw e;
   }
   setPersistError(null);
+}
+
+/**
+ * Persist runs in the background, latest-wins per match. The mutation
+ * queue above serialises only the in-memory state, so the next ball
+ * never waits for the previous ball's AsyncStorage write — but the
+ * write itself starts immediately (same tick as the ball), so a crash
+ * loses nothing that the old blocking save would have kept beyond a
+ * write still in flight. Fast taps coalesce: while one write is in
+ * flight, only the newest queued state of that match is written next,
+ * never every intermediate ball. Jobs run one at a time, in order, so
+ * a delete's storage removal (queued as a job) can never be overtaken
+ * by an earlier save rewriting the record after it.
+ */
+type PersistWaiter = { resolve: () => void; reject: (e: unknown) => void };
+type PersistJob =
+  | { kind: 'save'; m: StoredMatch; waiters: PersistWaiter[] }
+  | { kind: 'run'; run: () => Promise<void>; waiters: PersistWaiter[] };
+const persistJobs: PersistJob[] = [];
+const pendingSaveById = new Map<string, Extract<PersistJob, { kind: 'save' }>>();
+let persistWorkerRunning = false;
+
+function kickPersistWorker(): void {
+  if (persistWorkerRunning) return;
+  persistWorkerRunning = true;
+  void (async () => {
+    try {
+      for (;;) {
+        const job = persistJobs.shift();
+        if (!job) break;
+        if (job.kind === 'save' && pendingSaveById.get(job.m.setup.id) === job) {
+          pendingSaveById.delete(job.m.setup.id);
+        }
+        try {
+          if (job.kind === 'save') await persistRecord(job.m);
+          else await job.run();
+          for (const w of job.waiters) w.resolve();
+        } catch (e) {
+          // persistRecord already recorded the failure for the scorer;
+          // only a caller that asked to wait (import, load recovery,
+          // delete) hears about it here.
+          for (const w of job.waiters) w.reject(e);
+        }
+      }
+    } finally {
+      persistWorkerRunning = false;
+    }
+  })();
+}
+
+/** Queue a background write of this match; a still-queued older state is replaced, not written. */
+function schedulePersist(m: StoredMatch): void {
+  const pending = pendingSaveById.get(m.setup.id);
+  if (pending) {
+    pending.m = m;
+    return;
+  }
+  const job: Extract<PersistJob, { kind: 'save' }> = { kind: 'save', m, waiters: [] };
+  pendingSaveById.set(m.setup.id, job);
+  persistJobs.push(job);
+  kickPersistWorker();
+}
+
+/**
+ * Queue a write and wait for it — for the callers whose result depends
+ * on the write landing (a backup import counts only records that were
+ * written; load recovery). Coalesces with a queued background write of
+ * the same match exactly like schedulePersist.
+ */
+function persistNow(m: StoredMatch): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const pending = pendingSaveById.get(m.setup.id);
+    if (pending) {
+      pending.m = m;
+      pending.waiters.push({ resolve, reject });
+      return;
+    }
+    const job: Extract<PersistJob, { kind: 'save' }> = { kind: 'save', m, waiters: [{ resolve, reject }] };
+    pendingSaveById.set(m.setup.id, job);
+    persistJobs.push(job);
+    kickPersistWorker();
+  });
+}
+
+/**
+ * A deleted match's storage removal, as a persist job: a still-queued
+ * save of the victim is dropped so it can never rewrite the record
+ * after the removal, and an in-flight save finishes first (jobs are
+ * serial). Both removals are attempted even if the first fails; a
+ * failure is reported like any other persist failure and rejects, so
+ * the caller can carry on with the file cleanup either way.
+ */
+function scheduleDeleteStorage(id: string): Promise<void> {
+  const pending = pendingSaveById.get(id);
+  if (pending) {
+    pendingSaveById.delete(id);
+    const at = persistJobs.indexOf(pending);
+    if (at >= 0) persistJobs.splice(at, 1);
+    // Superseded by the delete: the record is going away, so a waiter
+    // on that write (load recovery) is done, not failed.
+    for (const w of pending.waiters) w.resolve();
+  }
+  return new Promise<void>((resolve, reject) => {
+    persistJobs.push({
+      kind: 'run',
+      waiters: [{ resolve, reject }],
+      run: async () => {
+        let storageFailed = false;
+        try {
+          await AsyncStorage.removeItem(keyFor(id));
+        } catch {
+          storageFailed = true;
+        }
+        try {
+          await writeIndex(id);
+        } catch {
+          storageFailed = true;
+        }
+        if (storageFailed) {
+          setPersistError(PERSIST_ERROR_MESSAGE);
+          throw new Error('delete storage failed');
+        }
+      },
+    });
+    kickPersistWorker();
+  });
 }
 
 /** A stored record good enough to show and replay; anything else is skipped, never shown. */
@@ -602,15 +740,15 @@ async function doLoadMatches(): Promise<void> {
   }
   loaded = true;
   emit();
-  // Persist recoveries only once every match is in: persist() also writes
+  // Persist recoveries only once every match is in: persistNow() also writes
   // the index from the matches held, so writing mid-load would truncate it.
   // A failed write (storage full — the very case recovery unblocks) keeps
   // the in-memory recovery and never fails the load.
   for (const m of recoveredMatches) {
     try {
-      await persist(m);
+      await persistNow(m);
     } catch {
-      // persist() already recorded the error for the scorer.
+      // persistRecord() already recorded the error for the scorer.
     }
   }
   // Padded duplicate keys would resurrect the match (with a reminted live
@@ -619,7 +757,7 @@ async function doLoadMatches(): Promise<void> {
   if (staleKeys.length && !recoveredMatches.length) {
     for (const id of seenKeyIds) {
       const m = matches.get(canonicalId(id));
-      if (m) await persist(m).catch(() => undefined);
+      if (m) await persistNow(m).catch(() => undefined);
     }
   }
   republishAfterLoad();
@@ -663,14 +801,31 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
+/**
+ * The sorted list, cached on the matches map's identity: one sort per
+ * store change however many screens ask, and a stable array identity
+ * between changes so downstream memos keyed on it actually hold.
+ * Callers must not mutate the returned array (filter/map first, as
+ * every screen already does).
+ */
+let sortedCache: { map: Map<string, StoredMatch>; list: StoredMatch[] } | null = null;
+function sortedMatches(): StoredMatch[] {
+  if (sortedCache?.map !== matches) {
+    sortedCache = { map: matches, list: [...matches.values()].sort((a, b) => b.updatedAt - a.updatedAt) };
+  }
+  return sortedCache.list;
+}
+
 export function useMatches(): StoredMatch[] {
-  const map = useSyncExternalStore(subscribe, () => matches);
-  return [...map.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+  return useSyncExternalStore(subscribe, sortedMatches);
 }
 
 export function useMatch(id: string | undefined): StoredMatch | undefined {
-  const map = useSyncExternalStore(subscribe, () => matches);
-  return id && canonicalId(id) ? map.get(canonicalId(id)) : undefined;
+  const cid = id ? canonicalId(id) : '';
+  // The snapshot is this match's object itself: a ball in another match
+  // wakes the subscriber, React compares the snapshot, and this screen
+  // does not re-render.
+  return useSyncExternalStore(subscribe, () => (cid ? matches.get(cid) : undefined));
 }
 
 const stateCache = new WeakMap<StoredMatch, MatchState>();
@@ -796,9 +951,13 @@ function broadcast(m: StoredMatch, freshStamp?: number): void {
     retiring.get(m.setup.id)?.close();
     retiring.delete(m.setup.id);
   }
-  p.publish(snapshot(m, freshStamp));
-  setPublishError(p.lastPublishOk ? null : (p.publishError ?? null));
   const finished = stateOf(m).result !== null;
+  // Delta protocol: a ball goes as a small delta, but the final state
+  // always goes as the full snapshot every viewer (1.0.63 included)
+  // ends on. Over-end, heartbeat and big changes force full inside
+  // the publisher itself.
+  p.publish(snapshot(m, freshStamp), finished ? { full: true } : undefined);
+  setPublishError(p.lastPublishOk ? null : (p.publishError ?? null));
   // In the public list while it is being played; out of it once there is a result.
   if (m.public) p.card(finished ? null : cardFor(m));
   if (finished) {
@@ -813,17 +972,16 @@ function broadcast(m: StoredMatch, freshStamp?: number): void {
   }
 }
 
-async function save(m: StoredMatch): Promise<void> {
+function save(m: StoredMatch): void {
   matches.set(m.setup.id, m);
   emit();
   broadcast(m);
-  try {
-    await persist(m);
-  } catch {
-    // The ball is already in memory and mirrored live; only the on-phone save failed.
-    // persist() has recorded the error for the scorer — do not turn it into a rejection
-    // that would drop the ball from the caller's point of view.
-  }
+  // Background, latest-wins (see schedulePersist): the ball is on screen
+  // and mirrored live now, the write starts this same tick, and the
+  // next mutation does not wait for storage. A failed write still
+  // reaches the scorer through the persist-error state, exactly as
+  // when save() awaited it.
+  schedulePersist(m);
 }
 
 /** The saved team (My Teams) a match side belongs to — teams are keyed by name there. */
@@ -888,7 +1046,7 @@ export async function createMatch(
       m.setup = { ...m.setup, id: fresh };
     }
     sanitizeSetupLogos(m.setup);
-    await save(m);
+    save(m);
     return m;
   });
 }
@@ -905,7 +1063,7 @@ export async function startMatch(id: string): Promise<void> {
     const next: StoredMatch = { ...m, startedAt: Date.now(), updatedAt: Math.max(Date.now(), m.updatedAt + 1) };
     delete next.scheduledDay;
     delete next.scheduledTime;
-    await save(next);
+    save(next);
   });
 }
 
@@ -926,7 +1084,7 @@ async function recordEvent(m: StoredMatch, rawEvent: MatchEvent): Promise<string
     delete base.scheduledTime;
   }
   // Updated time must always move forward, so viewers never take an older score for newer.
-  await save({ ...base, events: [...m.events, event], times: [...timesOf(m), Date.now()], updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
+  save({ ...base, events: [...m.events, event], times: [...timesOf(m), Date.now()], updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
   return null;
 }
 
@@ -957,7 +1115,7 @@ export async function recordIfBase(id: string, event: MatchEvent, base: number, 
 }
 
 async function undoEvent(m: StoredMatch): Promise<void> {
-  await save({ ...m, events: m.events.slice(0, -1), times: timesOf(m).slice(0, -1), updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
+  save({ ...m, events: m.events.slice(0, -1), times: timesOf(m).slice(0, -1), updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
 }
 
 export async function undo(id: string): Promise<void> {
@@ -993,7 +1151,7 @@ export async function recordToss(id: string, toss: Toss): Promise<void> {
     if ((toss?.winner !== 0 && toss?.winner !== 1) || (chose !== 'bat' && chose !== 'bowl')) return;
     const cleanToss: Toss = { winner: toss.winner, chose: chose as Toss['chose'] };
     const setup: MatchSetup = { ...m.setup, toss: cleanToss, battingFirst: battingFirstAfter(cleanToss) };
-    await save({ ...m, setup, updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
+    save({ ...m, setup, updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
   });
 }
 
@@ -1011,7 +1169,7 @@ export async function updateLook(id: string, look: Partial<Pick<StoredMatch, 'de
         healColour(look.teamColours[1]).slice(0, 32) || '#118AB2',
       ];
     }
-    await save({ ...m, ...clean, updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
+    save({ ...m, ...clean, updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
   });
 }
 
@@ -1040,7 +1198,7 @@ export async function editEvent(id: string, index: number, next: MatchEvent | nu
     const times = timesOf(m);
     for (const i of [...r.removed].sort((a, b) => b - a)) times.splice(i, 1);
     if (r.insertedAt != null) times.splice(r.insertedAt, 0, timesOf(m)[index] ?? 0);
-    await save({ ...m, events: r.events, times, updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
+    save({ ...m, events: r.events, times, updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
     return null;
   });
 }
@@ -1089,7 +1247,7 @@ export async function setOvers(id: string, overs: number): Promise<string | null
     }
     const problem = sequenceProblem(nextSetup, m.events);
     if (problem) return `Overs not changed: ${problem}`;
-    await save({ ...m, setup: nextSetup, updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
+    save({ ...m, setup: nextSetup, updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
     return null;
   });
 }
@@ -1123,7 +1281,7 @@ export async function noteRecording(id: string, path: string, at: number, state:
         ? [...now.map((x) => (x.end == null ? { ...x, end: Math.max(x.start, at) } : x)), { path, start: at }]
         : now.map((x, i) => (i === lastMatch ? { ...x, end: Math.max(x.start, at) } : x))
     ).slice(-500);
-    await save({ ...m, recordings: list, updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
+    save({ ...m, recordings: list, updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
   });
 }
 
@@ -1141,7 +1299,7 @@ export async function closeOpenRecordings(id: string, at: number): Promise<void>
     if (typeof at !== 'number' || !Number.isFinite(at) || at < 0) return;
     const now = m.recordings ?? [];
     if (!now.some((x) => x.end == null)) return;
-    await save({ ...m, recordings: now.map((x) => (x.end == null ? { ...x, end: Math.max(x.start, at) } : x)), updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
+    save({ ...m, recordings: now.map((x) => (x.end == null ? { ...x, end: Math.max(x.start, at) } : x)), updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
   });
 }
 
@@ -1157,7 +1315,7 @@ export async function forgetRecording(id: string, path: string): Promise<void> {
     if (!m || !path) return;
     const now = m.recordings ?? [];
     if (!now.some((x) => x.path === path)) return;
-    await save({ ...m, recordings: now.filter((x) => x.path !== path), updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
+    save({ ...m, recordings: now.filter((x) => x.path !== path), updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
   });
 }
 
@@ -1195,7 +1353,7 @@ export async function setTeam(id: string, team: StoredMatch['team'] | null): Pro
       }
     } else if (team) return; // a malformed join state is dropped on reload; never store it
     else delete next.team;
-    await save(next);
+    save(next);
   });
 }
 
@@ -1213,7 +1371,7 @@ export async function setSquad(id: string, side: 0 | 1, playerIds: string[]): Pr
     const clean = [...new Set(playerIds.map((p) => (typeof p === 'string' ? canonicalId(p) : p)).filter((p) => roster.has(p)))];
     const squads: [string[], string[]] = m.squads ? [[...m.squads[0]], [...m.squads[1]]] : [m.setup.teams[0].players.map(p=>p.id),m.setup.teams[1].players.map(p=>p.id)];
     squads[side] = clean;
-    await save({ ...m, squads, updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
+    save({ ...m, squads, updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
   });
 }
 
@@ -1257,7 +1415,7 @@ export async function importStoredMatches(records: StoredMatch[]): Promise<numbe
     matches.set(m.setup.id, m);
     emit();
     try {
-      await persist(m);
+      await persistNow(m);
       imported += 1;
     } catch {
       // One record that cannot be written must not abort the rest of the
@@ -1276,7 +1434,7 @@ export async function setWatch(id: string, watch: [string, string]): Promise<voi
     const m = matches.get(canonicalId(id));
     const clean = cleanWatchLinks(watch);
     if (!m || (m.watch?.[0] === clean[0] && m.watch?.[1] === clean[1])) return;
-    await save({ ...m, watch: clean, updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
+    save({ ...m, watch: clean, updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
   });
 }
 
@@ -1292,7 +1450,7 @@ export async function setLiveSession(id: string, liveSession: StoredMatch['liveS
     const cleaned = liveSession ? normalizeMatch({ ...m, liveSession }).liveSession : undefined;
     if (cleaned) next.liveSession = cleaned;
     else delete next.liveSession;
-    await save(next);
+    save(next);
   });
 }
 
@@ -1331,19 +1489,11 @@ export async function deleteMatch(id: string): Promise<void> {
   // left the recording files on disk AND (when the record removal was
   // the one that failed) resurrected the match on the next launch with
   // no warning shown. Either write landing keeps it out of the list;
-  // both failing is reported like any other persist failure.
-  let storageFailed = false;
-  try {
-    await AsyncStorage.removeItem(keyFor(id));
-  } catch {
-    storageFailed = true;
-  }
-  try {
-    await writeIndex(id);
-  } catch {
-    storageFailed = true;
-  }
-  if (storageFailed) setPersistError(PERSIST_ERROR_MESSAGE);
+  // both failing is reported like any other persist failure. The
+  // removal runs as a persist job (scheduleDeleteStorage): a queued
+  // background save of the victim is dropped, an in-flight one lands
+  // first and is then removed — never rewritten after the delete.
+  await scheduleDeleteStorage(id).catch(() => undefined);
   // The recording files go with the record. Leaving them behind filled phones with
   // gigabytes of video for matches that no longer exist (the 60 GB phone). Best-effort
   // per file, and only files under this app's own directories are touched. Any joined
@@ -1387,7 +1537,7 @@ export async function clearMatchRecordings(id: string): Promise<ClearRecordingsR
     // claiming "deleted completely" over gigabytes still on disk.
     const remainingSet = new Set(remaining);
     const kept = (m.recordings ?? []).filter((r) => recordingPaths({ ...m, recordings: [r] }).some((path) => remainingSet.has(path) || stillUsed.has(path)));
-    await save({ ...m, recordings: kept, updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
+    save({ ...m, recordings: kept, updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
     return remaining.length ? 'partial' : 'deleted';
   });
 }
@@ -1423,7 +1573,7 @@ export async function updatePlayers(id: string, team: 0 | 1, players: { id: stri
     if (problem) return problem;
     const teams = [...m.setup.teams] as typeof m.setup.teams;
     teams[team] = { ...teams[team], players: next };
-    await save({ ...m, setup: { ...m.setup, teams }, updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
+    save({ ...m, setup: { ...m.setup, teams }, updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
     return null;
   });
 }
@@ -1455,7 +1605,7 @@ export async function backfillPlayers(id: string, team: 0 | 1): Promise<boolean>
       if (rosterChangeProblem(m.setup, m.events, team, next)) return false;
       teams[team] = { ...teams[team], players: next };
     }
-    await save({ ...m, setup: { ...m.setup, teams }, updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
+    save({ ...m, setup: { ...m.setup, teams }, updatedAt: Math.max(Date.now(), m.updatedAt + 1) });
     return true;
   });
 }

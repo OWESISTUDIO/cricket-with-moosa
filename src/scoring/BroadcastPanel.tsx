@@ -90,7 +90,7 @@ export function TeamLogoDisc({ team, colour, size = 58 }: { team: TeamSetup; col
       }}
     >
       {src ? (
-        <Image source={src} style={{ width: size - 8, height: size - 8 }} contentFit="contain" />
+        <Image source={src} style={{ width: size - 8, height: size - 8 }} cachePolicy="memory-disk" contentFit="contain" />
       ) : (
         <Text style={{ fontFamily: CONDENSED, color: readableOn(colour), fontWeight: '900', fontSize: size * 0.3, letterSpacing: 0.5 }}>
           {team.short.toUpperCase()}
