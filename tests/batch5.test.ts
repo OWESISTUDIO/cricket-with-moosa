@@ -152,9 +152,10 @@ describe('54 match create error is shown', () => {
   });
 });
 
-describe('55 highlights list reachable', () => {
-  it('My Matches links to /highlights', () => {
-    expect(src('src/app/matches.tsx')).toContain("'/highlights'");
+describe('55 highlights inside the match only', () => {
+  it('no Highlights entry on My Matches; the match menu opens its highlights', () => {
+    expect(src('src/app/matches.tsx')).not.toContain("'/highlights'");
+    expect(src('src/app/match/[id].tsx')).toContain("'/highlights/[id]'");
   });
 });
 

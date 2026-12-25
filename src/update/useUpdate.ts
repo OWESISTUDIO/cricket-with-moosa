@@ -92,11 +92,43 @@ export function parseUpdateInfo(
   return info;
 }
 
-/** Fetch version.json; null when it lists nothing newer. Throws on network/HTTP/JSON failure. */
-async function fetchUpdateInfo(): Promise<UpdateInfo | null> {
-  const r = await fetch(`${VERSION_URL}?t=${String(Date.now())}`);
-  if (!r.ok) throw new Error(`version.json HTTP ${String(r.status)}`);
-  return parseUpdateInfo((await r.json()) as unknown);
+/**
+ * How long one version.json answer is reused. Home, the viewer home and
+ * Settings (twice) each mount useUpdate, and every mount used to fetch —
+ * with a `?t=Date.now()` cache-buster defeating HTTP caching on top. One
+ * fetch an hour is plenty for "is there a new build"; a release published
+ * inside the hour is simply offered on the next check after it.
+ */
+export const UPDATE_CACHE_MS = 60 * 60 * 1000;
+
+let updateCache: { at: number; info: UpdateInfo | null } | null = null;
+let updateInFlight: Promise<UpdateInfo | null> | null = null;
+
+/** Forget the cached answer (tests; a future forced manual check). */
+export function clearUpdateInfoCache(): void {
+  updateCache = null;
+  updateInFlight = null;
+}
+
+/**
+ * Fetch version.json; null when it lists nothing newer. Throws on
+ * network/HTTP/JSON failure (failures are not cached — the next mount or
+ * manual check retries). Concurrent callers share one request, and a
+ * successful answer is reused for UPDATE_CACHE_MS across every mount.
+ */
+export async function fetchUpdateInfo(now: number = Date.now()): Promise<UpdateInfo | null> {
+  if (updateCache && now - updateCache.at < UPDATE_CACHE_MS) return updateCache.info;
+  if (updateInFlight) return updateInFlight;
+  updateInFlight = (async () => {
+    const r = await fetch(VERSION_URL);
+    if (!r.ok) throw new Error(`version.json HTTP ${String(r.status)}`);
+    const info = parseUpdateInfo((await r.json()) as unknown);
+    updateCache = { at: Date.now(), info };
+    return info;
+  })().finally(() => {
+    updateInFlight = null;
+  });
+  return updateInFlight;
 }
 
 export type CheckResult =
@@ -105,9 +137,11 @@ export type CheckResult =
   | { status: 'error'; info: null };
 
 /**
- * The latest release, if the website lists one (Android only). Checked once per app start,
- * and again whenever the caller runs `checkForUpdate()` — e.g. the "Check for update" action
- * on Home. A failed check is silent at start; a manual check reports it via CheckResult.
+ * The latest release, if the website lists one (Android only). Checked on mount and
+ * whenever the caller runs `checkForUpdate()` — e.g. the "Check for update" action
+ * on Home — with the answer cached module-wide for an hour (see fetchUpdateInfo), so
+ * the several screens that mount this hook share one fetch. A failed check is silent
+ * at start; a manual check reports it via CheckResult.
  */
 export function useUpdate(): {
   update: UpdateInfo | null;

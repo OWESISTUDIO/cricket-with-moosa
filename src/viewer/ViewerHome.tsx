@@ -111,8 +111,8 @@ export function ViewerHome() {
 
   return (
     <Screen nav="home">
-      {/* The top is the navy AppHeader, so the status bar is light here. */}
-      <StatusBar style="light" />
+      {/* Dark icons: the navy header sits below the safe-area status bar. */}
+      <StatusBar style="dark" />
       <AppHeader />
 
       {update ? (
@@ -134,7 +134,7 @@ export function ViewerHome() {
       {/* The stadium behind the tiles, faded into the page exactly like Home's.
           No NEW card above them — his team's card (item 88) sits there instead. */}
       <View style={{ position: 'relative', marginHorizontal: -space(5), paddingHorizontal: space(5), paddingTop: space(4), paddingBottom: space(4) }}>
-        <Image source={STADIUM} style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 640 }} contentFit="cover" />
+        <Image source={STADIUM} style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 640 }} cachePolicy="memory-disk" contentFit="cover" />
         <LinearGradient colors={['transparent', c.bg]} style={{ position: 'absolute', top: 560, left: 0, right: 0, height: 80 }} />
         <View style={{ marginHorizontal: 28, marginBottom: space(4) }}>
           {teamLive ? (

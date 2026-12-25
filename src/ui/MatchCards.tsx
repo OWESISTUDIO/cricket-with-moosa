@@ -12,7 +12,7 @@ import { TeamDot } from '@/ui/kit';
 import { markBack } from '@/ui/backClaim';
 import { Squish } from '@/ui/Motion';
 import { Text } from '@/ui/Text';
-import { radius, space, useColors } from '@/ui/tokens';
+import { space, useColors } from '@/ui/tokens';
 
 const GOLD = '#FFC93C';
 const NAVY = '#101B3A';
@@ -327,11 +327,13 @@ export function ResultCard({ m, wide, onLongPress, selected }: { m: StoredMatch;
 export type MatchListBucket = 'live' | 'upcoming' | 'completed';
 
 /**
- * A match in the My Matches list, like the Gemini design: status badge top-left,
- * info top-right, the two teams with the score (or VS) in the middle, and a
- * "View Details" button at the bottom. On a completed card the winner gets a gold
- * trophy above its logo. An upcoming card shows the date it was created — the app
- * stores no future date, so a scheduled time is never invented.
+ * A match in the My Matches list — redesigned 2026-12-21 (FAISAL: redesign
+ * My Matches): one compact broadcast card. Team-colour strip on top, status
+ * badge + overs/date, then both teams as rows with logo, full name (wrapping,
+ * never cut) and each side's own score; the winner's trophy sits beside his
+ * name instead of in an empty slot above it. The footer line is the result,
+ * the chase equation, or where/when it starts. No "View Details" button —
+ * the whole card is the button, like every other card in the app.
  */
 export function MatchListCard({ m, bucket, onLongPress, selected }: { m: StoredMatch; bucket: MatchListBucket; onLongPress?: () => void; selected?: boolean }) {
   const c = useColors();
@@ -339,28 +341,15 @@ export function MatchListCard({ m, bucket, onLongPress, selected }: { m: StoredM
   const st = stateOf(m);
   const winner = bucket === 'completed' && st.result?.kind === 'won' ? st.result.winner : null;
   const bpo = m.setup.rules.ballsPerOver;
-  // The score in the middle: the innings in progress while live; once finished, the
-  // winner's innings (so the trophy above the winner and the score agree), or the
-  // first innings total on a tie / no result. A 2nd innings that has not started yet
-  // shows the 1st total.
   const current = st.current;
-  const middle =
-    bucket === 'completed' && winner !== null
-      ? scoreOf(m, st, winner)
-      : current.order.length > 0
-        ? { runs: `${String(current.runs)}/${String(current.wickets)}`, overs: oversText(current.legalBalls, bpo) }
-        : scoreOf(m, st, m.setup.battingFirst);
-  const info =
-    bucket === 'live'
-      ? `${st.innings.length >= 2 ? '2nd' : '1st'} Innings`
-      : bucket === 'upcoming'
-        ? `Created ${new Date(m.createdAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}`
-        : new Date(m.updatedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+  const sides: (0 | 1)[] = [m.setup.battingFirst, m.setup.battingFirst === 0 ? 1 : 0];
+  const dateText = new Date(bucket === 'upcoming' ? (m.scheduledDay ?? m.createdAt) : m.updatedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+  const info = `${String(m.setup.overs)} overs · ${bucket === 'live' ? `${st.innings.length >= 2 ? '2nd' : '1st'} innings · ` : ''}${dateText}${bucket === 'upcoming' && m.scheduledTime ? ` · ${time12(m.scheduledTime)}` : ''}`;
   const badge =
     bucket === 'live' ? (
       <View style={styles.livePill}>
         <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: '#FFF' }} />
-        <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 11, letterSpacing: 0.5 }}>Live</Text>
+        <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 11, letterSpacing: 0.5 }}>LIVE</Text>
       </View>
     ) : bucket === 'upcoming' ? (
       <View style={{ backgroundColor: '#E8F6EE', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999 }}>
@@ -371,52 +360,69 @@ export function MatchListCard({ m, bucket, onLongPress, selected }: { m: StoredM
         <Text style={{ color: '#5A6472', fontWeight: '800', fontSize: 11 }}>Completed</Text>
       </View>
     );
+  const need = bucket === 'live' && st.target ? st.target - current.runs : null;
+  const ballsLeft = bucket === 'live' ? inningsQuotaOvers(st, current) * bpo - current.legalBalls : 0;
+  const footer =
+    bucket === 'completed'
+      ? resultLine(m, st)
+      : bucket === 'live'
+        ? need !== null && need > 0
+          ? `${m.setup.teams[current.batting].short} need ${String(need)} off ${String(ballsLeft)} balls`
+          : current.order.length > 0
+            ? `CRR ${current.legalBalls ? ((current.runs * bpo) / current.legalBalls).toFixed(2) : '0.00'}`
+            : 'Not started yet — choose the openers'
+        : [m.venue, m.tournament?.name].filter(Boolean).join(' · ') || 'Tap to start scoring';
   const go = () => { if (claimOpen()) router.push(`/match/${m.setup.id}`); };
-  const teamCol = (side: 0 | 1) => (
-    <View style={{ flex: 1, alignItems: 'center', gap: 6 }}>
-      {/* The 24dp slot keeps both logos level whether or not one side has the trophy. */}
-      <View style={{ height: 24, alignItems: 'center', justifyContent: 'center' }}>
-        {winner === side ? <Ionicons name="trophy" size={20} color="#E0A800" /> : null}
-      </View>
-      <TeamDot name={m.setup.teams[side].name} colour={m.teamColours[side]} size={48} logoUrl={m.setup.teams[side].logoUrl} />
-      <Text style={{ fontWeight: '700', fontSize: 13, textAlign: 'center' }} numberOfLines={1}>
-        {m.setup.teams[side].name}
-      </Text>
-    </View>
-  );
   return (
-    <Squish accessibilityRole="button" accessibilityLabel={`${m.setup.teams[0].name} vs ${m.setup.teams[1].name}, ${bucket}`} onPress={go} {...(onLongPress ? { onLongPress } : {})} scaleTo={0.98} style={{ backgroundColor: c.surface, borderWidth: selected ? 2 : 1, borderColor: selected ? '#FFC93C' : c.line, borderRadius: 20, padding: space(4), gap: space(3), shadowColor: '#000', shadowOpacity: 0.14, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 3 }}>
-      <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-        {badge}
-        <Text style={{ flex: 1, color: c.text, fontSize: 12, fontWeight: '600', textAlign: 'right' }}>{info}</Text>
-      </View>
-      <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-        {teamCol(0)}
-        {bucket === 'upcoming' || !middle ? (
-          <Text style={{ fontWeight: '900', fontSize: 18, color: c.text, paddingHorizontal: 8 }}>VS</Text>
-        ) : (
-          <View style={{ alignItems: 'center', paddingHorizontal: 8 }}>
-            <Text style={{ fontWeight: '900', fontSize: 22 }}>{middle.runs}</Text>
-            <Text style={{ color: c.muted, fontSize: 12, fontWeight: '600' }}>({middle.overs} ov)</Text>
-          </View>
-        )}
-        {teamCol(1)}
-      </View>
-      <View style={{ flexDirection: 'row', gap: space(2) }}>
-        <Pressable accessibilityRole="button" accessibilityLabel={`View details of ${m.setup.teams[0].name} vs ${m.setup.teams[1].name}`} onPress={go} style={({ pressed }) => ({ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, backgroundColor: c.surface2, borderRadius: radius.pill, paddingVertical: 10, opacity: pressed ? 0.8 : 1 })}>
-          <Text style={{ fontWeight: '700', fontSize: 14 }}>View Details</Text>
-          <Ionicons name="chevron-forward" size={16} color={c.text} />
-        </Pressable>
-        {bucket === 'upcoming' ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Match poster"
-            onPress={() => { if (claimOpen()) router.push(`/poster/${m.setup.id}?kind=upcoming`); }}
-            style={({ pressed }) => ({ width: 42, alignItems: 'center', justifyContent: 'center', backgroundColor: c.surface2, borderRadius: radius.pill, opacity: pressed ? 0.8 : 1 })}
-          >
-            <Ionicons name="image" size={18} color={c.text} />
-          </Pressable>
-        ) : null}
+    <Squish accessibilityRole="button" accessibilityLabel={`${m.setup.teams[0].name} vs ${m.setup.teams[1].name}, ${bucket}`} onPress={go} {...(onLongPress ? { onLongPress } : {})} scaleTo={0.98} style={{ backgroundColor: c.surface, borderWidth: selected ? 2 : 1, borderColor: selected ? '#FFC93C' : c.line, borderRadius: 20, overflow: 'hidden', shadowColor: '#000', shadowOpacity: 0.12, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 3 }}>
+      <LinearGradient colors={[m.teamColours[sides[0]], m.teamColours[sides[1]]]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={{ height: 5 }} />
+      <View style={{ padding: space(4), gap: space(2) }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          {badge}
+          <Text style={{ flex: 1, color: c.muted, fontSize: 12, fontWeight: '600', textAlign: 'right' }} numberOfLines={1}>
+            {info}
+          </Text>
+          {bucket === 'upcoming' ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Match poster"
+              hitSlop={8}
+              onPress={() => { if (claimOpen()) router.push(`/poster/${m.setup.id}?kind=upcoming`); }}
+              style={({ pressed }) => ({ width: 32, height: 32, borderRadius: 16, backgroundColor: c.surface2, alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.7 : 1 })}
+            >
+              <Ionicons name="image" size={16} color={c.text} />
+            </Pressable>
+          ) : null}
+        </View>
+        {sides.map((side) => {
+          const score = scoreOf(m, st, side);
+          const won = winner === side;
+          const batting = bucket === 'live' && current.order.length > 0 && current.batting === side;
+          return (
+            <View key={side} style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <TeamDot name={m.setup.teams[side].name} colour={m.teamColours[side]} size={34} logoUrl={m.setup.teams[side].logoUrl} />
+              <Text style={{ flex: 1, fontWeight: won || batting ? '800' : '600', fontSize: 15, lineHeight: 18, color: bucket === 'completed' && winner !== null && !won ? c.muted : c.text }} numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.8}>
+                {m.setup.teams[side].name}
+                {batting ? <Text style={{ color: c.primary, fontWeight: '900' }}> ●</Text> : null}
+              </Text>
+              {won ? <Ionicons name="trophy" size={16} color="#E0A800" /> : null}
+              {score ? (
+                <Text style={{ fontWeight: '900', fontSize: 17, color: c.text }}>
+                  {score.runs}
+                  <Text style={{ color: c.muted, fontWeight: '600', fontSize: 12 }}> ({score.overs})</Text>
+                </Text>
+              ) : (
+                <Text style={{ color: c.muted, fontSize: 12.5, fontWeight: '600' }}>{bucket === 'upcoming' ? '' : 'Yet to bat'}</Text>
+              )}
+            </View>
+          );
+        })}
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, borderTopWidth: 1, borderTopColor: c.line, paddingTop: space(2) }}>
+          <Text style={{ flex: 1, color: bucket === 'completed' ? c.primary : c.muted, fontWeight: '700', fontSize: 13 }} numberOfLines={2}>
+            {footer}
+          </Text>
+          <Ionicons name="chevron-forward" size={16} color={c.muted} />
+        </View>
       </View>
     </Squish>
   );

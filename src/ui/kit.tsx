@@ -1,3 +1,4 @@
+import { Ionicons } from '@expo/vector-icons';
 import { useRef, useState, type ReactNode } from 'react';
 import { Image } from 'expo-image';
 import { artFor, Spot } from './Art';
@@ -254,7 +255,12 @@ export function Empty({ emoji, title, text, action }: { emoji: string; title: st
 }
 
 const styles = StyleSheet.create({
-  page: { flex: 1, width: '100%', maxWidth: 720, alignSelf: 'center', padding: space(5) },
+  // flexGrow, not flex:1 — flex:1 also shrinks (basis 0), so in a ScrollView
+  // the page compressed to viewport height and tall content (score card +
+  // pad + graphics desk on the remote scorer) overlapped itself after an
+  // over instead of scrolling (FAISAL screenshot, 2026-12-21). Grow to fill
+  // a short screen, never shrink below the content.
+  page: { flexGrow: 1, flexShrink: 0, width: '100%', maxWidth: 720, alignSelf: 'center', padding: space(5) },
   button: {
     minHeight: 50,
     borderRadius: radius.pill,
@@ -309,7 +315,30 @@ export function TeamDot({ name, colour, size = 40, logoUrl }: { name: string; co
   const showLogo = !!source && failedFor !== logoKey;
   return (
     <View style={{ width: size, height: size, borderRadius: size / 2, overflow: 'hidden', backgroundColor: colour, alignItems: 'center', justifyContent: 'center' }}>
-      {showLogo && source ? <Image source={source} onError={() => setFailedFor(logoKey)} style={{ width: size, height: size }} contentFit="cover" /> : <Text style={{ color: readableOn(colour), fontWeight: '800', fontSize: size * 0.36 }}>{initials || '?'}</Text>}
+      {showLogo && source ? <Image source={source} onError={() => setFailedFor(logoKey)} style={{ width: size, height: size }} cachePolicy="memory-disk" contentFit="cover" /> : <Text style={{ color: readableOn(colour), fontWeight: '800', fontSize: size * 0.36 }}>{initials || '?'}</Text>}
+    </View>
+  );
+}
+
+/**
+ * A tournament's logo at a fixed size — never a huge blank card: the real
+ * image (gallery file or built-in id, via logoImageSource) cover-fills the
+ * fixed box; no logo, a remote/spoofed URL, or a missing file falls back
+ * to the gold trophy disc. One component for list card, detail header,
+ * create preview and posters so no surface renders a blank box.
+ */
+export function TournamentLogo({ logoUrl, size = 54, round = true }: { logoUrl?: string | null; size?: number; round?: boolean }) {
+  const source = logoImageSource(logoUrl ?? undefined);
+  const logoKey = typeof logoUrl === 'string' ? logoUrl : '';
+  const [failedFor, setFailedFor] = useState<string | null>(null);
+  const showLogo = !!source && failedFor !== logoKey;
+  return (
+    <View style={{ width: size, height: size, borderRadius: round ? size / 2 : 12, overflow: 'hidden', backgroundColor: '#FFC93C', alignItems: 'center', justifyContent: 'center' }}>
+      {showLogo && source ? (
+        <Image source={source} onError={() => setFailedFor(logoKey)} style={{ width: size, height: size }} cachePolicy="memory-disk" contentFit="cover" />
+      ) : (
+        <Ionicons name="trophy" size={size * 0.5} color="#3A2A00" />
+      )}
     </View>
   );
 }
@@ -331,7 +360,7 @@ export function Segmented<T extends string>({ options, value, onChange, disabled
             onPress={() => onChange(o.value)}
             style={{ flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 9, paddingHorizontal: 4, borderRadius: radius.pill, backgroundColor: on ? c.primary : 'transparent', opacity: disabled ? 0.55 : 1 }}
           >
-            <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7} style={{ color: on ? c.onPrimary : c.text, fontWeight: on ? '800' : '600', fontSize: 13 }}>
+            <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7} style={{ color: on ? c.onPrimary : c.text, fontWeight: on ? '800' : '600', fontSize: 12 }}>
               {o.label}
             </Text>
           </Pressable>

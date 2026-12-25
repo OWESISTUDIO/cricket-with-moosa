@@ -12,7 +12,8 @@ vi.mock('expo-secure-store', () => {
 });
 vi.mock('react-native', () => ({ Platform: { OS: 'android' } }));
 /* eslint-disable import/first -- mocks above must register before these imports */
-import { exchangeFacebookLongLived, facebookTargets, fbSignInLeftText } from '../src/accounts/facebookApi';
+import { exchangeFacebookLongLived, facebookTargets, fbSignInLeftText, isFacebookLongLivedExpiry } from '../src/accounts/facebookApi';
+import { readFileSync } from 'node:fs';
 import { cleanFbAppSecret, looksLikeFbAppSecret } from '../src/accounts/fbAppSecret';
 import { cleanGoogleSecret, exchangeGoogleAuthCode, looksLikeGoogleSecret, mintYouTubeAccessToken } from '../src/accounts/googleRefresh';
 
@@ -109,5 +110,55 @@ describe('YouTube long sign-in (in-app, Settings secret)', () => {
     expect(cleanGoogleSecret(' "GOCSPX-abc" ')).toBe('GOCSPX-abc');
     expect(looksLikeGoogleSecret('short')).toBe(false);
     expect(looksLikeGoogleSecret('has spaces in it ok?')).toBe(false);
+  });
+});
+
+
+describe('Normal Facebook Connect lasts at least 7 days (FAISAL 2026-12-21)', () => {
+  it('7-day floor: browser 1-2h token is not long-lived, native ~60d token is', () => {
+    const now = Date.now();
+    expect(isFacebookLongLivedExpiry(now + 2 * 3600_000, now)).toBe(false);
+    expect(isFacebookLongLivedExpiry(now + 6 * 24 * 3600_000, now)).toBe(false);
+    expect(isFacebookLongLivedExpiry(now + 7 * 24 * 3600_000, now)).toBe(true);
+    expect(isFacebookLongLivedExpiry(now + 60 * 24 * 3600_000, now)).toBe(true);
+    expect(isFacebookLongLivedExpiry(undefined, now)).toBe(false);
+  });
+
+  it('normal Connect is native-SDK first on every surface; browser is only the no-client-token fallback', () => {
+    const auth = readFileSync('src/accounts/auth.ts', 'utf8');
+    const connect = auth.slice(auth.indexOf('export async function connectFacebook'));
+    expect(connect.indexOf('connectFacebookNative()')).toBeGreaterThan(-1);
+    expect(connect.indexOf('connectFacebookNative()')).toBeLessThan(connect.indexOf('openAuthSessionAsync'));
+    expect(auth).toContain('logInWithPermissions([...META.scopes])');
+    expect(auth).toContain('isFacebookLongLivedExpiry(expiresAt)');
+    // Settings, camera Live settings and Live setup all share this one
+    // connectFacebook — no surface keeps its own browser-only login.
+    for (const f of ['src/team/AccountsCard.tsx', 'src/camera/LiveSetup.tsx']) {
+      expect(readFileSync(f, 'utf8')).toContain('connectFacebook()');
+    }
+    const app = JSON.parse(readFileSync('app.json', 'utf8')) as { expo: { plugins: unknown[] } };
+    expect(JSON.stringify(app.expo.plugins)).toContain('react-native-fbsdk-next');
+    // The public client token must be configured in BOTH places — runtime
+    // config (Settings.setClientToken) and the native plugin (manifest /
+    // plist) — and identical, or normal Connect silently falls back to the
+    // 1-2 hour browser login (FAISAL supplied it 2026-12-21).
+    const configToken = readFileSync('src/accounts/config.ts', 'utf8').match(/clientToken: '([0-9a-f]{32})'/)?.[1];
+    expect(configToken).toBeTruthy();
+    const fbPlugin = (app.expo.plugins as unknown[]).find(
+      (p) => Array.isArray(p) && p[0] === 'react-native-fbsdk-next',
+    ) as [string, { clientToken?: string }] | undefined;
+    expect(fbPlugin?.[1].clientToken).toBe(configToken);
+  });
+});
+
+
+describe('Page token flow restore', () => {
+  it('facebookSaved restores Page tokens from the native session, disconnect logs the SDK out', () => {
+    const auth = readFileSync('src/accounts/auth.ts', 'utf8');
+    const saved = auth.slice(auth.indexOf('export async function facebookSaved'), auth.indexOf('export async function connectFacebook'));
+    expect(saved).toContain('getCurrentAccessToken()');
+    expect(saved).toContain('facebookTargets(current.accessToken');
+    expect(saved).toContain('saveTargets(restored.targets)');
+    expect(auth).toContain('facebookSdk().LoginManager.logOut()');
   });
 });

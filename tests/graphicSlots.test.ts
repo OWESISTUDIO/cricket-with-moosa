@@ -64,12 +64,16 @@ describe('graphic buttons never move (FAISAL, 2026-12-18)', () => {
     expect(bc).toContain('opacity: disabled ? 0.38');
   });
 
-  it('the picker floats inside the fixed pad box so graphics below never shift', () => {
+  it('the picker floats over the desk from the fixed pad box so graphics below never shift', () => {
+    // 2026-12-21: clipping in picker phase cut the batting card; the box is
+    // still fixed-height (desk never moves), overflow opens only while picking.
     const match = read('src/app/match/[id].tsx');
-    expect(match).toContain('style={{ height: 260, marginTop: -6 }}');
+    expect(match).toContain('height: 260, marginTop: -6, flexShrink: 0');
+    expect(match).toContain("overflow: state.result || state.current.needs ? 'visible' : 'hidden'");
     expect(match).toContain('split floatPickers');
     const remote = read('src/app/remote/[code].tsx');
-    expect(remote).toContain('style={{ height: 224 }}');
+    expect(remote).toContain('height: 224, flexShrink: 0');
+    expect(remote).toContain("overflow: state.result || state.current.needs ? 'visible' : 'hidden'");
     expect(remote).toContain('split floatPickers');
   });
 });

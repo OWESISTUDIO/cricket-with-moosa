@@ -6,6 +6,7 @@ import type { ScoreActions } from '@/scoring/ScoringPanel';
 import type { StoredMatch } from '@/store/matches';
 import { controlAckRetryable, withRetries } from '@/engine/replayReliability';
 import { TeamHelper } from './link';
+import { ScoreSendQueue } from './scoreQueue';
 import type { FbChatRelayTransport } from '@/live/facebookChat';
 import { parseJoinCode, type CamOrder, type CameraAdCatalog, type CameraControl, type HelperRole } from './protocol';
 
@@ -20,6 +21,8 @@ export interface HelperView {
   role: HelperRole | null;
   /** Balls and undo go to the owner's phone. */
   actions: ScoreActions;
+  /** A queued scoring tap did not land on the owner's phone: the line to show. */
+  scoreProblem: string | null;
   /** The latest locked order for a camera phone (stream addresses), once the owner sends one. */
   cam: CamOrder | null;
   askCam: (ask: 'request' | 'stop') => Promise<string | null>;
@@ -52,11 +55,30 @@ export function useHelper(code: string | undefined): HelperView {
   const live = useLive(parsed?.liveCode);
   const [cam, setCam] = useState<CamOrder | null>(null);
   const [ownerHeard, setOwnerHeard] = useState(false);
+  const [scoreProblem, setScoreProblem] = useState<string | null>(null);
   const [cameraId, setCameraId] = useState<string | null>(null);
   const cameraIdRef = useRef<string | null>(null);
   const helper = useRef<TeamHelper | null>(null);
   const count = useRef(0);
   const revision = useRef<string | undefined>(undefined);
+  // Scoring taps queue here and return at once — the pad never waits
+  // on the owner's ack (see scoreQueue). Created once; it reads the
+  // current helper/count/revision through refs at tap time.
+  const [scoreQueue, setScoreQueue] = useState<ScoreSendQueue | null>(null);
+  useEffect(() => {
+    const queue = new ScoreSendQueue({
+      send: async (body) => {
+        const h = helper.current;
+        if (!h) return { ok: false, why: 'Not connected yet. Tap again in a moment.' };
+        return h.send(body);
+      },
+      base: () => ({ count: count.current, revision: revision.current }),
+      onProblem: (why) => setScoreProblem(why),
+      onLanded: () => { setOwnerHeard(true); setScoreProblem(null); },
+    });
+    setScoreQueue(queue);
+    return () => queue.reset();
+  }, []);
   // A new join code is a new match: the previous match's order (its
   // replay nonce, graphic, record setting, stream addresses) must not
   // sit in state and be applied to this match's camera screen.
@@ -69,6 +91,7 @@ export function useHelper(code: string | undefined): HelperView {
     setJoinedCode(joinId);
     setCam(null);
     setOwnerHeard(false);
+    setScoreProblem(null);
   }
 
   useEffect(() => {
@@ -154,19 +177,13 @@ export function useHelper(code: string | undefined): HelperView {
     [snapshot, parsed],
   );
 
-  const actions = useMemo<ScoreActions>(() => {
-    const send = async (body: Parameters<TeamHelper['send']>[0]) => {
-      const h = helper.current;
-      if (!h) return 'Not connected yet. Tap again in a moment.';
-      const a = await h.send(body);
-      if (a.ok && helper.current === h) setOwnerHeard(true);
-      return a.ok ? null : (a.why ?? 'That did not work. Tap again.');
-    };
-    return {
-      record: (ev) => send({ op: 'ball', base: count.current, ...(revision.current ? {revision: revision.current} : {}), ev }),
-      undo: () => send({ op: 'undo', base: count.current, ...(revision.current ? {revision: revision.current} : {}) }),
-    };
-  }, []);
+  const actions = useMemo<ScoreActions>(() => ({
+    // One small signed command per tap, queued with predicted bases:
+    // the tap returns at once, the ack lands in the background, and a
+    // refusal surfaces as scoreProblem instead of locking the pad.
+    record: (ev) => scoreQueue?.record(ev) ?? Promise.resolve('Not connected yet. Tap again in a moment.'),
+    undo: () => scoreQueue?.undo() ?? Promise.resolve('Not connected yet. Tap again in a moment.'),
+  }), [scoreQueue]);
 
   const askCam = async (ask: 'request' | 'stop') => {
     const h = helper.current;
@@ -266,6 +283,7 @@ export function useHelper(code: string | undefined): HelperView {
     match,
     role: snapshot?.helper ?? null,
     actions,
+    scoreProblem,
     cam,
     askCam,
     reportAds,

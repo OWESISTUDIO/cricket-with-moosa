@@ -68,7 +68,7 @@ function Option({ choice, selected, onPress }: { choice: Choice; selected: boole
       }}
     >
       {isMatch ? (
-        <Image source={EMBLEM} style={{ width: 40, height: 40 }} contentFit="contain" />
+        <Image source={EMBLEM} style={{ width: 40, height: 40 }} cachePolicy="memory-disk" contentFit="contain" />
       ) : (
         <View style={{ width: 40, height: 40, alignItems: 'center', justifyContent: 'center' }}>
           <Ionicons name="trophy" size={30} color="#D9A400" />
